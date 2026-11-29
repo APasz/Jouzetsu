@@ -5,7 +5,7 @@
         transition: none;
     }
 
-    .jouzetsu-message.is-streaming .jouzetsu-message-surface::before {
+    .jouzetsu-message:is(.is-streaming, .is-regenerating) .jouzetsu-message-surface::before {
         background-position: 0 50%;
         animation: none;
     }

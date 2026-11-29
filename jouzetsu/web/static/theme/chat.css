@@ -139,12 +139,12 @@
     box-shadow: inset 2px 0 0 var(--jouzetsu-message-glow), 0 0 0 1px var(--jouzetsu-message-focus);
 }
 
-.jouzetsu-message.is-streaming .jouzetsu-message-surface {
+.jouzetsu-message:is(.is-streaming, .is-regenerating) .jouzetsu-message-surface {
     border-color: var(--jouzetsu-message-muted);
     box-shadow: inset 2px 0 0 var(--jouzetsu-message-glow);
 }
 
-.jouzetsu-message.is-streaming .jouzetsu-message-surface::before {
+.jouzetsu-message:is(.is-streaming, .is-regenerating) .jouzetsu-message-surface::before {
     position: absolute;
     z-index: 1;
     top: 0;
@@ -158,6 +158,10 @@
     animation: jouzetsu-streaming-rail-scan 1100ms linear infinite;
     content: "";
     pointer-events: none;
+}
+
+.jouzetsu-message.is-regenerating .jouzetsu-message-surface::before {
+    animation-direction: alternate;
 }
 
 @keyframes jouzetsu-streaming-rail-scan {

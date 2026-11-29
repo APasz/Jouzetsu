@@ -101,12 +101,14 @@ class AppState:
 
     async def _runtime_changed(self, change: RuntimeChange) -> None:
         session = self.session(change.chat_id) if change.chat_id and change.chat_id in self.registry else None
+        job = self.inference.job(change.chat_id) if change.chat_id is not None else None
         kind = (
             StateChangeKind.STREAM
             if change.kind is ChangeKind.STATUS
             and session is not None
             and session.is_generating
-            and session.live_response is not None
+            and job is not None
+            and not job.mode.is_title
             and session.latest_error is None
             else StateChangeKind.FULL
         )

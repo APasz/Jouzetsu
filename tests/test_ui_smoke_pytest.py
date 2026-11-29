@@ -473,7 +473,7 @@ def test_streaming_feedback_uses_a_rail_scan_and_pending_indicator() -> None:
     script: str = _chat_client_source()
     styles: str = _theme_styles()
 
-    assert ".jouzetsu-message.is-streaming .jouzetsu-message-surface::before" in styles
+    assert ".jouzetsu-message:is(.is-streaming, .is-regenerating) .jouzetsu-message-surface::before" in styles
     assert "@keyframes jouzetsu-streaming-rail-scan" in styles
     assert ".jouzetsu-streaming-pending-dot" in styles
     assert "message.querySelector('[data-streaming-pending]')" in script

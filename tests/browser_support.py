@@ -6,7 +6,7 @@ import asyncio
 import socket
 import time
 from collections.abc import AsyncGenerator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from threading import Event, Thread
 from typing import Final, Literal
@@ -48,6 +48,15 @@ _SERVER_START_TIMEOUT_SECONDS: Final[float] = 5.0
 _SERVER_STOP_TIMEOUT_SECONDS: Final[float] = 5.0
 
 
+@dataclass(frozen=True, slots=True)
+class ResponseGates:
+    """Pause inference before reasoning, response text, and completion."""
+
+    first_token: Event = field(default_factory=Event)
+    response: Event = field(default_factory=Event)
+    completion: Event = field(default_factory=Event)
+
+
 class BrowserTestBackend(FakeBackend):
     """Controlled inference with actual browser/server scheduling."""
 
@@ -56,6 +65,8 @@ class BrowserTestBackend(FakeBackend):
         self.response_content = "Browser test reply"
         self.response_reasoning = ""
         self.first_token_delay_seconds = 0.0
+        self.first_token_gate: Event | None = None
+        self.response_gate: Event | None = None
         self.completion_gate: Event | None = None
         self.descriptors = tuple(model.descriptor for model in config.models)
 
@@ -67,9 +78,13 @@ class BrowserTestBackend(FakeBackend):
         yield ModelReady(request.model.model_id, "Browser test model", 4096)
         if self.first_token_delay_seconds:
             await asyncio.sleep(self.first_token_delay_seconds)
+        if self.first_token_gate is not None:
+            await asyncio.to_thread(self.first_token_gate.wait)
         yield FirstToken()
         if self.response_reasoning:
             yield PredictionFragment(self.response_reasoning, None, True)
+        if self.response_gate is not None:
+            await asyncio.to_thread(self.response_gate.wait)
         yield PredictionFragment(self.response_content, 1, False)
         if self.completion_gate is not None:
             await asyncio.to_thread(self.completion_gate.wait)

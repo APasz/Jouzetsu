@@ -17,6 +17,9 @@ from .views.model_controls import model_choices
 def chat_view(state: AppState, chat_id: str) -> ChatView:
     session = state.session(chat_id)
     job = state.inference.job(chat_id)
+    live_response = session.live_response
+    if live_response is None and job is not None and not job.mode.is_title and job.replacement_id is None:
+        live_response = job.preview
     status = session.runtime_status
     selected = session.chat.inference.selected_backend_id
     profile = session.chat.inference.selected_profile
@@ -58,7 +61,7 @@ def chat_view(state: AppState, chat_id: str) -> ChatView:
         empty_state_message=session.empty_state_message,
         starter_prompts=tuple(state.config.ui.starter_prompts),
         message_action_style=state.config.ui.message_action_style,
-        live_response=session.live_response,
+        live_response=live_response,
         replacement_id=job.replacement_id if job else None,
         latest_error=session.latest_error,
         save_failed=job is not None and job.save_error is not None,

@@ -880,7 +880,7 @@ def render_chat_live_fragment(
     streaming_message: Message | None = _streaming_assistant_message(view)
     reasoning: str = view.generation_reasoning
     streaming_content: HTML | None = None
-    if streaming_message is not None and streaming_message.content:
+    if streaming_message is not None:
         streaming_content = Span(
             render_markdown(streaming_message.content),
             data_live_streaming_message_id=streaming_message.id,
@@ -904,6 +904,7 @@ def render_chat_live_fragment(
         data_chat_id=chat.id,
         data_revision=chat.revision,
         data_draft_revision=chat.draft_revision,
+        data_generating="true" if view.generating else "false",
     )
 
 
@@ -911,10 +912,12 @@ def render_message_list(view: ChatView, *, editing_message_id: str) -> HTML:
     """Render visible conversation messages and their guarded action controls."""
 
     chat: Chat = view.chat
+    live_response_id = view.live_response.id if view.live_response is not None else None
+    replacement_id = view.replacement_id if view.live_response is not None else None
     visible_messages: list[Message] = [
         message
         for message in chat.messages
-        if message.role in {"user", "assistant"} and (view.live_response is None or message.id != view.replacement_id)
+        if message.role in {"user", "assistant"} and message.id != live_response_id and message.id != replacement_id
     ]
     if view.live_response is not None:
         visible_messages.append(view.live_response)
@@ -991,6 +994,7 @@ def render_message(view: ChatView, messages: list[Message], index: int, *, editi
     is_last: bool = index == len(messages) - 1
     is_last_assistant: bool = is_last and message.role == "assistant"
     is_streaming: bool = view.live_response is not None and message.id == view.live_response.id
+    is_regenerating: bool = generating and view.live_response is None and message.id == view.replacement_id
     can_change: bool = not generating and not editing
     can_merge: bool = can_change and previous is not None and previous.role == message.role
     can_resend: bool = (
@@ -1000,6 +1004,8 @@ def render_message(view: ChatView, messages: list[Message], index: int, *, editi
     classes: list[str] = ["jouzetsu-message", f"is-{message.role}"]
     if is_streaming:
         classes.append("is-streaming")
+    if is_regenerating:
+        classes.append("is-regenerating")
     if message.id == editing_message_id:
         classes.append("is-editing")
 

@@ -13,6 +13,7 @@ import pytest
 from browser_support import (
     BrowserServer,
     BrowserTestBackend,
+    ResponseGates,
     create_browser_server,
 )
 from image_support import image_bytes
@@ -21,6 +22,7 @@ from playwright.sync_api import (
     CDPSession,
     Error,
     Page,
+    Request,
     Route,
     expect,
     sync_playwright,
@@ -114,6 +116,21 @@ def browser_page(chromium_browser: Browser, browser_server: BrowserServer) -> It
         yield page
     finally:
         context.close()
+
+
+@pytest.fixture()
+def response_gates(browser_server: BrowserServer) -> Iterator[ResponseGates]:
+    """Release paused inference even when a browser assertion fails."""
+
+    gates = ResponseGates()
+    browser_server.client.first_token_gate = gates.first_token
+    browser_server.client.response_gate = gates.response
+    browser_server.client.completion_gate = gates.completion
+    try:
+        yield gates
+    finally:
+        for gate in (gates.first_token, gates.response, gates.completion):
+            gate.set()
 
 
 @pytest.fixture()
@@ -298,6 +315,63 @@ def test_regenerate_button_replaces_its_reply_using_only_the_previous_history(
     assert chat.messages[-1].id == target.id
     assert chat.messages[-1].content == "Regenerated answer"
     assert chat.draft == "Keep this unsent draft"
+
+
+@pytest.mark.parametrize("reduced_motion", [False, True])
+@pytest.mark.parametrize("stop_before_text", [False, True])
+def test_regeneration_rail_reverses_while_waiting_then_streams_normally(
+    browser_page: Page,
+    browser_server: BrowserServer,
+    response_gates: ResponseGates,
+    reduced_motion: bool,
+    stop_before_text: bool,
+) -> None:
+    browser_page.emulate_media(reduced_motion="reduce" if reduced_motion else "no-preference")
+    chat = browser_server.state.chats[0]
+    _ = chat.add_message("user", "Give me an answer")
+    original = chat.add_message("assistant", "The current answer stays visible.")
+    original_content = original.content
+    browser_server.client.response_reasoning = "Considering a different answer"
+    browser_server.client.response_content = "A new answer is streaming."
+    animation_name = "none" if reduced_motion else "jouzetsu-streaming-rail-scan"
+    _open_chat_page(browser_page)
+    browser_page.get_by_test_id(f"regenerate-message-{original.id}").click()
+    message = browser_page.locator(_message_selector(original.id))
+    expect(message).to_have_class(re.compile(r"\bis-regenerating\b"))
+    expect(message).to_contain_text(original_content)
+    expect(browser_page.locator("[data-streaming-pending]")).to_have_count(0)
+    rail = message.locator(".jouzetsu-message-surface")
+    assert rail.evaluate("element => getComputedStyle(element, '::before').animationName") == animation_name
+    if not reduced_motion:
+        assert rail.evaluate("element => getComputedStyle(element, '::before').animationDirection") == "alternate"
+
+    response_gates.first_token.set()
+    expect(browser_page.get_by_test_id("generation-reasoning")).to_be_visible()
+    expect(message).to_have_class(re.compile(r"\bis-regenerating\b"))
+    expect(message).to_contain_text(original_content)
+
+    if stop_before_text:
+        browser_page.get_by_test_id("stop-generation-button").click()
+        expect(message).not_to_have_class(re.compile(r"\bis-regenerating\b"))
+        expect(message).to_contain_text(original_content)
+        assert original.content == original_content
+    else:
+        response_gates.response.set()
+        streaming = browser_page.locator("article.is-streaming")
+        expect(streaming).to_contain_text("A new answer is streaming.")
+        expect(browser_page.locator("article.is-regenerating")).to_have_count(0)
+        expect(browser_page.get_by_text(original_content, exact=True)).to_have_count(0)
+        rail = streaming.locator(".jouzetsu-message-surface")
+        assert rail.evaluate("element => getComputedStyle(element, '::before').animationName") == animation_name
+        assert rail.evaluate("element => getComputedStyle(element, '::before').animationDirection") == "normal"
+        response_gates.completion.set()
+        expect(streaming).to_have_count(0)
+        expect(message).to_contain_text("A new answer is streaming.")
+
+    assert len(chat.messages) == 2
+    browser_page.reload()
+    expect(browser_page.locator("article.is-regenerating, article.is-streaming")).to_have_count(0)
+    expect(message).to_contain_text(original_content if stop_before_text else "A new answer is streaming.")
 
 
 def test_continue_streams_a_new_message_and_preserves_the_original_on_reload(
@@ -533,6 +607,91 @@ def test_message_context_menu_copies_and_forks_at_the_selected_message(
     expect(browser_page.get_by_text("Fork source", exact=True)).to_be_visible()
     expect(browser_page.get_by_text("Copy this selected reply", exact=True)).to_be_visible()
     expect(browser_page.get_by_text("Excluded after fork")).to_have_count(0)
+
+
+@pytest.mark.parametrize("viewport_width", [390, 960])
+@pytest.mark.parametrize("stop_before_text", [False, True])
+def test_pending_reply_dots_cover_prompt_processing_and_reasoning(
+    browser_page: Page,
+    browser_server: BrowserServer,
+    response_gates: ResponseGates,
+    viewport_width: int,
+    stop_before_text: bool,
+) -> None:
+    browser_page.set_viewport_size({"width": viewport_width, "height": 844})
+    browser_server.client.response_reasoning = "Working through the question"
+    _open_chat_page(browser_page)
+    browser_page.get_by_test_id("message-input").fill("Take your time")
+    browser_page.get_by_test_id("send-message-button").click()
+    pending = browser_page.locator('[data-streaming-pending="true"]')
+    reply = browser_page.locator("article.is-streaming")
+    expect(pending).to_be_visible()
+    expect(pending.locator(".jouzetsu-streaming-pending-dot")).to_have_count(3)
+    reply_id = reply.get_attribute("data-message-id")
+    assert reply_id is not None
+    chat = browser_server.state.chats[0]
+    assert [message.role for message in chat.messages] == ["user"]
+
+    browser_page.reload()
+    expect(pending).to_be_visible()
+    expect(reply).to_have_attribute("data-message-id", reply_id)
+    response_gates.first_token.set()
+    expect(browser_page.get_by_test_id("generation-reasoning")).to_be_visible()
+    expect(pending).to_be_visible()
+
+    if stop_before_text:
+        browser_page.get_by_test_id("stop-generation-button").click()
+        expect(reply).to_have_count(0)
+        expect(browser_page.locator("article.is-assistant")).to_have_count(0)
+        assert [message.role for message in chat.messages] == ["user"]
+    else:
+        response_gates.response.set()
+        expect(reply).to_contain_text("Browser test reply")
+        expect(pending).to_have_count(0)
+        expect(reply).to_have_attribute("data-message-id", reply_id)
+        response_gates.completion.set()
+        expect(reply).to_have_count(0)
+        expect(browser_page.locator(_message_selector(reply_id))).to_contain_text("Browser test reply")
+        assert chat.messages[-1].id == reply_id
+
+    browser_page.reload()
+    expect(pending).to_have_count(0)
+    expect(browser_page.locator("article.is-assistant")).to_have_count(0 if stop_before_text else 1)
+
+
+@pytest.mark.parametrize("regenerating", [False, True])
+def test_waiting_reasoning_updates_do_not_refresh_the_transcript(
+    browser_page: Page, browser_server: BrowserServer, response_gates: ResponseGates, regenerating: bool
+) -> None:
+    browser_server.client.response_reasoning = "A reasoning update while the reply is pending"
+    chat = browser_server.state.chats[0]
+    if regenerating:
+        _ = chat.add_message("user", "An earlier question")
+        _ = chat.add_message("assistant", "The answer being regenerated")
+    full_refreshes: list[str] = []
+    _open_chat_page(browser_page)
+    if regenerating:
+        browser_page.get_by_test_id(f"regenerate-message-{chat.messages[-1].id}").click()
+    else:
+        browser_page.get_by_test_id("message-input").fill("A new question")
+        browser_page.get_by_test_id("send-message-button").click()
+    active = browser_page.locator("article.is-streaming, article.is-regenerating")
+    expect(active).to_be_visible()
+    browser_page.wait_for_function("() => !document.querySelector('[data-chat-mutation-saving=\"true\"]')")
+    with browser_page.expect_response("**/fragments/chat?*"):
+        browser_page.reload()
+    _wait_for_animation_frames(browser_page)
+
+    def record_full_refresh(request: Request) -> None:
+        if "/fragments/chat?" in request.url or "/fragments/chat/composer?" in request.url:
+            full_refreshes.append(request.url)
+
+    browser_page.on("request", record_full_refresh)
+    response_gates.first_token.set()
+    expect(browser_page.get_by_test_id("generation-reasoning").locator("pre")).to_have_text(
+        browser_server.client.response_reasoning
+    )
+    assert not full_refreshes
 
 
 @pytest.mark.parametrize("viewport_width", [390, 960])
@@ -2867,6 +3026,8 @@ def test_title_regeneration_stays_open_and_updates_the_title_field(
         button.click()
         expect(button).to_have_attribute("aria-busy", "true")
         expect(button).to_be_disabled()
+        expect(browser_page.locator("article.is-streaming")).to_have_count(0)
+        expect(browser_page.locator("[data-streaming-pending]")).to_have_count(0)
         expect(title).to_have_value("An edited title")
         expect(browser_page.locator("#settings-panel")).to_have_class(re.compile(r"is-open"))
         assert len(browser_server.client.requests) == 1

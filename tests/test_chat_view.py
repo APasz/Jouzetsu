@@ -199,6 +199,40 @@ def test_streaming_message_hides_message_actions() -> None:
         assert marker not in markup
 
 
+@pytest.mark.parametrize("phase", [RuntimePhase.PROCESSING_PROMPT, RuntimePhase.REASONING])
+def test_regeneration_keeps_the_original_visible_until_replacement_text(phase: RuntimePhase) -> None:
+    original = Message(id="original-reply", role="assistant", content="Keep the current reply visible.")
+    view = replace(
+        _chat_view(Chat(messages=[original]), generating=True, runtime_status=RuntimeStatus(phase)),
+        live_response=None,
+        replacement_id=original.id,
+    )
+
+    waiting_markup = repr(render_chat_fragment(view))
+
+    assert 'class="jouzetsu-message is-assistant is-regenerating"' in waiting_markup
+    assert original.content in waiting_markup
+    assert "data-streaming-pending" not in waiting_markup
+
+    replacement = Message(id="replacement-reply", role="assistant", content="The replacement has started.")
+    streaming_markup = repr(render_chat_fragment(replace(view, live_response=replacement)))
+
+    assert 'class="jouzetsu-message is-assistant is-streaming"' in streaming_markup
+    assert "is-regenerating" not in streaming_markup
+    assert original.content not in streaming_markup
+    assert replacement.content in streaming_markup
+
+
+def test_committing_live_reply_is_rendered_once() -> None:
+    response = Message(id="committing-reply", role="assistant", content="The reply being saved.")
+    view = _chat_view(Chat(messages=[response]), generating=True)
+
+    markup = repr(render_chat_fragment(view))
+
+    assert markup.count('data-message-id="committing-reply"') == 1
+    assert response.content in markup
+
+
 def test_message_renders_its_updated_time_in_the_bubble_footer() -> None:
     markup: str = _render_message(
         [

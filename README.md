@@ -95,7 +95,10 @@ The shared transcript, draft, generation status and ordinary settings synchronis
 through SSE. Reconnecting refreshes state without submitting a generation.
 Draft notifications refresh only the composer. A committed-revision mismatch
 falls back to a full refresh; streamed output and status continue to update.
-The Thinking disclosure keeps its open/closed state while reasoning updates.
+The Thinking disclosure keeps its open/closed state while reasoning updates and
+resets when generation ends. Pending replies show pulsing dots. Regeneration
+keeps the existing reply visible with a rail pulse that reverses direction until
+replacement text starts streaming.
 Right-click a message on desktop, or press and hold it on a touchscreen, to open
 Copy, Message details, and Fork chat. Moving a touch cancels the long press so
 scrolling remains available.

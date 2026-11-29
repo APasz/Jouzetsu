@@ -565,7 +565,6 @@ export class ChatController {
         if (!sameChat) this.#messages.saveScrollForNavigation();
         const messageScrollTop = sameChat ? currentMessages.scrollTop : null;
         const nextStreaming = nextMessages.querySelector('article.is-streaming[data-message-id]');
-        const firstPreview = sameChat && nextStreaming instanceof HTMLElement && !Array.from(currentMessages.querySelectorAll('article.is-streaming[data-message-id]')).some((message) => message.dataset.messageId === nextStreaming.dataset.messageId);
         const streamingMessageAnchor = sameChat
             ? this.#messages.captureStreamingMessageAnchor(currentMessages)
             : null;
@@ -582,9 +581,15 @@ export class ChatController {
         }
         this.#reconcileMessageList(currentMessages, nextMessages);
         this.#reconcileComposer(currentComposer, nextComposer, next.dataset.draftRevision);
-        if (firstPreview && (followLatest || stickToBottom)) {
-            this.#messages.restoreScroll(currentMessages, messageScrollTop);
-            window.requestAnimationFrame(() => this.#messages.scrollStreamingMessageUntilTop(currentMessages, currentMessages.querySelector('article.is-streaming')));
+        if (sameChat && nextStreaming instanceof HTMLElement && (followLatest || stickToBottom)) {
+            this.#messages.restoreScroll(currentMessages, messageScrollTop, streamingMessageAnchor);
+            window.requestAnimationFrame(() => {
+                if (!currentMessages.isConnected || current.dataset.chatId !== next.dataset.chatId) return;
+                const message = currentMessages.querySelector('article.is-streaming');
+                if (message?.dataset.messageId === nextStreaming.dataset.messageId) {
+                    this.#messages.scrollStreamingMessageUntilTop(currentMessages, message);
+                }
+            });
         } else if (!sameChat) {
             if (!this.#messages.restoreScrollAfterNavigation()) this.#messages.snapListToBottom(currentMessages);
         } else if (followLatest || stickToBottom) this.#messages.snapListToBottom(currentMessages);
@@ -781,7 +786,12 @@ export class ChatController {
             const next = parseFragment(markup, 'chat-live-fragment');
             if (!next) return;
             const currentForm = current.querySelector('.jouzetsu-composer-form');
-            if (!(currentForm instanceof HTMLFormElement) || currentForm.dataset.chatId !== next.dataset.chatId) {
+            if (
+                !(currentForm instanceof HTMLFormElement)
+                || currentForm.dataset.chatId !== next.dataset.chatId
+                || current.dataset.revision !== next.dataset.revision
+                || currentForm.dataset.composerGenerating !== next.dataset.generating
+            ) {
                 this.scheduleFullRefresh();
                 return;
             }
@@ -809,6 +819,7 @@ export class ChatController {
                 this.scheduleFullRefresh();
                 return;
             }
+            if (!nextMessage.dataset.liveStreamingText) return;
             const currentMessage = currentContent.closest('[data-message-id]');
             if (!(currentMessage instanceof HTMLElement)) {
                 this.scheduleFullRefresh();
