@@ -108,6 +108,8 @@
 }
 
 .jouzetsu-message {
+    --jouzetsu-message-rail-width: 3px;
+
     width: min(100%, 980px);
     margin: 0 auto 6px;
     border: 0;
@@ -115,14 +117,16 @@
 }
 
 .jouzetsu-message-surface {
+    --jouzetsu-message-rail-shadow-offset: var(--jouzetsu-message-rail-width);
+
     display: flex;
     position: relative;
     flex-direction: column;
     gap: 4px;
     width: 100%;
     padding: 6px 8px 8px;
-    border: 1px solid var(--jouzetsu-message-muted);
-    border-left: 2px solid var(--jouzetsu-message-accent);
+    border: 1px solid var(--jouzetsu-app-border);
+    border-left: var(--jouzetsu-message-rail-width) solid var(--jouzetsu-message-accent);
     background: var(--jouzetsu-app-canvas);
     color: var(--jouzetsu-message-body);
     touch-action: manipulation;
@@ -130,18 +134,18 @@
 }
 
 .jouzetsu-message.is-user .jouzetsu-message-surface {
-    border-right: 2px solid var(--jouzetsu-message-accent);
-    border-left-width: 1px;
+    --jouzetsu-message-rail-shadow-offset: calc(-1 * var(--jouzetsu-message-rail-width));
+
+    border-right: var(--jouzetsu-message-rail-width) solid var(--jouzetsu-message-accent);
+    border-left: 1px solid var(--jouzetsu-app-border);
 }
 
 .jouzetsu-message.is-editing .jouzetsu-message-surface {
-    border-color: var(--jouzetsu-message-accent);
-    box-shadow: inset 2px 0 0 var(--jouzetsu-message-glow), 0 0 0 1px var(--jouzetsu-message-focus);
+    box-shadow: inset var(--jouzetsu-message-rail-shadow-offset) 0 0 var(--jouzetsu-message-glow), 0 0 0 1px var(--jouzetsu-message-focus);
 }
 
 .jouzetsu-message:is(.is-streaming, .is-regenerating) .jouzetsu-message-surface {
-    border-color: var(--jouzetsu-message-muted);
-    box-shadow: inset 2px 0 0 var(--jouzetsu-message-glow);
+    box-shadow: inset var(--jouzetsu-message-rail-shadow-offset) 0 0 var(--jouzetsu-message-glow);
 }
 
 .jouzetsu-message:is(.is-streaming, .is-regenerating) .jouzetsu-message-surface::before {
@@ -149,8 +153,8 @@
     z-index: 1;
     top: 0;
     bottom: 0;
-    left: -1px;
-    width: 2px;
+    left: calc(-1 * var(--jouzetsu-message-rail-width));
+    width: var(--jouzetsu-message-rail-width);
     background: linear-gradient(to bottom, transparent, var(--jouzetsu-message-highlight) 50%, transparent);
     background-repeat: no-repeat;
     background-size: 100% 28%;

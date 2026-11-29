@@ -1293,13 +1293,11 @@ def render_composer(view: ChatView, *, edit_message_id: str, editing_message: Me
         Form(
             Div(
                 _render_composer_menu(
-                    generating=generating,
+                    view,
                     send_disabled=primary_disabled,
-                    starter_prompts=view.starter_prompts,
                 )
                 if not editing
                 else None,
-                _render_reasoning_selector(view) if view.reasoning_options and not editing else None,
                 message_input,
                 Button(
                     primary_content,
@@ -1336,6 +1334,27 @@ def render_composer(view: ChatView, *, edit_message_id: str, editing_message: Me
     )
 
 
+def _render_composer_submenu(
+    summary: HTML,
+    *items: HTML,
+    label: str,
+    kind: Literal["reasoning", "templates"],
+) -> HTML:
+    """Keep secondary choices inside the scrollable composer menu."""
+
+    return Details(
+        summary,
+        Div(
+            *items,
+            cls="jouzetsu-composer-submenu-options",
+            role="group",
+            aria_label=label,
+        ),
+        cls="jouzetsu-composer-submenu",
+        data_composer_submenu=kind,
+    )
+
+
 def _render_reasoning_selector(view: ChatView) -> HTML:
     profile = view.chat.inference.selected_profile
     selected = profile.reasoning if profile else "model_default"
@@ -1354,45 +1373,43 @@ def _render_reasoning_selector(view: ChatView) -> HTML:
         if selected == "model_default"
         else selected.title()
     )
-    return Details(
+    return _render_composer_submenu(
         Summary(
-            _icon("lightbulb"),
-            cls="jouzetsu-button jouzetsu-composer-menu-toggle",
+            Span(_icon("lightbulb"), cls="jouzetsu-reasoning-icon"),
+            Span("Reasoning", Small(label), cls="jouzetsu-composer-menu-text"),
+            _icon("arrow-right", classes="jouzetsu-svg-icon jouzetsu-composer-submenu-arrow"),
+            cls="jouzetsu-button jouzetsu-composer-menu-item jouzetsu-composer-submenu-toggle",
             aria_label=f"Reasoning level: {label}",
             title=f"Reasoning level: {label}",
             data_reasoning_state=state,
             data_testid="reasoning-level-toggle",
         ),
-        Div(
-            *(
-                Button(
-                    label,
-                    type="submit",
-                    name="reasoning_level",
-                    value=value,
-                    form="chat-reasoning-form",
-                    disabled=view.generating,
-                    cls="jouzetsu-button jouzetsu-composer-menu-item",
-                    aria_pressed="true" if value == selected else "false",
-                )
-                for value, label in (
-                    ("model_default", "Model default"),
-                    ("automatic", "Automatic"),
-                    *((option, option.title()) for option in view.reasoning_options),
-                )
-            ),
-            cls="jouzetsu-composer-menu-options jouzetsu-reasoning-options",
+        *(
+            Button(
+                label,
+                type="submit",
+                name="reasoning_level",
+                value=value,
+                form="chat-reasoning-form",
+                disabled=view.generating,
+                cls="jouzetsu-button jouzetsu-composer-menu-item",
+                aria_pressed="true" if value == selected else "false",
+            )
+            for value, label in (
+                ("model_default", "Model default"),
+                ("automatic", "Automatic"),
+                *((option, option.title()) for option in view.reasoning_options),
+            )
         ),
-        cls="jouzetsu-composer-menu",
-        data_reasoning_menu="true",
+        label="Reasoning",
+        kind="reasoning",
     )
 
 
 def _render_composer_menu(
+    view: ChatView,
     *,
-    generating: bool,
     send_disabled: bool,
-    starter_prompts: tuple[StarterPrompt, ...],
 ) -> HTML:
     """Group secondary actions behind one compact, keyboard-accessible disclosure."""
 
@@ -1405,7 +1422,6 @@ def _render_composer_menu(
             data_testid="composer-menu-toggle",
         ),
         Div(
-            render_image_upload_control(),
             Button(
                 _icon("send"),
                 "Send only",
@@ -1413,13 +1429,19 @@ def _render_composer_menu(
                 name="generate",
                 value="false",
                 disabled=send_disabled,
-                hidden=generating,
+                hidden=view.generating,
                 data_send_only="true",
                 data_testid="send-only-button",
                 cls="jouzetsu-button jouzetsu-composer-menu-item",
             ),
-            Div(
-                Small("Quick templates", cls="jouzetsu-composer-menu-label"),
+            _render_reasoning_selector(view) if view.reasoning_options else None,
+            _render_composer_submenu(
+                Summary(
+                    "Quick templates",
+                    _icon("arrow-right", classes="jouzetsu-svg-icon jouzetsu-composer-submenu-arrow"),
+                    cls="jouzetsu-button jouzetsu-composer-menu-item jouzetsu-composer-submenu-toggle",
+                    data_testid="quick-templates-toggle",
+                ),
                 *(
                     Button(
                         prompt.label,
@@ -1428,14 +1450,14 @@ def _render_composer_menu(
                         data_suggestion=prompt.content,
                         data_testid=f"composer-suggestion-{index}",
                     )
-                    for index, prompt in enumerate(starter_prompts)
+                    for index, prompt in enumerate(view.starter_prompts)
                 ),
-                cls="jouzetsu-composer-templates",
-                role="group",
-                aria_label="Quick templates",
+                label="Quick templates",
+                kind="templates",
             )
-            if starter_prompts and not generating
+            if view.starter_prompts and not view.generating
             else None,
+            render_image_upload_control(),
             role="group",
             aria_label="Message actions",
             cls="jouzetsu-composer-menu-options",

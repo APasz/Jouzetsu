@@ -1,0 +1,284 @@
+<style>
+  #jouzetsu-directions .jz-preview {
+    --jz-canvas: light-dark(#faf9fc, #111014);
+    --jz-surface: light-dark(#ffffff, #1b191f);
+    --jz-raised: light-dark(#f1eef5, #26222d);
+    --jz-text: light-dark(#25212c, #eeebf3);
+    --jz-muted: light-dark(#686171, #aca4b6);
+    --jz-border: light-dark(#e3dfe9, #38313f);
+    --jz-accent: light-dark(#7439b0, #bb91e3);
+    --jz-user: light-dark(#aa3349, #e295a2);
+    --jz-assistant: light-dark(#2a72b4, #91b9e5);
+    --jz-radius: 8px;
+    --jz-gap: 24px;
+    --jz-font-size: 15px;
+    position: relative;
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    min-height: 590px;
+    background: var(--jz-canvas);
+    color: var(--jz-text);
+    border: 1px solid var(--jz-border);
+    border-radius: 12px;
+    font: 400 var(--jz-font-size)/1.6 'Fira Sans', ui-sans-serif, system-ui, sans-serif;
+    isolation: isolate;
+  }
+  #jouzetsu-directions .jz-preview * { box-sizing: border-box; }
+  #jouzetsu-directions .jz-preview [hidden] { display: none !important; }
+  #jouzetsu-directions .jz-header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 62px;
+    padding: 10px 18px;
+    border-bottom: 1px solid var(--jz-border);
+  }
+  #jouzetsu-directions .jz-title { min-width: 0; flex: 1; }
+  #jouzetsu-directions .jz-brand { color: var(--jz-accent); font-size: 10px; letter-spacing: .14em; }
+  #jouzetsu-directions .jz-title h2 { margin: 0; font-family: inherit; font-size: 15px; font-weight: 500; line-height: 1.4; }
+  #jouzetsu-directions .jz-icon,
+  #jouzetsu-directions .jz-model {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    border: 0;
+    border-radius: var(--jz-radius);
+    background: transparent;
+    color: var(--jz-muted);
+    font: inherit;
+    cursor: pointer;
+    padding: 8px;
+    min-height: 34px;
+  }
+  #jouzetsu-directions .jz-icon svg { width: 16px; height: 16px; }
+  #jouzetsu-directions .jz-icon:hover,
+  #jouzetsu-directions .jz-model:hover { background: var(--jz-raised); color: var(--jz-text); }
+  #jouzetsu-directions .jz-transcript {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: var(--jz-gap);
+    width: min(100%, 780px);
+    margin: 0 auto;
+    padding: 32px 28px;
+  }
+  #jouzetsu-directions .jz-message { min-width: 0; }
+  #jouzetsu-directions .jz-message p { margin: 0 0 10px; }
+  #jouzetsu-directions .jz-message p:last-child { margin-bottom: 0; }
+  #jouzetsu-directions .jz-message strong { font-weight: 600; }
+  #jouzetsu-directions .jz-label { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; color: var(--jz-muted); font-size: 12px; }
+  #jouzetsu-directions .jz-label small { margin-left: auto; font: inherit; opacity: .8; }
+  #jouzetsu-directions .jz-user .jz-label { color: var(--jz-user); }
+  #jouzetsu-directions .jz-assistant .jz-label { color: var(--jz-assistant); }
+  #jouzetsu-directions .jz-actions { display: flex; gap: 3px; margin: 8px 0 -4px; }
+  #jouzetsu-directions .jz-actions .jz-icon { min-height: 30px; padding: 6px; }
+  #jouzetsu-directions .jz-bottom { width: min(100%, 780px); margin: 0 auto; padding: 0 28px 18px; }
+  #jouzetsu-directions .jz-composer { margin: 0; padding: 12px; border: 1px solid var(--jz-border); border-radius: calc(var(--jz-radius) + 4px); background: var(--jz-surface); }
+  #jouzetsu-directions .jz-composer:focus-within { border-color: var(--jz-accent); }
+  #jouzetsu-directions .jz-composer textarea { display: block; width: 100%; min-height: 48px; resize: vertical; padding: 2px 4px 10px; border: 0; background: transparent; color: var(--jz-text); font: inherit; }
+  #jouzetsu-directions .jz-composer textarea::placeholder { color: var(--jz-muted); opacity: 1; }
+  #jouzetsu-directions .jz-tools { display: flex; align-items: center; gap: 3px; }
+  #jouzetsu-directions .jz-model { margin-right: auto; padding: 5px 8px; font-size: 12px; }
+  #jouzetsu-directions .jz-send { background: var(--jz-accent); color: var(--jz-canvas); }
+  #jouzetsu-directions .jz-send:hover { background: var(--jz-accent); color: var(--jz-canvas); filter: brightness(1.1); }
+  #jouzetsu-directions .jz-status { display: flex; justify-content: space-between; gap: 12px; padding: 8px 3px 0; color: var(--jz-muted); font-size: 11px; }
+  #jouzetsu-directions .jz-status span:first-child::before { display: inline-block; width: 5px; height: 5px; margin-right: 6px; border-radius: 50%; background: var(--jz-accent); content: ''; vertical-align: middle; }
+  #jouzetsu-directions .jz-popover { position: absolute; z-index: 2; top: 60px; left: 16px; width: min(250px, calc(100% - 32px)); padding: 14px; background: var(--jz-surface); border: 1px solid var(--jz-border); border-radius: var(--jz-radius); box-shadow: 0 12px 36px light-dark(#21162e1a, #00000055); }
+  #jouzetsu-directions .jz-popover p { margin: 0; color: var(--jz-muted); font-size: 13px; }
+  #jouzetsu-directions .jz-popover h3 { margin: 0 0 6px; font-size: 14px; font-weight: 500; }
+  #jouzetsu-directions .jz-refined .jz-message { padding: 14px 16px; background: var(--jz-surface); border: 1px solid var(--jz-border); border-left: 2px solid var(--jz-assistant); border-radius: var(--jz-radius); }
+  #jouzetsu-directions .jz-refined .jz-user { width: 87%; align-self: flex-end; border-left: 1px solid var(--jz-border); border-right: 2px solid var(--jz-user); }
+  #jouzetsu-directions .jz-reading .jz-transcript { width: min(100%, 690px); padding-top: 36px; padding-bottom: 36px; }
+  #jouzetsu-directions .jz-reading .jz-user { padding: 12px 16px; border-left: 2px solid var(--jz-user); background: var(--jz-raised); border-radius: var(--jz-radius); }
+  #jouzetsu-directions .jz-reading .jz-assistant { padding: 0 2px; }
+  #jouzetsu-directions .jz-reading .jz-assistant .jz-body { line-height: 1.8; }
+  #jouzetsu-directions .jz-reading .jz-bottom { width: min(100%, 690px); }
+  #jouzetsu-directions .jz-reading .jz-composer { padding: 10px; border-radius: var(--jz-radius); }
+  #jouzetsu-directions .jz-reading .jz-header { border-bottom-color: transparent; }
+  #jouzetsu-directions .jz-bubbles .jz-transcript { gap: var(--jz-gap); }
+  #jouzetsu-directions .jz-bubbles .jz-user { align-self: flex-end; max-width: 82%; }
+  #jouzetsu-directions .jz-bubbles .jz-assistant { align-self: flex-start; max-width: 92%; }
+  #jouzetsu-directions .jz-bubbles .jz-body { padding: 14px 18px; background: var(--jz-surface); border: 1px solid var(--jz-border); border-radius: var(--jz-radius) var(--jz-radius) var(--jz-radius) 4px; }
+  #jouzetsu-directions .jz-bubbles .jz-user .jz-body { background: color-mix(in srgb, var(--jz-accent) 12%, var(--jz-surface)); border-color: transparent; border-radius: var(--jz-radius) var(--jz-radius) 4px var(--jz-radius); }
+  #jouzetsu-directions .jz-bubbles .jz-label { padding: 0 6px; }
+  #jouzetsu-directions .jz-bubbles .jz-actions { padding-left: 8px; }
+  @media (max-width: 520px) {
+    #jouzetsu-directions .jz-preview { min-height: 700px; }
+    #jouzetsu-directions .jz-header { padding: 10px; gap: 7px; }
+    #jouzetsu-directions .jz-transcript { padding: 24px 14px; }
+    #jouzetsu-directions .jz-bottom { padding: 0 12px 14px; }
+    #jouzetsu-directions .jz-status .jz-shortcut { display: none; }
+    #jouzetsu-directions .jz-bubbles .jz-user { max-width: 94%; }
+    #jouzetsu-directions .jz-bubbles .jz-assistant { max-width: 100%; }
+    #jouzetsu-directions .jz-refined .jz-user { width: 94%; }
+  }
+  @media (pointer: coarse) {
+    #jouzetsu-directions .jz-icon,
+    #jouzetsu-directions .jz-model,
+    #jouzetsu-directions .jz-actions .jz-icon { min-height: 44px; min-width: 44px; }
+    #jouzetsu-directions .jz-composer textarea { font-size: 16px; }
+  }
+</style>
+<div id="jouzetsu-directions">
+  <div class="viz-carousel" aria-label="Jouzetsu chat design directions">
+    <section data-variant="Refined" aria-label="Refined chat design"></section>
+    <section data-variant="Reading" aria-label="Reading chat design" hidden></section>
+    <section data-variant="Bubbles" aria-label="Bubbles chat design" hidden></section>
+  </div>
+  <template id="jz-direction-template">
+    <div class="jz-preview">
+      <header class="jz-header">
+        <button class="jz-icon" type="button" aria-label="Chat navigation" aria-expanded="false" data-panel="navigation"><i data-lucide="panel-left" aria-hidden="true"></i></button>
+        <div class="jz-title"><div class="jz-brand">JOUZETSU</div><h2>A quieter workspace</h2></div>
+        <button class="jz-icon" type="button" aria-label="Chat settings" aria-expanded="false" data-panel="settings"><i data-lucide="sliders-horizontal" aria-hidden="true"></i></button>
+      </header>
+      <div class="jz-popover" role="region" aria-label="Preview panel" hidden><h3></h3><p></p></div>
+      <div class="jz-transcript" role="log" aria-label="Example conversation" aria-live="polite">
+        <article class="jz-message jz-user">
+          <div class="jz-label">You <small>14:32</small></div>
+          <div class="jz-body"><p>How can I make my desk feel a little calmer?</p></div>
+        </article>
+        <article class="jz-message jz-assistant">
+          <div class="jz-label">Assistant <small>14:32</small></div>
+          <div class="jz-body">
+            <p>Start with the things you see and touch every day.</p>
+            <p><strong>Clear a little space.</strong> Keep the centre of the desk open, with just your current work in reach.</p>
+            <p><strong>Soften the light.</strong> A warm desk lamp and one small plant can make the whole corner feel more inviting.</p>
+          </div>
+          <div class="jz-actions" aria-label="Message actions">
+            <button type="button" class="jz-icon" aria-label="Copy reply" data-action="copy"><i data-lucide="copy" aria-hidden="true"></i></button>
+            <button type="button" class="jz-icon" aria-label="Edit reply" data-action="edit"><i data-lucide="pencil" aria-hidden="true"></i></button>
+            <button type="button" class="jz-icon" aria-label="More message actions" data-action="more"><i data-lucide="ellipsis" aria-hidden="true"></i></button>
+          </div>
+        </article>
+      </div>
+      <div class="jz-bottom">
+        <form class="jz-composer" aria-label="Message composer">
+          <textarea rows="2" aria-label="Message" placeholder="Write a message…"></textarea>
+          <div class="jz-tools">
+            <button type="button" class="jz-icon" aria-label="Add images and templates" data-panel="attachments"><i data-lucide="plus" aria-hidden="true"></i></button>
+            <button type="button" class="jz-icon" aria-label="Reasoning options" data-panel="reasoning"><i data-lucide="lightbulb" aria-hidden="true"></i></button>
+            <button type="button" class="jz-model" data-panel="model">Local model <i data-lucide="chevron-down" aria-hidden="true"></i></button>
+            <button type="submit" class="jz-icon jz-send" aria-label="Send preview message"><i data-lucide="arrow-up" aria-hidden="true"></i></button>
+          </div>
+        </form>
+        <div class="jz-status"><span class="jz-ready" aria-live="polite">Ready</span><span class="jz-shortcut">Shift+Enter to send</span></div>
+      </div>
+    </div>
+  </template>
+</div>
+<script>
+(() => {
+  const root = document.getElementById('jouzetsu-directions');
+  const template = document.getElementById('jz-direction-template');
+  if (!(root instanceof HTMLElement) || !(template instanceof HTMLTemplateElement)) {
+    throw new Error('Missing chat design preview root or template.');
+  }
+  /** @type {ReadonlyArray<{name: 'Refined'|'Reading'|'Bubbles', key: 'refined'|'reading'|'bubbles', radius: number, gap: number, fontSize: number}>} */
+  const directions = [
+    {name: 'Refined', key: 'refined', radius: 7, gap: 18, fontSize: 15},
+    {name: 'Reading', key: 'reading', radius: 5, gap: 28, fontSize: 16},
+    {name: 'Bubbles', key: 'bubbles', radius: 20, gap: 24, fontSize: 15}
+  ];
+  const panelContent = {
+    navigation: ['Chats', 'Recent conversations and New chat would live here.'],
+    settings: ['Chat settings', 'The existing chat settings stay one click away.'],
+    attachments: ['Add to your message', 'Images, Send only, and quick templates.'],
+    reasoning: ['Reasoning', 'Existing model reasoning options would appear here.'],
+    model: ['Local model', 'The current model stays visible beside the composer tools.']
+  };
+  for (const direction of directions) {
+    const section = root.querySelector(`[data-variant="${direction.name}"]`);
+    if (!section) throw new Error(`Missing ${direction.name} design stage.`);
+    section.append(template.content.cloneNode(true));
+    const preview = section.querySelector('.jz-preview');
+    const transcript = section.querySelector('.jz-transcript');
+    const form = section.querySelector('.jz-composer');
+    const input = section.querySelector('textarea');
+    const ready = section.querySelector('.jz-ready');
+    const panel = section.querySelector('.jz-popover');
+    preview.classList.add(`jz-${direction.key}`);
+    preview.setAttribute('aria-label', `${direction.name} appearance`);
+    const state = {radius: direction.radius, spacing: direction.gap, textSize: direction.fontSize};
+    function render() {
+      preview.style.setProperty('--jz-radius', `${state.radius}px`);
+      preview.style.setProperty('--jz-gap', `${state.spacing}px`);
+      preview.style.setProperty('--jz-font-size', `${state.textSize}px`);
+    }
+    render();
+    if (globalThis.Tweak) {
+      const tweak = new Tweak({container: preview, onChange: render});
+      tweak.addSlider(state, 'radius', {label: 'Corner radius', min: 0, max: 24, unit: 'px'});
+      tweak.addSlider(state, 'spacing', {label: 'Message spacing', min: 12, max: 36, unit: 'px'});
+      tweak.addSlider(state, 'textSize', {label: 'Text size', min: 14, max: 18, unit: 'px'});
+    }
+    let activePanel = '';
+    preview.querySelectorAll('[data-panel]').forEach(button => {
+      button.addEventListener('click', () => {
+        const name = button.dataset.panel;
+        activePanel = activePanel === name ? '' : name;
+        panel.hidden = !activePanel;
+        preview.querySelectorAll('[aria-expanded]').forEach(trigger => {
+          trigger.setAttribute('aria-expanded', String(trigger.dataset.panel === activePanel));
+        });
+        if (activePanel) {
+          const [heading, detail] = panelContent[activePanel];
+          panel.querySelector('h3').textContent = heading;
+          panel.querySelector('p').textContent = detail;
+        }
+      });
+    });
+    preview.addEventListener('keydown', event => {
+      if (event.key === 'Escape') {
+        activePanel = '';
+        panel.hidden = true;
+        preview.querySelectorAll('[aria-expanded]').forEach(button => button.setAttribute('aria-expanded', 'false'));
+      }
+    });
+    preview.querySelectorAll('[data-action]').forEach(button => {
+      button.addEventListener('click', () => {
+        const body = button.closest('.jz-message').querySelector('.jz-body');
+        if (button.dataset.action === 'copy') {
+          const selection = window.getSelection();
+          if (selection) {
+            const range = document.createRange();
+            range.selectNodeContents(body);
+            selection.removeAllRanges();
+            selection.addRange(range);
+            ready.textContent = 'Reply selected — use your copy shortcut';
+          }
+        } else if (button.dataset.action === 'edit') {
+          const editing = body.contentEditable !== 'true';
+          body.contentEditable = String(editing);
+          button.setAttribute('aria-pressed', String(editing));
+          ready.textContent = editing ? 'Editing preview reply' : 'Ready';
+          if (editing) body.focus();
+        } else {
+          panel.hidden = false;
+          panel.querySelector('h3').textContent = 'Message actions';
+          panel.querySelector('p').textContent = 'Regenerate, Continue, Fork, Merge, and Delete remain available here.';
+        }
+      });
+    });
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const text = input.value.trim();
+      if (!text) return;
+      const message = transcript.querySelector('.jz-user').cloneNode(true);
+      message.querySelector('.jz-body').textContent = text;
+      message.querySelector('small').remove();
+      transcript.append(message);
+      input.value = '';
+      ready.textContent = 'Preview message added';
+    });
+    input.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && (event.shiftKey || event.metaKey)) {
+        event.preventDefault();
+        form.requestSubmit();
+      }
+    });
+  }
+  if (globalThis.lucide) lucide.createIcons({attrs: {width: 16, height: 16}});
+})();
+</script>

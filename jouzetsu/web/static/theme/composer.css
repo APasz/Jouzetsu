@@ -84,21 +84,26 @@
     list-style: none;
 }
 
-.jouzetsu-composer-menu-toggle::-webkit-details-marker {
+.jouzetsu-composer-menu-toggle::-webkit-details-marker,
+.jouzetsu-composer-submenu-toggle::-webkit-details-marker {
     display: none;
 }
 
-.jouzetsu-composer-menu-toggle[data-reasoning-state="on"] {
+.jouzetsu-composer-submenu-toggle[data-reasoning-state="on"] .jouzetsu-reasoning-icon {
     color: var(--jouzetsu-app-key-visual);
     background: var(--jouzetsu-app-subtle);
 }
 
-.jouzetsu-composer-menu-toggle[data-reasoning-state="off"] {
+.jouzetsu-reasoning-icon {
+    display: inline-flex;
     position: relative;
+}
+
+.jouzetsu-composer-submenu-toggle[data-reasoning-state="off"] .jouzetsu-reasoning-icon {
     color: var(--jouzetsu-app-text-muted);
 }
 
-.jouzetsu-composer-menu-toggle[data-reasoning-state="off"]::after {
+.jouzetsu-composer-submenu-toggle[data-reasoning-state="off"] .jouzetsu-reasoning-icon::after {
     position: absolute;
     left: 50%;
     top: 50%;
@@ -116,7 +121,7 @@
     z-index: 4;
     bottom: calc(100% + 6px);
     left: 0;
-    min-width: 160px;
+    min-width: 220px;
     max-height: min(420px, var(--jouzetsu-composer-menu-max-height, 60dvh));
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -144,22 +149,47 @@
     height: 18px;
 }
 
-.jouzetsu-reasoning-options .jouzetsu-composer-menu-item[aria-pressed="true"] {
+.jouzetsu-composer-submenu-options .jouzetsu-composer-menu-item[aria-pressed="true"] {
     border-left-color: var(--jouzetsu-app-key-visual);
     background: var(--jouzetsu-app-subtle);
 }
 
-.jouzetsu-composer-templates {
+.jouzetsu-composer-submenu-toggle {
+    cursor: pointer;
+    list-style: none;
+}
+
+.jouzetsu-composer-menu-text {
+    flex: 1;
+    min-width: 0;
+}
+
+.jouzetsu-composer-menu-text small {
+    display: block;
+    color: var(--jouzetsu-app-text-muted);
+    font-size: 11px;
+}
+
+.jouzetsu-composer-menu-item .jouzetsu-composer-submenu-arrow {
+    width: 14px;
+    height: 14px;
+    margin-left: auto;
+}
+
+.jouzetsu-composer-submenu[open] > summary .jouzetsu-composer-submenu-arrow {
+    transform: rotate(90deg);
+}
+
+.jouzetsu-composer-submenu-options {
+    margin: 0 0 4px 18px;
+    border-left: 1px solid var(--jouzetsu-app-border);
+    padding-left: 4px;
+}
+
+.jouzetsu-composer-menu-options > [data-image-upload-control] {
     margin-top: 4px;
     padding-top: 4px;
     border-top: 1px solid var(--jouzetsu-app-border);
-}
-
-.jouzetsu-composer-menu-label {
-    display: block;
-    padding: 4px 10px;
-    color: var(--jouzetsu-app-text-muted);
-    font-size: 11px;
 }
 
 .jouzetsu-image-gallery {

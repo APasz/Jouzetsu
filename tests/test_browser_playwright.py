@@ -317,6 +317,48 @@ def test_regenerate_button_replaces_its_reply_using_only_the_previous_history(
     assert chat.draft == "Keep this unsent draft"
 
 
+@pytest.mark.parametrize("dark_mode", [False, True])
+def test_message_frames_stay_neutral_and_active_glows_follow_the_rail(
+    browser_page: Page, browser_server: BrowserServer, dark_mode: bool
+) -> None:
+    browser_server.state.config.ui.dark_mode = dark_mode
+    _seed_transcript(browser_server, 1, "Message frame sample")
+    _open_chat_page(browser_page)
+    neutral = _rendered_css_colour(browser_page, "--jouzetsu-app-border")
+
+    for width, rail_width in ((640, 2), (641, 3)):
+        browser_page.set_viewport_size({"width": width, "height": 844})
+        for role, rail_side, states in (
+            ("user", "right", ("is-editing",)),
+            ("assistant", "left", ("is-editing", "is-streaming", "is-regenerating")),
+        ):
+            message = browser_page.locator(f".jouzetsu-message.is-{role}")
+            surface = message.locator(".jouzetsu-message-surface")
+            accent = _rendered_css_colour(browser_page, f"--jouzetsu-{role}-accent")
+            for state in ("", *states):
+                message.evaluate(
+                    """(element, state) => {
+                        element.classList.remove('is-editing', 'is-streaming', 'is-regenerating');
+                        if (state) element.classList.add(state);
+                    }""",
+                    state,
+                )
+                for side in ("top", "right", "bottom", "left"):
+                    is_rail = side == rail_side
+                    expect(surface).to_have_css(f"border-{side}-color", accent if is_rail else neutral)
+                    expect(surface).to_have_css(f"border-{side}-width", f"{rail_width if is_rail else 1}px")
+                if state:
+                    shadow_offset = -rail_width if role == "user" else rail_width
+                    expect(surface).to_have_css("box-shadow", re.compile(rf" {shadow_offset}px 0px 0px 0px inset"))
+                if state in ("is-streaming", "is-regenerating"):
+                    assert (
+                        surface.evaluate("element => getComputedStyle(element, '::before').width") == f"{rail_width}px"
+                    )
+                    assert (
+                        surface.evaluate("element => getComputedStyle(element, '::before').left") == f"{-rail_width}px"
+                    )
+
+
 @pytest.mark.parametrize("reduced_motion", [False, True])
 @pytest.mark.parametrize("stop_before_text", [False, True])
 def test_regeneration_rail_reverses_while_waiting_then_streams_normally(
@@ -1353,7 +1395,8 @@ def test_composer_menu_supports_keyboard_images_and_send_only(
     expect(send_only).to_be_visible()
     expect(send_only).to_be_disabled()
     browser_page.keyboard.press("Tab")
-    expect(browser_page.get_by_test_id("add-images-button")).to_be_focused()
+    expect(browser_page.get_by_test_id("quick-templates-toggle")).to_be_focused()
+    expect(menu.locator(":scope > .jouzetsu-composer-menu-options > :last-child [data-image-picker]")).to_be_visible()
     browser_page.keyboard.press("Escape")
     expect(send_only).not_to_be_visible()
     expect(toggle).to_be_focused()
@@ -1403,6 +1446,8 @@ def test_quick_templates_insert_from_the_message_actions_menu(
     input_field.fill(existing)
     browser_page.get_by_test_id("composer-menu-toggle").press("Enter")
     templates = browser_page.get_by_role("group", name="Quick templates", exact=True)
+    expect(templates).not_to_be_visible()
+    browser_page.get_by_test_id("quick-templates-toggle").press("Enter")
     expect(templates).to_be_visible()
     expect(browser_page.locator(".jouzetsu-composer-footer [data-suggestion]")).to_have_count(0)
     templates.get_by_role("button", name=prompt.label, exact=True).press("Enter")
@@ -1424,6 +1469,7 @@ def test_quick_template_menu_scrolls_within_a_short_mobile_viewport(
     page.set_viewport_size({"width": 390, "height": 360})
     _open_chat_page(page)
     page.get_by_test_id("composer-menu-toggle").tap()
+    page.get_by_test_id("quick-templates-toggle").tap()
     _wait_for_animation_frames(page)
     options = page.locator(".jouzetsu-composer-menu-options")
     bounds = options.bounding_box()
@@ -1533,9 +1579,10 @@ def test_image_picker_survives_generation_finishing(browser_page: Page, browser_
         gate.set()
 
 
-def _expect_message_action_colour(page: Page, marker: str, action: MessageAction, style: MessageActionStyle) -> None:
-    field = action.color_field.replace("_", "-") if style is MessageActionStyle.SEMANTIC else "message-actions"
-    expected = cast(
+def _rendered_css_colour(page: Page, variable: str) -> str:
+    """Resolve a theme variable to the browser's computed colour representation."""
+
+    return cast(
         str,
         page.evaluate(
             """variable => {
@@ -1546,9 +1593,14 @@ def _expect_message_action_colour(page: Page, marker: str, action: MessageAction
             reference.remove();
             return colour;
         }""",
-            f"--jouzetsu-app-{field}",
+            variable,
         ),
     )
+
+
+def _expect_message_action_colour(page: Page, marker: str, action: MessageAction, style: MessageActionStyle) -> None:
+    field = action.color_field.replace("_", "-") if style is MessageActionStyle.SEMANTIC else "message-actions"
+    expected = _rendered_css_colour(page, f"--jouzetsu-app-{field}")
     button = page.get_by_test_id(marker)
     expect(button).to_have_css("color", expected)
     icons = button.locator("svg").all()
@@ -1583,9 +1635,13 @@ def _set_browser_models(server: BrowserServer, models: tuple[RegisteredModel, ..
     server.client.descriptors = tuple(model.descriptor for model in models)
 
 
-def test_reasoning_control_updates_chat_profile(browser_page: Page, browser_server: BrowserServer) -> None:
+@pytest.mark.parametrize("viewport_width", [960, 390])
+def test_reasoning_control_updates_chat_profile(
+    browser_page: Page, browser_server: BrowserServer, viewport_width: int
+) -> None:
     from jouzetsu.backend_models import BackendKind, ModelManagementSettings
 
+    browser_page.set_viewport_size({"width": viewport_width, "height": 844})
     state = browser_server.state
     configuration = state.config.backends
     backend = configuration.backends[0]
@@ -1608,40 +1664,58 @@ def test_reasoning_control_updates_chat_profile(browser_page: Page, browser_serv
     toggle = browser_page.get_by_test_id("reasoning-level-toggle")
     expect(toggle).to_have_attribute("data-reasoning-state", "automatic")
     expect(toggle).to_have_attribute("aria-label", "Reasoning level: Model default (Automatic)")
-    reasoning_menu = browser_page.locator("[data-reasoning-menu]")
+    reasoning_menu = browser_page.locator('[data-composer-submenu="reasoning"]')
     actions_menu = browser_page.locator("[data-composer-menu]")
+    expect(toggle).not_to_be_visible()
+    browser_page.get_by_test_id("composer-menu-toggle").click()
     toggle.click()
     expect(reasoning_menu).to_have_js_property("open", True)
-    browser_page.evaluate("window.reasoningMenu = document.querySelector('[data-reasoning-menu]')")
+    browser_page.evaluate("""window.reasoningMenu = document.querySelector('[data-composer-submenu="reasoning"]')""")
     browser_page.get_by_test_id("message-input").fill("Draft updated while the menu is open")
     browser_page.wait_for_function("() => document.getElementById('chat-fragment').dataset.draftRevision === '1'")
     expect(reasoning_menu).to_have_js_property("open", True)
-    assert browser_page.evaluate("window.reasoningMenu === document.querySelector('[data-reasoning-menu]')")
+    assert browser_page.evaluate(
+        """window.reasoningMenu === document.querySelector('[data-composer-submenu="reasoning"]')"""
+    )
+    expect(actions_menu).to_have_js_property("open", True)
     browser_page.get_by_test_id("message-input").click()
     expect(reasoning_menu).to_have_js_property("open", False)
-    toggle.click()
     browser_page.get_by_test_id("composer-menu-toggle").click()
+    toggle.click()
+    browser_page.get_by_test_id("quick-templates-toggle").click()
     expect(reasoning_menu).to_have_js_property("open", False)
     expect(actions_menu).to_have_js_property("open", True)
     toggle.click()
-    expect(actions_menu).to_have_js_property("open", False)
+    expect(browser_page.locator('[data-composer-submenu="templates"]')).to_have_js_property("open", False)
+    expect(actions_menu).to_have_js_property("open", True)
     expect(reasoning_menu).to_have_js_property("open", True)
     browser_page.keyboard.press("Escape")
     expect(reasoning_menu).to_have_js_property("open", False)
     expect(toggle).to_be_focused()
+    expect(actions_menu).to_have_js_property("open", True)
+    browser_page.keyboard.press("Escape")
+    expect(actions_menu).to_have_js_property("open", False)
+    expect(browser_page.get_by_test_id("composer-menu-toggle")).to_be_focused()
+    browser_page.get_by_test_id("composer-menu-toggle").click()
     toggle.click()
     model_default = browser_page.get_by_role("button", name="Model default", exact=True)
     expect(model_default).to_have_attribute("aria-pressed", "true")
     with browser_page.expect_response("**/chat/reasoning-level") as response:
-        browser_page.get_by_role("button", name="Off", exact=True).click()
+        browser_page.get_by_role("button", name="Off", exact=True).press("Enter")
     assert response.value.ok
     expect(toggle).to_have_attribute("data-reasoning-state", "off")
     expect(toggle).to_have_attribute("aria-label", "Reasoning level: Off")
-    assert toggle.evaluate("element => getComputedStyle(element, '::after').width") == "22px"
+    expect(actions_menu).to_have_js_property("open", False)
+    expect(browser_page.get_by_test_id("composer-menu-toggle")).to_be_focused()
+    assert (
+        toggle.locator(".jouzetsu-reasoning-icon").evaluate("element => getComputedStyle(element, '::after').width")
+        == "22px"
+    )
     expect(browser_page.locator("#chat-fragment")).to_have_attribute("data-revision", str(state.chats[0].revision))
     profile = state.chats[0].inference.selected_profile
     assert profile is not None and profile.reasoning == "off"
     browser_page.reload()
+    browser_page.get_by_test_id("composer-menu-toggle").click()
     browser_page.get_by_test_id("reasoning-level-toggle").click()
     off = browser_page.get_by_role("button", name="Off", exact=True)
     expect(off).to_have_attribute("aria-pressed", "true")

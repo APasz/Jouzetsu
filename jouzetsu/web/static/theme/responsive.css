@@ -1,4 +1,4 @@
-/* Motion and narrow layouts */
+/* Motion and responsive layouts */
 @media (prefers-reduced-motion: reduce) {
 
     .jouzetsu-composer-status-progress-fill {
@@ -32,6 +32,8 @@
     }
 
     .jouzetsu-message {
+        --jouzetsu-message-rail-width: 2px;
+
         width: 100%;
         min-width: 0;
     }

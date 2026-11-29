@@ -663,7 +663,7 @@ def test_loading_composer_status_renders_numeric_progress_bar() -> None:
     assert 'aria-valuenow="50.000"' in live_markup
 
 
-def test_composer_groups_quick_templates_in_the_message_actions_menu() -> None:
+def test_composer_groups_quick_templates_in_a_submenu_above_images() -> None:
     view: ChatView = _chat_view(
         Chat(id="chat-shortcuts"),
         starter_prompts=(
@@ -675,9 +675,12 @@ def test_composer_groups_quick_templates_in_the_message_actions_menu() -> None:
     markup: str = str(render_composer(view, edit_message_id="", editing_message=None))
 
     assert 'aria-label="Quick templates"' in markup
+    assert 'data-composer-submenu="templates"' in markup
+    assert 'data-testid="quick-templates-toggle"' in markup
     assert 'data-testid="composer-suggestion-0"' in markup
     assert 'data-testid="composer-suggestion-1"' in markup
-    assert markup.index('data-testid="composer-suggestion-1"') < markup.index('class="jouzetsu-composer-footer"')
+    assert markup.index('data-testid="send-only-button"') < markup.index('data-composer-submenu="templates"')
+    assert markup.index('data-testid="composer-suggestion-1"') < markup.index('data-testid="add-images-button"')
 
 
 def test_ready_composer_status_omits_model_name_but_keeps_completion_metrics() -> None:

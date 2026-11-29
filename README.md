@@ -43,8 +43,9 @@ jouzetsu --home /path/to/Jouzetsu
 - Character profiles and JSON preset packs; start immutable single-character or
   multi-character chats in Roleplay, Assistant, Story, or Custom prompt modes.
 - Shared drafts and live SSE updates, explicit chat URLs and browser-local
-  navigation. The composer's **+** menu groups Add images, Send only and quick templates;
-  Shift-click on Send also saves without generating.
+  navigation. The composer's **+** menu includes Send only, expandable Reasoning and
+  Quick templates submenus, and Add images at the bottom. Shift-click on Send also
+  saves without generating.
 - Phrase-based browser enrollment; actual localhost connections always have
   administrative access. Approved remote browsers share ordinary settings.
 
@@ -129,8 +130,8 @@ have no native load/unload controls. Unknown vision support blocks image inferen
 unsupported/unknown sampling parameters remain stored and are marked inactive.
 No credentials or arbitrary generation parameters are exposed.
 
-LM Studio models with known reasoning options show a lightbulb beside the
-composer's **+** button. Choose the model default, Automatic, or an advertised
+LM Studio models with known reasoning options show a Reasoning submenu in the
+composer's **+** menu. Choose the model default, Automatic, or an advertised
 option; the selection persists in the chat until changed or the model changes.
 Set per-model reasoning defaults by opening a model card in **Backends**. If discovery does not
 provide options, configure them in that dialog. Automatic leaves the choice

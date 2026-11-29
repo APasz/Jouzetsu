@@ -9,6 +9,7 @@ import {
 import { addCsrfToken, liveFormBody, randomIdentifier, synchronizeLiveFormProgress } from './forms.js';
 import { synchronizeBackendControls } from './backends.js';
 import { synchronizeModelPickers } from './model-picker.js';
+import { COMPOSER_MENU_SELECTOR } from './composer.js';
 
 const FULL_REFRESH = 'full';
 const COMPOSER_REFRESH = 'composer';
@@ -28,7 +29,6 @@ const stableMarkup = (element) => {
     clone.classList.remove('is-resized');
     clone.removeAttribute('data-composer-requested-height');
     clone.removeAttribute('data-composer-minimum-height');
-    if (clone.matches('[data-reasoning-menu]')) clone.removeAttribute('open');
     return clone.outerHTML;
 };
 
@@ -614,9 +614,12 @@ export class ChatController {
             && currentForm.dataset.composerMode === nextForm.dataset.composerMode
         );
         if (sameChat && sameComposerMode) {
-            const menu = currentComposer.querySelector('[data-composer-menu]');
-            const nextMenu = nextComposer.querySelector('[data-composer-menu]');
-            if (menu instanceof HTMLDetailsElement && nextMenu instanceof HTMLDetailsElement) nextMenu.open = menu.open;
+            currentComposer.querySelectorAll(COMPOSER_MENU_SELECTOR).forEach((menu) => {
+                const kind = menu.dataset.composerSubmenu;
+                const selector = kind ? `[data-composer-submenu="${CSS.escape(kind)}"]` : '[data-composer-menu]';
+                const nextMenu = nextComposer.querySelector(selector);
+                if (menu instanceof HTMLDetailsElement && nextMenu instanceof HTMLDetailsElement) nextMenu.open = menu.open;
+            });
         }
         const missingEditedMessage = sameChat
             && currentForm?.dataset.composerMode === 'edit'
