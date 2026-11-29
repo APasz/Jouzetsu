@@ -211,6 +211,7 @@ export class ComposerController {
         const visibilityChanged = currentReasoning.hidden === Boolean(reasoning);
         if (content.textContent !== reasoning) content.textContent = reasoning;
         currentReasoning.hidden = !reasoning;
+        if (!reasoning) currentReasoning.open = false;
         if (visibilityChanged) this.scheduleViewportReconciliation();
         return true;
     }

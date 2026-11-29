@@ -585,6 +585,45 @@ def test_thinking_disclosure_stays_open_through_reasoning_and_draft_refreshes(
         gate.set()
 
 
+@pytest.mark.parametrize("stop_generation", [False, True])
+def test_thinking_disclosure_resets_when_generation_ends(
+    browser_page: Page, browser_server: BrowserServer, stop_generation: bool
+) -> None:
+    completion_gate, next_completion_gate = Event(), Event()
+    browser_server.client.response_reasoning = "Reasoning for the first reply"
+    browser_server.client.completion_gate = completion_gate
+    try:
+        _open_chat_page(browser_page)
+        browser_page.get_by_test_id("message-input").fill("Think about this")
+        browser_page.get_by_test_id("send-message-button").click()
+        reasoning = browser_page.get_by_test_id("generation-reasoning")
+        expect(reasoning).to_be_visible()
+        reasoning.locator("summary").click()
+        expect(reasoning).to_have_js_property("open", True)
+
+        if stop_generation:
+            browser_page.get_by_test_id("stop-generation-button").click()
+        else:
+            completion_gate.set()
+
+        expect(browser_page.get_by_test_id("send-message-button")).to_be_visible()
+        expect(reasoning).to_be_hidden()
+        expect(reasoning).to_have_js_property("open", False)
+
+        browser_server.client.response_reasoning = "Reasoning for the next reply"
+        browser_server.client.completion_gate = next_completion_gate
+        browser_page.get_by_test_id("message-input").fill("Think again")
+        browser_page.get_by_test_id("send-message-button").click()
+        expect(reasoning).to_be_visible()
+        expect(reasoning.locator("pre")).to_have_text("Reasoning for the next reply")
+        expect(reasoning).to_have_js_property("open", False)
+        reasoning.locator("summary").click()
+        expect(reasoning).to_have_js_property("open", True)
+    finally:
+        completion_gate.set()
+        next_completion_gate.set()
+
+
 def _dispatch_touch(
     session: CDPSession,
     phase: Literal["touchStart", "touchMove", "touchEnd", "touchCancel"],
