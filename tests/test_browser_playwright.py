@@ -369,7 +369,7 @@ def test_deletion_preserves_the_empty_state_alongside_an_error(
     _pause_message_removals(browser_page)
     chat = browser_server.state.chats[0]
     deleted = chat.add_message("user", "Delete the final message")
-    browser_server.state.session(chat.id).latest_error = BackendError(BackendErrorCategory.OFFLINE, "Backend offline")
+    browser_server.state.session(chat.id).reject(BackendError(BackendErrorCategory.OFFLINE, "Backend offline"))
     _open_chat_page(browser_page)
     browser_page.get_by_test_id(f"delete-message-{deleted.id}").click()
     removing = browser_page.locator(_message_selector(deleted.id))
@@ -1012,7 +1012,10 @@ def test_thinking_disclosure_stays_open_through_reasoning_and_draft_refreshes(
         expect(reasoning).to_have_js_property("open", True)
         assert browser_page.evaluate("window.reasoningElement === document.getElementById('generation-reasoning')")
         chat_id = browser_server.state.chats[0].id
-        browser_server.state.session(chat_id).live_reasoning = "A later reasoning step"
+        job = browser_server.state.inference.job(chat_id)
+        assert job is not None
+        job.reasoning_fragments[:] = ["A later reasoning step"]
+        job.publish_preview(job.preview.content)
         _create_chat_in_background(browser_page)
         expect(reasoning.locator("pre")).to_have_text("A later reasoning step")
         expect(reasoning).to_have_js_property("open", True)

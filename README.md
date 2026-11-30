@@ -201,7 +201,11 @@ migration is not supported. Gate 4 deployment is documented in
 
 The service locks committed chat data as soon as a job is accepted, including
 queued/loading work. Drafts remain editable. Jobs and errors are memory-only;
-caller cancellation does not cancel server-owned generation. Completed,
+each job owns its lifecycle transitions, cancellation intent, errors and live
+output. Chat sessions derive generation state from that job and retain only its
+status/error result after release. Request preparation and native model
+maintenance are separate from document-command orchestration.
+Caller cancellation does not cancel server-owned generation. Completed,
 interrupted, and deliberately cancelled text is saved before publication.
 Reasoning alone never creates or replaces an assistant response. Attribution
 retains backend/model identities and label snapshots after renames or deletion.

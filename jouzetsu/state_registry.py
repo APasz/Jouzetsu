@@ -64,7 +64,7 @@ class ChatRegistry:
             raise ValueError(f"duplicate chat id: {chat.id}")
         session = ChatSession(
             chat=chat,
-            runtime_status=runtime_status,
+            idle_status=runtime_status,
             empty_state_message=self._empty_state_message(),
         )
         self._sessions_by_id[chat.id] = session

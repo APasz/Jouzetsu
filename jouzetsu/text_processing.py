@@ -27,7 +27,10 @@ def apply_case_preserving_word_replacements(
 
     def replace_match(match: re.Match[str]) -> str:
         source_text: str = match.group(1)
-        replacement: str = replacement_by_source[source_text.casefold()]
+        replacement = replacement_by_source.get(source_text.casefold())
+        # Unicode IGNORECASE also matches distinct casefold keys, such as I/ı.
+        if replacement is None:
+            return source_text
         return _apply_source_case(source_text, replacement)
 
     return pattern.sub(replace_match, text)

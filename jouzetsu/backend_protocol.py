@@ -77,6 +77,10 @@ class BackendError(RuntimeError):
         self.category: BackendErrorCategory = category
         super().__init__(message)
 
+    def detached(self) -> BackendError:
+        """Retain safe diagnostics without keeping request frames or exception chains."""
+        return BackendError(self.category, str(self))
+
 
 class UnsafeContextError(BackendError):
     """The backend cannot confirm that it preserved the full conversation."""

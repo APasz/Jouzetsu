@@ -19,3 +19,4 @@ config.json
 # Per-installation deployment settings and private operational records.
 /deploy/local.toml
 /deploy/private/
+REFACTORING_LIST.txt

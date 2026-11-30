@@ -6,6 +6,7 @@ from dataclasses import replace
 
 from ..backend_models import GenerationProfile
 from ..backend_protocol import BackendReachability, ModelAvailability
+from ..inference_jobs import JobPhase
 from ..runtime import RuntimePhase
 from ..state import AppState
 from .icon import app_icon_url
@@ -64,7 +65,7 @@ def chat_view(state: AppState, chat_id: str) -> ChatView:
         live_response=live_response,
         replacement_id=job.replacement_id if job else None,
         latest_error=session.latest_error,
-        save_failed=job is not None and job.save_error is not None,
+        save_failed=job is not None and job.phase is JobPhase.SAVE_FAILED,
         draft_write_error=state.persistence.chat_write_error is not None,
         model_availability=state.inference.model_availability(session.chat.inference.selected_model)
         if backend is not None and session.chat.inference.selected_model is not None
