@@ -19,8 +19,13 @@ const LATEST_MESSAGE_ACTION_PATTERN = /^\/messages\/[^/]+\/(?:continue|regenerat
 const submissionKey = (chatId) => `jouzetsu-submission-${chatId}`;
 
 const messageChildren = (messages) => Array.from(messages.children).filter(
-    (child) => child instanceof HTMLElement && child.dataset.messageId,
+    (child) => child instanceof HTMLElement && child.dataset.messageId && !child.classList.contains('is-removing'),
 );
+
+const skipRemovingMessages = (element) => {
+    while (element?.classList.contains('is-removing')) element = element.nextElementSibling;
+    return element;
+};
 
 const stableMarkup = (element) => {
     const clone = element.cloneNode(true);
@@ -189,6 +194,7 @@ export class ChatController {
                 next.setAttribute('inert', '');
                 next.setAttribute('aria-hidden', 'true');
             }
+            if (!current.isConnected) return;
             this.#reconcileFragment(current, next, followLatest);
             rememberChat();
             this.#images.synchronize();
@@ -579,7 +585,7 @@ export class ChatController {
             currentTopbar.replaceWith(nextTopbar);
             if (focusedPanel) nextTopbar.querySelector(`[data-panel-open="${CSS.escape(focusedPanel)}"]`)?.focus({ preventScroll: true });
         }
-        this.#reconcileMessageList(currentMessages, nextMessages);
+        this.#reconcileMessageList(currentMessages, nextMessages, sameChat && !(nextStreaming instanceof HTMLElement));
         this.#reconcileComposer(currentComposer, nextComposer, next.dataset.draftRevision);
         if (sameChat && nextStreaming instanceof HTMLElement && (followLatest || stickToBottom)) {
             this.#messages.restoreScroll(currentMessages, messageScrollTop, streamingMessageAnchor);
@@ -695,19 +701,19 @@ export class ChatController {
         this.#composer.syncStatusElapsedTimer();
     }
 
-    #reconcileMessageList(current, next) {
+    #reconcileMessageList(current, next, animateRemovals) {
         syncElementAttributes(current, next);
         const nextMessages = messageChildren(next);
-        if (!nextMessages.length) {
-            if (current.innerHTML !== next.innerHTML) {
-                current.replaceChildren(...Array.from(next.childNodes, (child) => child.cloneNode(true)));
-            }
-            return;
-        }
         const currentById = new Map(messageChildren(current).map((message) => [message.dataset.messageId, message]));
         const nextIds = new Set(nextMessages.map((message) => message.dataset.messageId));
         for (const message of messageChildren(current)) {
-            if (!nextIds.has(message.dataset.messageId)) message.remove();
+            if (nextIds.has(message.dataset.messageId)) continue;
+            if (
+                animateRemovals
+                && message.matches('.is-user, .is-assistant')
+                && !message.matches('.is-streaming, .is-regenerating')
+            ) this.#messages.animateRemoval(message);
+            else message.remove();
         }
         for (const nextMessage of nextMessages) {
             const messageId = nextMessage.dataset.messageId;
@@ -722,17 +728,18 @@ export class ChatController {
                 currentById.set(messageId, replacement);
             }
         }
-        let insertionPoint = current.firstElementChild;
-        for (const nextMessage of nextMessages) {
-            const messageId = nextMessage.dataset.messageId;
+        let insertionPoint = skipRemovingMessages(current.firstElementChild);
+        for (const nextChild of next.children) {
+            const messageId = nextChild.dataset.messageId;
             const existing = currentById.get(messageId);
-            const message = existing instanceof HTMLElement && existing.isConnected ? existing : nextMessage.cloneNode(true);
-            currentById.set(messageId, message);
+            const message = existing instanceof HTMLElement && existing.isConnected ? existing
+                : insertionPoint?.isEqualNode(nextChild) ? insertionPoint : nextChild.cloneNode(true);
+            if (messageId) currentById.set(messageId, message);
             if (message !== insertionPoint) current.insertBefore(message, insertionPoint);
-            insertionPoint = message.nextElementSibling;
+            insertionPoint = skipRemovingMessages(message.nextElementSibling);
         }
         while (insertionPoint) {
-            const nextSibling = insertionPoint.nextElementSibling;
+            const nextSibling = skipRemovingMessages(insertionPoint.nextElementSibling);
             insertionPoint.remove();
             insertionPoint = nextSibling;
         }

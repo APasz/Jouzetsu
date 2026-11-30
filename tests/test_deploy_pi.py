@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import shlex
 import stat
 import subprocess
+import sys
 from ipaddress import IPv4Network
 from pathlib import Path
 from typing import Literal
@@ -10,7 +12,13 @@ import pytest
 
 from deploy.configuration import DeploymentSettings
 from scripts import deploy_pi
-from scripts.deploy_pi import committed_revision, export_committed_source, rsync_arguments, sync_local_configuration
+from scripts.deploy_pi import (
+    committed_revision,
+    export_committed_source,
+    load_sudo_password,
+    rsync_arguments,
+    sync_local_configuration,
+)
 
 
 def git(repository: Path, *arguments: str) -> str:
@@ -25,7 +33,7 @@ def repository(tmp_path: Path) -> Path:
     root = tmp_path / "repository"
     (root / "jouzetsu").mkdir(parents=True)
     _ = (root / "jouzetsu" / "app.py").write_text("committed code")
-    _ = (root / ".gitignore").write_text("ignored.py\ndeploy/local.toml\ndata/\n")
+    _ = (root / ".gitignore").write_text("ignored.py\ndeploy/local.toml\ndata/\n._*\n")
     _ = git(root, "init")
     _ = git(root, "add", ".")
     _ = git(root, "commit", "-m", "Initial deployment test")
@@ -63,11 +71,86 @@ def test_export_uses_the_captured_commit_and_excludes_ignored_files(repository: 
     _ = git(repository, "commit", "-m", "Later commit")
     _ = (repository / "jouzetsu" / "app.py").write_text("later working-tree edit")
     _ = (repository / "ignored.py").write_text("ignored private code")
+    _ = (repository / "._kitsune").write_text("local test password")
     target = tmp_path / "export"
     export_committed_source(repository, commit, target)
     assert (target / "jouzetsu" / "app.py").read_text() == "committed code"
     assert not (target / "ignored.py").exists()
     assert not (target / ".git").exists()
+    assert not (target / "._kitsune").exists()
+
+
+def test_missing_sudo_password_keeps_interactive_authentication(tmp_path: Path) -> None:
+    assert load_sudo_password(tmp_path) is None
+
+
+@pytest.mark.parametrize("ending", ["", "\n", "\r\n"])
+def test_sudo_password_preserves_spaces_and_special_characters(tmp_path: Path, ending: str) -> None:
+    password = " p@ss ' \" $() ` ☃ "
+    _ = (tmp_path / "._kitsune").write_bytes(f"{password}{ending}".encode())
+    assert load_sudo_password(tmp_path) == password
+
+
+@pytest.mark.parametrize("contents", ["", "\n", "one\ntwo", "one\n\n", "one\0two"])
+def test_invalid_sudo_password_is_rejected(tmp_path: Path, contents: str) -> None:
+    _ = (tmp_path / "._kitsune").write_text(contents)
+    with pytest.raises(ValueError, match="exactly one non-empty password line"):
+        _ = load_sudo_password(tmp_path)
+
+
+@pytest.mark.parametrize("password", [None, "test ' $() password"])
+def test_administrator_command_supplies_password_only_through_stdin(
+    monkeypatch: pytest.MonkeyPatch, password: str | None,
+) -> None:
+    commands: list[list[str]] = []
+
+    def run(
+        command: list[str], *, check: bool, text: bool, input: str | None,
+    ) -> subprocess.CompletedProcess[str]:
+        commands.append(list(command))
+        assert check and text
+        assert input == (None if password is None else f"{password}\n")
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(deploy_pi.subprocess, "run", run)
+    deploy_pi.remote(
+        "app-host.example", ["systemctl", "stop", "jouzetsu.service"], administrator=True, sudo_password=password,
+    )
+    assert len(commands) == 1
+    assert commands[0][:3] == ["ssh", "-t" if password is None else "-T", "app-host.example"]
+    expected = ["sudo", "--"] if password is None else [
+        "sudo", "-S", "-p", "", "--", "/bin/sh", "-c", 'exec "$@" </dev/null', "sh",
+    ]
+    assert shlex.split(commands[0][3]) == [*expected, "systemctl", "stop", "jouzetsu.service"]
+
+
+def test_sudo_password_is_rejected_for_unprivileged_commands() -> None:
+    with pytest.raises(ValueError, match="requires an administrator command"):
+        deploy_pi.remote("app-host.example", ["true"], sudo_password="test password")
+
+
+@pytest.mark.parametrize("authenticate", [False, True])
+def test_privileged_command_cannot_read_the_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, authenticate: bool,
+) -> None:
+    ssh = tmp_path / "ssh"
+    _ = ssh.write_text('#!/bin/sh\nexec /bin/sh -c "$3"\n')
+    ssh.chmod(0o700)
+    sudo = tmp_path / "sudo"
+    _ = sudo.write_text(
+        '#!/bin/sh\n'
+        + ('IFS= read -r password || exit 1\n[ "$password" = "local test password" ] || exit 1\n' if authenticate else '')
+        + 'while [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n'
+    )
+    sudo.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    output = tmp_path / "command-input"
+    deploy_pi.remote(
+        "app-host.example",
+        [sys.executable, "-c", "import pathlib, sys; pathlib.Path(sys.argv[1]).write_text(sys.stdin.read())", str(output)],
+        administrator=True, sudo_password="local test password",
+    )
+    assert output.read_text() == ""
 
 
 @pytest.fixture
@@ -80,8 +163,11 @@ def simulated_deployment(repository: Path, monkeypatch: pytest.MonkeyPatch) -> l
         assert (source / "jouzetsu" / "app.py").read_text() == "committed code"
         return ["/usr/bin/true"]
 
-    def remote(host: str, arguments: list[str], *, administrator: bool = False) -> None:
+    def remote(
+        host: str, arguments: list[str], *, administrator: bool = False, sudo_password: str | None = None,
+    ) -> None:
         assert host == settings.ssh_host
+        assert sudo_password == (load_sudo_password(repository) if administrator else None)
         commands.append(arguments)
 
     def sync_settings(_source: Path, _destination: str) -> None:
@@ -116,10 +202,29 @@ def test_success_records_the_captured_commit_only_after_readiness(
     assert simulated_deployment[-1][-1].endswith(commit)
 
 
+def test_normal_deployment_uses_the_local_sudo_password(
+    repository: Path, simulated_deployment: list[list[str]],
+) -> None:
+    _ = (repository / "._kitsune").write_text("local test password\n")
+    deploy_pi.main([])
+    assert simulated_deployment[0] == ["systemctl", "stop", "jouzetsu.service"]
+    assert "deploy.setup_pi" in simulated_deployment[2][-1]
+
+
+def test_invalid_password_stops_before_contacting_the_host(
+    repository: Path, simulated_deployment: list[list[str]],
+) -> None:
+    _ = (repository / "._kitsune").write_text("\n")
+    with pytest.raises(ValueError, match="exactly one non-empty password line"):
+        deploy_pi.main([])
+    assert simulated_deployment == []
+
+
 @pytest.mark.parametrize("arguments", [["--dry-run"], ["--sync-only"]])
 def test_preview_and_initial_transfer_never_restart_or_record(
-    simulated_deployment: list[list[str]], arguments: list[str],
+    repository: Path, simulated_deployment: list[list[str]], arguments: list[str],
 ) -> None:
+    _ = (repository / "._kitsune").write_text("\n")
     deploy_pi.main(arguments)
     assert simulated_deployment == []
 
@@ -129,10 +234,12 @@ def test_readiness_failure_never_records_a_successful_deployment(
 ) -> None:
     remote = deploy_pi.remote
 
-    def fail_readiness(host: str, arguments: list[str], *, administrator: bool = False) -> None:
+    def fail_readiness(
+        host: str, arguments: list[str], *, administrator: bool = False, sudo_password: str | None = None,
+    ) -> None:
         if arguments[0] == "curl":
             raise subprocess.CalledProcessError(7, arguments)
-        remote(host, arguments, administrator=administrator)
+        remote(host, arguments, administrator=administrator, sudo_password=sudo_password)
 
     monkeypatch.setattr(deploy_pi, "remote", fail_readiness)
     with pytest.raises(subprocess.CalledProcessError):

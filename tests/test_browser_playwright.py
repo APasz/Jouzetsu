@@ -29,6 +29,7 @@ from playwright.sync_api import (
 )
 
 from jouzetsu.backend_models import RegisteredModel
+from jouzetsu.backend_protocol import BackendError, BackendErrorCategory
 from jouzetsu.config import (
     CONTINUE_PROMPT_CONTENT,
     ConfigStore,
@@ -214,6 +215,242 @@ def test_message_scroll_stays_pinned_or_restores_its_position(
 
     assert abs(restored["top"] - expected_scroll_top) <= _SCROLL_RESTORE_TOLERANCE_PX
     assert restored["maximum"] - restored["top"] > 100
+
+
+def _pause_message_removals(page: Page) -> None:
+    """Expose live refreshes and hold removal animations for deterministic interaction checks."""
+
+    page.add_init_script("""(() => {
+        const EventSourceConstructor = window.EventSource;
+        window.EventSource = class extends EventSourceConstructor {
+            constructor(...args) { super(...args); window.testEventSource = this; }
+        };
+        const animate = Element.prototype.animate;
+        Element.prototype.animate = function (...args) {
+            const animation = animate.apply(this, args);
+            if (this.matches('.jouzetsu-message.is-removing')) animation.pause();
+            return animation;
+        };
+    })();""")
+
+
+@pytest.mark.parametrize("viewport_width", [960, 390])
+@pytest.mark.parametrize("last_message", [False, True])
+def test_message_deletion_fades_then_collapses_after_confirmation(
+    browser_page: Page, browser_server: BrowserServer, viewport_width: int, last_message: bool
+) -> None:
+    browser_page.set_viewport_size({"width": viewport_width, "height": 720})
+    browser_page.emulate_media(reduced_motion="no-preference")
+    _pause_message_removals(browser_page)
+    chat = browser_server.state.chats[0]
+    if not last_message:
+        _ = chat.add_message("user", "Keep the first message")
+    deleted = chat.add_message("assistant", "Delete this message")
+    if not last_message:
+        _ = chat.add_message("user", "Keep the following message")
+    retained_ids = [message.id for message in chat.messages if message.id != deleted.id]
+    _open_chat_page(browser_page)
+    message = browser_page.locator(_message_selector(deleted.id))
+    original_height = message.evaluate("element => element.offsetHeight")
+    browser_page.evaluate("""() => {
+        const fetch = window.fetch.bind(window);
+        window.fetch = async (url, options) => {
+            if (new URL(url, location.href).pathname.endsWith('/delete')) {
+                await new Promise(resolve => { window.releaseDeletion = resolve; });
+            }
+            return fetch(url, options);
+        };
+    }""")
+    browser_page.get_by_test_id(f"delete-message-{deleted.id}").click()
+    browser_page.wait_for_function("() => typeof window.releaseDeletion === 'function'")
+    expect(message).not_to_have_class(re.compile(r"\bis-removing\b"))
+    assert chat.find_message(deleted.id) is not None
+    expect(browser_page.locator("#notice-area")).not_to_contain_text("Message deleted")
+
+    browser_page.evaluate("window.releaseDeletion()")
+    expect(message).to_have_class(re.compile(r"\bis-removing\b"))
+    expect(message).to_have_attribute("inert", "")
+    expect(message).to_have_attribute("aria-hidden", "true")
+    assert chat.find_message(deleted.id) is None
+    with browser_page.expect_response("**/fragments/chat?*") as refreshed:
+        browser_page.evaluate("""() => window.testEventSource.dispatchEvent(
+            new MessageEvent('state', {data: JSON.stringify({kind: 'full'})}),
+        )""")
+    assert refreshed.value.ok
+    _ = refreshed.value.body()
+    _wait_for_animation_frames(browser_page)
+    assert message.evaluate("element => element.getAnimations().length") == 1
+
+    message.evaluate("""element => {
+        const animation = element.getAnimations()[0];
+        animation.currentTime = Number(animation.effect.getTiming().duration) * 0.25;
+    }""")
+    opacity = float(message.evaluate("element => getComputedStyle(element).opacity"))
+    assert 0 < opacity < 1
+    assert abs(message.evaluate("element => element.offsetHeight") - original_height) <= 1
+    assert message.evaluate("element => getComputedStyle(element).transform") != "matrix(1, 0, 0, 1, 0, 0)"
+
+    message.evaluate("""element => {
+        const animation = element.getAnimations()[0];
+        animation.currentTime = Number(animation.effect.getTiming().duration) * 0.8;
+    }""")
+    expect(message).to_have_css("opacity", "0")
+    assert 0 < message.evaluate("element => element.offsetHeight") < original_height
+    message.evaluate("element => element.getAnimations()[0].finish()")
+    expect(message).to_have_count(0)
+    expect(browser_page.locator(".is-removing")).to_have_count(0)
+    expect(browser_page.locator("#notice-area [role=status]")).to_have_text("Message deleted")
+    assert (
+        browser_page.locator(_MESSAGE_SELECTOR).evaluate_all(
+            "elements => elements.map(element => element.dataset.messageId)"
+        )
+        == retained_ids
+    )
+    if last_message:
+        expect(browser_page.get_by_test_id("empty-chat-message")).to_be_visible()
+    expect(browser_page.get_by_test_id("message-input")).to_be_focused()
+    browser_page.reload()
+    expect(message).to_have_count(0)
+
+
+def test_message_deletion_does_not_delay_follow_up_actions(browser_page: Page, browser_server: BrowserServer) -> None:
+    browser_page.emulate_media(reduced_motion="no-preference")
+    _pause_message_removals(browser_page)
+    chat = browser_server.state.chats[0]
+    _ = chat.add_message("user", "Keep the question")
+    deleted = chat.add_message("assistant", "Remove this answer")
+    _open_chat_page(browser_page)
+    browser_page.get_by_test_id(f"delete-message-{deleted.id}").click()
+    removing = browser_page.locator(_message_selector(deleted.id))
+    expect(removing).to_have_class(re.compile(r"\bis-removing\b"))
+    expect(browser_page.locator("#chat-fragment")).to_have_attribute("data-revision", str(chat.revision))
+    browser_page.get_by_test_id("message-input").fill("Send while the deletion animation is running")
+    _send_only(browser_page)
+    expect(browser_page.get_by_test_id("message-input")).to_have_value("")
+    expect(browser_page.locator(_MESSAGE_SELECTOR).last).to_contain_text("Send while the deletion animation is running")
+    expect(removing).to_have_class(re.compile(r"\bis-removing\b"))
+    assert chat.messages[-1].content == "Send while the deletion animation is running"
+    removing.evaluate("element => element.getAnimations()[0].finish()")
+    expect(removing).to_have_count(0)
+
+
+def test_removing_the_last_message_keeps_continue_gestures_available(
+    touch_browser_page: Page, browser_server: BrowserServer
+) -> None:
+    page = touch_browser_page
+    page.emulate_media(reduced_motion="no-preference")
+    _pause_message_removals(page)
+    chat = browser_server.state.chats[0]
+    _ = chat.add_message("user", "Keep the question")
+    retained = chat.add_message("assistant", "Continue this answer")
+    deleted = chat.add_message("user", "Delete the last message")
+    _open_chat_page(page)
+    page.get_by_test_id(f"delete-message-{deleted.id}").click()
+    removing = page.locator(_message_selector(deleted.id))
+    expect(removing).to_have_class(re.compile(r"\bis-removing\b"))
+    page.locator(f"{_message_selector(retained.id)} .jouzetsu-message-text").evaluate("""element => {
+        for (let swipe = 0; swipe < 2; swipe += 1) {
+            const start = new Touch({identifier: swipe, target: element, clientX: 100, clientY: 200});
+            const end = new Touch({identifier: swipe, target: element, clientX: 100, clientY: 140});
+            element.dispatchEvent(new TouchEvent('touchstart', {bubbles: true, touches: [start]}));
+            element.dispatchEvent(new TouchEvent('touchend', {bubbles: true, changedTouches: [end]}));
+        }
+    }""")
+    expect(page.get_by_text("Browser test reply", exact=True)).to_be_visible()
+    assert len(browser_server.client.requests) == 1
+    removing.evaluate("element => element.getAnimations()[0].finish()")
+    expect(removing).to_have_count(0)
+
+
+def test_deletion_preserves_the_empty_state_alongside_an_error(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    browser_page.emulate_media(reduced_motion="no-preference")
+    _pause_message_removals(browser_page)
+    chat = browser_server.state.chats[0]
+    deleted = chat.add_message("user", "Delete the final message")
+    browser_server.state.session(chat.id).latest_error = BackendError(BackendErrorCategory.OFFLINE, "Backend offline")
+    _open_chat_page(browser_page)
+    browser_page.get_by_test_id(f"delete-message-{deleted.id}").click()
+    removing = browser_page.locator(_message_selector(deleted.id))
+    expect(removing).to_have_class(re.compile(r"\bis-removing\b"))
+    expect(browser_page.get_by_test_id("empty-chat-message")).to_be_hidden()
+    expect(browser_page.locator('[data-message-id="generation-error"]')).to_contain_text("Backend offline")
+    removing.evaluate("element => element.getAnimations()[0].cancel()")
+    expect(removing).to_have_count(0)
+    expect(browser_page.get_by_test_id("empty-chat-message")).to_be_visible()
+    expect(browser_page.locator('[data-message-id="generation-error"]')).to_contain_text("Backend offline")
+
+
+def test_deletion_works_without_the_animation_api(browser_page: Page, browser_server: BrowserServer) -> None:
+    browser_page.emulate_media(reduced_motion="no-preference")
+    deleted = browser_server.state.chats[0].add_message("user", "Delete without animation support")
+    _open_chat_page(browser_page)
+    browser_page.evaluate("Element.prototype.animate = undefined")
+    browser_page.get_by_test_id(f"delete-message-{deleted.id}").click()
+    expect(browser_page.locator(_message_selector(deleted.id))).to_have_count(0)
+    expect(browser_page.get_by_test_id("empty-chat-message")).to_be_visible()
+    expect(browser_page.locator("#notice-area [role=status]")).to_have_text("Message deleted")
+
+
+def test_message_deletion_respects_reduced_motion(browser_page: Page, browser_server: BrowserServer) -> None:
+    message = browser_server.state.chats[0].add_message("user", "Delete without motion")
+    _open_chat_page(browser_page)
+    browser_page.evaluate("""() => {
+        window.removalAnimationCount = 0;
+        const animate = Element.prototype.animate;
+        Element.prototype.animate = function (...args) {
+            if (this.matches('.jouzetsu-message')) window.removalAnimationCount += 1;
+            return animate.apply(this, args);
+        };
+    }""")
+    browser_page.get_by_test_id(f"delete-message-{message.id}").click()
+    expect(browser_page.locator(_message_selector(message.id))).to_have_count(0)
+    expect(browser_page.get_by_test_id("empty-chat-message")).to_be_visible()
+    expect(browser_page.locator("#notice-area [role=status]")).to_have_text("Message deleted")
+    assert browser_page.evaluate("window.removalAnimationCount") == 0
+
+
+def test_failed_message_deletion_keeps_the_message_visible(browser_page: Page, browser_server: BrowserServer) -> None:
+    browser_page.emulate_media(reduced_motion="no-preference")
+    chat = browser_server.state.chats[0]
+    message = chat.add_message("user", "Keep this message after rejection")
+    _open_chat_page(browser_page)
+    browser_page.route(
+        f"**/messages/{message.id}/delete",
+        lambda route: route.fulfill(status=409, body="Controlled rejected deletion"),
+    )
+    browser_page.get_by_test_id(f"delete-message-{message.id}").click()
+    expect(browser_page.locator("#notice-area [role=alert]")).to_have_text("Controlled rejected deletion")
+    rendered = browser_page.locator(_message_selector(message.id))
+    expect(rendered).to_be_visible()
+    expect(rendered).not_to_have_class(re.compile(r"\bis-removing\b"))
+    expect(rendered).to_have_css("opacity", "1")
+    assert chat.find_message(message.id) is message
+    assert rendered.evaluate("element => element.getAnimations().length") == 0
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_message_deletion_preserves_the_readers_scroll_position(
+    browser_page: Page, browser_server: BrowserServer, pinned: bool
+) -> None:
+    browser_page.emulate_media(reduced_motion="no-preference")
+    last_id = _seed_scrollable_transcript(browser_server)
+    _open_chat_page(browser_page)
+    maximum = _scroll_metrics(browser_page)["maximum"]
+    expected_top = maximum if pinned else maximum * 0.35
+    _set_message_scroll_top(browser_page, expected_top)
+    deleted_id = last_id if pinned else browser_server.state.chats[0].messages[0].id
+    browser_page.get_by_test_id(f"delete-message-{deleted_id}").evaluate("element => element.click()")
+    expect(browser_page.locator(_message_selector(deleted_id))).to_have_count(0)
+    expect(browser_page.locator("#notice-area [role=status]")).to_have_text("Message deleted")
+    _wait_for_animation_frames(browser_page)
+    metrics = _scroll_metrics(browser_page)
+    assert metrics["maximum"] < maximum
+    if pinned:
+        assert metrics["maximum"] - metrics["top"] <= _SCROLL_RESTORE_TOLERANCE_PX
+    else:
+        assert abs(metrics["top"] - expected_top) <= _SCROLL_RESTORE_TOLERANCE_PX
 
 
 def test_narrow_message_actions_use_the_full_footer_width_before_wrapping(

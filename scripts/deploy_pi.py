@@ -58,12 +58,36 @@ def rsync_arguments(source: Path, destination: str, *, dry_run: bool = False) ->
     return arguments
 
 
-def remote(host: str, arguments: list[str], *, administrator: bool = False) -> None:
+def load_sudo_password(source: Path) -> str | None:
+    """Read the optional local password without trimming meaningful spaces."""
+
+    path = source / "._kitsune"
+    try:
+        password = path.read_text(encoding="utf-8").removesuffix("\n")
+    except FileNotFoundError:
+        return None
+    if not password or any(character in password for character in "\r\n\0"):
+        raise ValueError("._kitsune must contain exactly one non-empty password line")
+    return password
+
+
+def remote(
+    host: str, arguments: list[str], *, administrator: bool = False, sudo_password: str | None = None,
+) -> None:
+    """Run a remote command, supplying an optional sudo password only through stdin."""
+
+    if sudo_password is not None and not administrator:
+        raise ValueError("a sudo password requires an administrator command")
     command = ["ssh"]
     if administrator:
-        command.append("-t")
+        command.append("-t" if sudo_password is None else "-T")
+        sudo = ["sudo"] if sudo_password is None else ["sudo", "-S", "-p", ""]
+        if sudo_password is not None:
+            # Cached sudo credentials can leave the password unread; keep it away from the command.
+            arguments = ["/bin/sh", "-c", 'exec "$@" </dev/null', "sh", *arguments]
+        arguments = [*sudo, "--", *arguments]
     command.extend([host, shlex.join(arguments)])
-    subprocess.run(command, check=True)
+    subprocess.run(command, check=True, text=True, input=None if sudo_password is None else f"{sudo_password}\n")
 
 
 def sync_local_configuration(source: Path, destination: str) -> None:
@@ -85,12 +109,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         parser.exit(2, f"{exc}\n")
     settings = load_deployment_settings()
     host = settings.ssh_host
+    sudo_password = None if arguments.sync_only or arguments.dry_run else load_sudo_password(SOURCE_ROOT)
     with tempfile.TemporaryDirectory(prefix="jouzetsu-deploy-") as temporary:
         source = Path(temporary)
         export_committed_source(SOURCE_ROOT, commit, source)
         print(f"{'Previewing' if arguments.dry_run else 'Deploying'} commit {commit}", flush=True)
         if not arguments.sync_only and not arguments.dry_run:
-            remote(host, ["sudo", "systemctl", "stop", "jouzetsu.service"], administrator=True)
+            remote(host, ["systemctl", "stop", "jouzetsu.service"], administrator=True, sudo_password=sudo_password)
         subprocess.run(
             rsync_arguments(source, f"{host}:{PROJECT_ROOT / 'app'}", dry_run=arguments.dry_run),
             check=True,
@@ -106,9 +131,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     remote(host, [
         "sh", "-c", (
             f"cd {shlex.quote(str(PROJECT_ROOT / 'app'))} && "
-            "sudo env PYTHONDONTWRITEBYTECODE=1 python3 -m deploy.setup_pi"
+            "env PYTHONDONTWRITEBYTECODE=1 python3 -m deploy.setup_pi"
         ),
-    ], administrator=True)
+    ], administrator=True, sudo_password=sudo_password)
     remote(host, ["systemctl", "is-active", "jouzetsu.service"])
     remote(host, ["curl", "--fail", "--silent", "--output", "/dev/null", "--retry", "10",
                             "--retry-connrefused", "--retry-delay", "1", "http://127.0.0.1:6900/chats"])

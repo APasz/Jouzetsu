@@ -158,6 +158,14 @@ python3 -m scripts.deploy_pi --dry-run
 python3 -m scripts.deploy_pi
 ```
 
+For unattended `sudo` authentication, put the administrator password on one line
+in `._kitsune` at the checkout root and restrict it with `chmod 600 ._kitsune`.
+This Git-ignored file stays local; the helper passes its password to remote
+`sudo` through standard input. If the file is absent, the usual interactive
+password prompt remains. Empty or multiline files stop a
+normal deployment before contacting the Pi. Dry runs and `--sync-only` do not read
+the password file. SSH continues to use key authentication.
+
 The helper exports the selected Git commit into a temporary local directory and
 transfers that snapshot. Ignored files and edits made after the export cannot
 become part of the deployed code. The Pi is updated directly as before.

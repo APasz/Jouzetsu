@@ -10,6 +10,9 @@ const SWIPE_MAX_HORIZONTAL_DISTANCE_PX = 72;
 const CONTINUE_SWIPE_BOTTOM_THRESHOLD_PX = 160;
 const BOTTOM_THRESHOLD_PX = 24;
 const MESSAGE_SCROLL_STATE_KEY = 'jouzetsu-message-scroll-v1';
+const MESSAGE_REMOVAL_FADE_MS = 180;
+const MESSAGE_REMOVAL_COLLAPSE_MS = 150;
+const ACTIVE_MESSAGE_SELECTOR = '[data-message-id]:not(.is-removing)';
 
 export class MessageController {
     #lastTouchedId = '';
@@ -40,6 +43,45 @@ export class MessageController {
     #handleScrollContainerScroll = () => {
         this.#recordScrollContainerPosition(this.#scrollContainer);
     };
+
+    /**
+     * Fade a confirmed removal before closing its space without delaying chat updates.
+     * @param {HTMLElement} message
+     * @returns {void}
+     */
+    animateRemoval(message) {
+        const messages = message.parentElement;
+        if (!messages || message.classList.contains('is-removing')) return;
+        if (message.contains(document.activeElement)) {
+            const input = document.querySelector('.jouzetsu-message-input');
+            if (input instanceof HTMLTextAreaElement) input.focus({ preventScroll: true });
+        }
+        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches || typeof message.animate !== 'function') {
+            message.remove();
+            return;
+        }
+        const height = `${message.getBoundingClientRect().height}px`;
+        const marginBottom = window.getComputedStyle(message).marginBottom;
+        const rowGap = window.getComputedStyle(messages).rowGap;
+        const gap = rowGap === 'normal' || messages.children.length < 2 ? 0 : Number.parseFloat(rowGap);
+        const duration = MESSAGE_REMOVAL_FADE_MS + MESSAGE_REMOVAL_COLLAPSE_MS;
+        message.classList.add('is-removing');
+        message.inert = true;
+        message.setAttribute('aria-hidden', 'true');
+        const animation = message.animate([
+            { height, marginBottom, opacity: 1, transform: 'scale(1)', easing: 'ease-out' },
+            {
+                height, marginBottom, opacity: 0, transform: 'scale(0.97)',
+                offset: MESSAGE_REMOVAL_FADE_MS / duration, easing: 'ease-in-out',
+            },
+            { height: '0px', marginBottom: `${-gap}px`, opacity: 0, transform: 'scale(0.97)' },
+        ], { duration, fill: 'forwards' });
+        const finish = () => {
+            message.remove();
+            animation.cancel();
+        };
+        void animation.finished.then(finish, finish);
+    }
 
     watchScrollContainer() {
         const messages = byId('message-list');
@@ -392,13 +434,13 @@ export class MessageController {
 
     #messageForTarget(target) {
         if (!(target instanceof Element) || target.closest('button, a, input, textarea, select, label')) return null;
-        const message = target.closest('[data-message-id]');
+        const message = target.closest(ACTIVE_MESSAGE_SELECTOR);
         return message instanceof HTMLElement ? message : null;
     }
 
     #messageById(messageId) {
         if (!messageId) return null;
-        for (const message of document.querySelectorAll('[data-message-id]')) {
+        for (const message of document.querySelectorAll(ACTIVE_MESSAGE_SELECTOR)) {
             if (message instanceof HTMLElement && message.dataset.messageId === messageId) return message;
         }
         return null;
@@ -503,7 +545,7 @@ export class MessageController {
     }
 
     #isLastMessage(message, messages) {
-        const elements = messages.querySelectorAll('[data-message-id]');
+        const elements = messages.querySelectorAll(ACTIVE_MESSAGE_SELECTOR);
         return elements.item(elements.length - 1) === message;
     }
 
@@ -611,7 +653,7 @@ export class MessageController {
 
     #messageWithId(messages, messageId) {
         for (const child of messages.children) {
-            if (child instanceof HTMLElement && child.dataset.messageId === messageId) return child;
+            if (child instanceof HTMLElement && child.matches(ACTIVE_MESSAGE_SELECTOR) && child.dataset.messageId === messageId) return child;
         }
         return null;
     }

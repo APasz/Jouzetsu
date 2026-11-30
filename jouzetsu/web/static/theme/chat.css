@@ -107,6 +107,10 @@
     text-align: center;
 }
 
+.jouzetsu-messages:has(> .is-removing) > .jouzetsu-empty-state {
+    display: none;
+}
+
 .jouzetsu-message {
     --jouzetsu-message-rail-width: 3px;
 
@@ -114,6 +118,14 @@
     margin: 0 auto 6px;
     border: 0;
     background: transparent;
+}
+
+.jouzetsu-message.is-removing {
+    flex-shrink: 0;
+    min-height: 0;
+    overflow: clip;
+    pointer-events: none;
+    transform-origin: center top;
 }
 
 .jouzetsu-message-surface {

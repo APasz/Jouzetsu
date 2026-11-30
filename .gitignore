@@ -6,6 +6,7 @@ wheels/
 *.egg-info
 
 .venv
+._*
 data/*
 config.json
 /archives/

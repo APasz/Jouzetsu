@@ -692,7 +692,8 @@ def _register_chat_routes(context: RouteContext) -> None:
             await runtime.edit_chat(chat_id, revision, edit)
             return None
 
-        return await context.mutations.perform(request, operation, notice="")
+        notice = "Message deleted" if action == "delete" and request.path_params.get("message_id") else ""
+        return await context.mutations.perform(request, operation, notice=notice)
 
     for path in (
         "/chat/send",
