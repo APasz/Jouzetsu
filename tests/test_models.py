@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from typing import cast
 from unittest.mock import patch
 
 import pytest
 
 from jouzetsu.character_presets import BASE_CHARACTER_PRESETS, EXTRA_CHARACTER_PRESETS
+from jouzetsu.json_codec import JsonValidationError
 from jouzetsu.models import (
     CHAT_SCHEMA_VERSION,
     CHAT_TITLE_MAX_LENGTH,
@@ -28,22 +30,59 @@ from jouzetsu.models import (
 
 @pytest.mark.parametrize("timestamp", ["NaN", "Infinity", "-Infinity", -1])
 def test_message_rejects_non_finite_or_negative_timestamp(timestamp: object) -> None:
-    with pytest.raises(ValueError, match="non-negative finite"):
-        _ = Message.from_dict({"role": "user", "created_at": timestamp})
+    document: dict[str, object] = dict(Message().to_dict())
+    document["created_at"] = timestamp
+    with pytest.raises(JsonValidationError, match="message.created_at"):
+        _ = Message.from_dict(document)
 
 
 @pytest.mark.parametrize("timestamp", ["NaN", "Infinity", "-Infinity", -1])
 def test_chat_rejects_non_finite_or_negative_timestamp(timestamp: object) -> None:
-    with pytest.raises(ValueError, match="non-negative finite"):
+    with pytest.raises(JsonValidationError, match="chat.created_at"):
         _ = Chat.from_dict({"created_at": timestamp})
 
 
-def test_message_accepts_finite_non_negative_timestamp() -> None:
-    message: Message = Message.from_dict({"role": "user", "created_at": "123.5"})
+def test_legacy_message_accepts_finite_non_negative_timestamp() -> None:
+    message = Chat.from_dict({"messages": [{"role": "user", "created_at": "123.5"}]}).messages[0]
 
     assert math.isfinite(message.created_at)
     assert message.created_at == 123.5
     assert message.updated_at == 123.5
+
+
+@pytest.mark.parametrize("existing_duplicates", [False, True])
+def test_chat_apply_rejects_ambiguous_transcripts_before_publishing(existing_duplicates: bool) -> None:
+    chat = Chat(
+        title="Original", messages=[Message(id="first", content="First"), Message(id="second", content="Second")]
+    )
+    candidate = chat.copy()
+    candidate.title = "Changed"
+    candidate.messages[0].content = "Revised"
+    malformed = chat if existing_duplicates else candidate
+    malformed.messages[1].id = "first"
+    messages = list(chat.messages)
+
+    with pytest.raises(ValueError, match="duplicate message id"):
+        chat.apply(candidate)
+
+    assert chat.title == "Original"
+    assert chat.messages == messages
+    assert [message.content for message in chat.messages] == ["First", "Second"]
+
+
+def test_chat_encoding_rejects_duplicate_message_ids() -> None:
+    chat = Chat(messages=[Message(id="same"), Message(id="same")])
+    with pytest.raises(ValueError, match="duplicate message id"):
+        chat.to_dict()
+
+
+def test_applying_a_draft_preserves_the_shared_transcript() -> None:
+    chat = Chat(messages=[Message(content="First"), Message(content="Second")])
+    candidate = replace(chat, draft="Next message")
+    with patch.object(Chat, "message_index", side_effect=AssertionError("draft traversed messages")):
+        chat.apply(candidate)
+    assert chat.draft == "Next message"
+    assert chat.messages is candidate.messages
 
 
 def test_message_updated_at_round_trips_separately_from_created_at() -> None:
@@ -115,8 +154,10 @@ def test_message_reasoning_round_trips_and_is_cleared_by_a_content_edit() -> Non
 
 
 def test_message_rejects_invalid_reasoning() -> None:
-    with pytest.raises(TypeError, match="message.reasoning must be text"):
-        _ = Message.from_dict({"role": "assistant", "reasoning": ["not text"]})
+    document: dict[str, object] = dict(Message(role="assistant").to_dict())
+    document["reasoning"] = ["not text"]
+    with pytest.raises(JsonValidationError, match="message.reasoning: must be a string"):
+        _ = Message.from_dict(document)
 
     with pytest.raises(ValueError, match="only assistant messages can have reasoning"):
         _ = Message(role="user", content="Question", reasoning="Not allowed")
@@ -176,7 +217,7 @@ def test_empty_generated_title_is_rejected(content: str) -> None:
 
 @pytest.mark.parametrize("title_source", [1, None])
 def test_chat_rejects_non_text_explicit_title_source(title_source: object) -> None:
-    with pytest.raises(TypeError, match="title_source"):
+    with pytest.raises(JsonValidationError, match="title_source"):
         _ = Chat.from_dict({"title_source": title_source})
 
 
@@ -319,12 +360,12 @@ def test_character_preset_selection_rejects_mutable_or_non_text_values() -> None
 
 
 def test_character_preset_selection_rejects_invalid_persisted_value_types() -> None:
-    with pytest.raises(TypeError, match="presets.base must be text"):
-        _ = CharacterPresetSelection.from_dict({"base": 1})
-    with pytest.raises(TypeError, match="presets.extras must be a list"):
-        _ = CharacterPresetSelection.from_dict({"extras": "builtin:identity"})
-    with pytest.raises(TypeError, match="presets.extras must be a list"):
-        _ = CharacterPresetSelection.from_dict({"extras": ["builtin:identity", 1]})
+    with pytest.raises(JsonValidationError, match="presets.base: must be a string"):
+        _ = CharacterPresetSelection.from_dict({"base": 1, "extras": []})
+    with pytest.raises(JsonValidationError, match="presets.extras: must be a list"):
+        _ = CharacterPresetSelection.from_dict({"base": "", "extras": "builtin:identity"})
+    with pytest.raises(JsonValidationError, match=r"presets.extras\[1\]: must be a string"):
+        _ = CharacterPresetSelection.from_dict({"base": "", "extras": ["builtin:identity", 1]})
 
 
 def test_character_field_presets_have_one_base_layer_and_composable_extra_layer() -> None:

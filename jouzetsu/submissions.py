@@ -40,18 +40,18 @@ class Submission:
         }
 
     @classmethod
-    def from_dict(cls, raw: object) -> Submission:
+    def from_dict(cls, raw: object, *, path: str = "submission") -> Submission:
         decoder = JsonDecoder()
         values = decoder.object(
             raw,
-            path="submission",
+            path=path,
             required=frozenset({"id", "message_id", "fingerprint"}),
         )
         fields = tuple(
-            decoder.string(values.get(key), path=f"submission.{key}", default="")
+            decoder.string(values.get(key), path=f"{path}.{key}", default="")
             for key in ("id", "message_id", "fingerprint")
         )
-        return decoder.construct(lambda: cls(*fields), path="submission")
+        return decoder.construct(lambda: cls(*fields), path=path)
 
 
 def submission_fingerprint(content: str, images: tuple[Mapping[str, object], ...]) -> str:

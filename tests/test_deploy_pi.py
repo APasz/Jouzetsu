@@ -22,10 +22,24 @@ from scripts.deploy_pi import (
 
 
 def git(repository: Path, *arguments: str) -> str:
-    return subprocess.run([
-        "git", "-c", "user.name=Deployment Tests", "-c", "user.email=deploy@example.invalid",
-        "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *arguments,
-    ], cwd=repository, check=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Deployment Tests",
+            "-c",
+            "user.email=deploy@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            *arguments,
+        ],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
 
 
 @pytest.fixture
@@ -100,12 +114,17 @@ def test_invalid_sudo_password_is_rejected(tmp_path: Path, contents: str) -> Non
 
 @pytest.mark.parametrize("password", [None, "test ' $() password"])
 def test_administrator_command_supplies_password_only_through_stdin(
-    monkeypatch: pytest.MonkeyPatch, password: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+    password: str | None,
 ) -> None:
     commands: list[list[str]] = []
 
     def run(
-        command: list[str], *, check: bool, text: bool, input: str | None,
+        command: list[str],
+        *,
+        check: bool,
+        text: bool,
+        input: str | None,
     ) -> subprocess.CompletedProcess[str]:
         commands.append(list(command))
         assert check and text
@@ -114,13 +133,28 @@ def test_administrator_command_supplies_password_only_through_stdin(
 
     monkeypatch.setattr(deploy_pi.subprocess, "run", run)
     deploy_pi.remote(
-        "app-host.example", ["systemctl", "stop", "jouzetsu.service"], administrator=True, sudo_password=password,
+        "app-host.example",
+        ["systemctl", "stop", "jouzetsu.service"],
+        administrator=True,
+        sudo_password=password,
     )
     assert len(commands) == 1
     assert commands[0][:3] == ["ssh", "-t" if password is None else "-T", "app-host.example"]
-    expected = ["sudo", "--"] if password is None else [
-        "sudo", "-S", "-p", "", "--", "/bin/sh", "-c", 'exec "$@" </dev/null', "sh",
-    ]
+    expected = (
+        ["sudo", "--"]
+        if password is None
+        else [
+            "sudo",
+            "-S",
+            "-p",
+            "",
+            "--",
+            "/bin/sh",
+            "-c",
+            'exec "$@" </dev/null',
+            "sh",
+        ]
+    )
     assert shlex.split(commands[0][3]) == [*expected, "systemctl", "stop", "jouzetsu.service"]
 
 
@@ -131,15 +165,21 @@ def test_sudo_password_is_rejected_for_unprivileged_commands() -> None:
 
 @pytest.mark.parametrize("authenticate", [False, True])
 def test_privileged_command_cannot_read_the_password(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, authenticate: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    authenticate: bool,
 ) -> None:
     ssh = tmp_path / "ssh"
     _ = ssh.write_text('#!/bin/sh\nexec /bin/sh -c "$3"\n')
     ssh.chmod(0o700)
     sudo = tmp_path / "sudo"
     _ = sudo.write_text(
-        '#!/bin/sh\n'
-        + ('IFS= read -r password || exit 1\n[ "$password" = "local test password" ] || exit 1\n' if authenticate else '')
+        "#!/bin/sh\n"
+        + (
+            'IFS= read -r password || exit 1\n[ "$password" = "local test password" ] || exit 1\n'
+            if authenticate
+            else ""
+        )
         + 'while [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n'
     )
     sudo.chmod(0o700)
@@ -147,8 +187,14 @@ def test_privileged_command_cannot_read_the_password(
     output = tmp_path / "command-input"
     deploy_pi.remote(
         "app-host.example",
-        [sys.executable, "-c", "import pathlib, sys; pathlib.Path(sys.argv[1]).write_text(sys.stdin.read())", str(output)],
-        administrator=True, sudo_password="local test password",
+        [
+            sys.executable,
+            "-c",
+            "import pathlib, sys; pathlib.Path(sys.argv[1]).write_text(sys.stdin.read())",
+            str(output),
+        ],
+        administrator=True,
+        sudo_password="local test password",
     )
     assert output.read_text() == ""
 
@@ -164,7 +210,11 @@ def simulated_deployment(repository: Path, monkeypatch: pytest.MonkeyPatch) -> l
         return ["/usr/bin/true"]
 
     def remote(
-        host: str, arguments: list[str], *, administrator: bool = False, sudo_password: str | None = None,
+        host: str,
+        arguments: list[str],
+        *,
+        administrator: bool = False,
+        sudo_password: str | None = None,
     ) -> None:
         assert host == settings.ssh_host
         assert sudo_password == (load_sudo_password(repository) if administrator else None)
@@ -183,7 +233,9 @@ def simulated_deployment(repository: Path, monkeypatch: pytest.MonkeyPatch) -> l
 
 @pytest.mark.parametrize("arguments", [[], ["--dry-run"], ["--sync-only"]])
 def test_dirty_checkout_fails_before_contacting_the_host(
-    repository: Path, simulated_deployment: list[list[str]], arguments: list[str],
+    repository: Path,
+    simulated_deployment: list[list[str]],
+    arguments: list[str],
 ) -> None:
     _ = (repository / "new.py").write_text("uncommitted code")
     with pytest.raises(SystemExit) as error:
@@ -193,7 +245,8 @@ def test_dirty_checkout_fails_before_contacting_the_host(
 
 
 def test_success_records_the_captured_commit_only_after_readiness(
-    repository: Path, simulated_deployment: list[list[str]],
+    repository: Path,
+    simulated_deployment: list[list[str]],
 ) -> None:
     commit = committed_revision(repository)
     deploy_pi.main([])
@@ -203,7 +256,8 @@ def test_success_records_the_captured_commit_only_after_readiness(
 
 
 def test_normal_deployment_uses_the_local_sudo_password(
-    repository: Path, simulated_deployment: list[list[str]],
+    repository: Path,
+    simulated_deployment: list[list[str]],
 ) -> None:
     _ = (repository / "._kitsune").write_text("local test password\n")
     deploy_pi.main([])
@@ -212,7 +266,8 @@ def test_normal_deployment_uses_the_local_sudo_password(
 
 
 def test_invalid_password_stops_before_contacting_the_host(
-    repository: Path, simulated_deployment: list[list[str]],
+    repository: Path,
+    simulated_deployment: list[list[str]],
 ) -> None:
     _ = (repository / "._kitsune").write_text("\n")
     with pytest.raises(ValueError, match="exactly one non-empty password line"):
@@ -222,7 +277,9 @@ def test_invalid_password_stops_before_contacting_the_host(
 
 @pytest.mark.parametrize("arguments", [["--dry-run"], ["--sync-only"]])
 def test_preview_and_initial_transfer_never_restart_or_record(
-    repository: Path, simulated_deployment: list[list[str]], arguments: list[str],
+    repository: Path,
+    simulated_deployment: list[list[str]],
+    arguments: list[str],
 ) -> None:
     _ = (repository / "._kitsune").write_text("\n")
     deploy_pi.main(arguments)
@@ -230,12 +287,17 @@ def test_preview_and_initial_transfer_never_restart_or_record(
 
 
 def test_readiness_failure_never_records_a_successful_deployment(
-    simulated_deployment: list[list[str]], monkeypatch: pytest.MonkeyPatch,
+    simulated_deployment: list[list[str]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     remote = deploy_pi.remote
 
     def fail_readiness(
-        host: str, arguments: list[str], *, administrator: bool = False, sudo_password: str | None = None,
+        host: str,
+        arguments: list[str],
+        *,
+        administrator: bool = False,
+        sudo_password: str | None = None,
     ) -> None:
         if arguments[0] == "curl":
             raise subprocess.CalledProcessError(7, arguments)
@@ -263,8 +325,15 @@ def test_deployment_updates_only_code_and_preserves_runtime_files(tmp_path: Path
     for root in (source, target):
         (root / "jouzetsu" / "web" / "static").mkdir(parents=True)
     _ = (source / "jouzetsu" / "web" / "static" / "icon.svg").write_text("desktop local icon")
-    protected = ("config.json", "data/chat.json", ".venv/python", "private/keep.txt",
-                 "deploy/local.toml", "deploy/private/keep.txt", "jouzetsu/web/static/icon.svg")
+    protected = (
+        "config.json",
+        "data/chat.json",
+        ".venv/python",
+        "private/keep.txt",
+        "deploy/local.toml",
+        "deploy/private/keep.txt",
+        "jouzetsu/web/static/icon.svg",
+    )
     for name in protected:
         _ = (target / name).write_text("production")
     _ = (target / "jouzetsu" / "obsolete.py").write_text("removed code")

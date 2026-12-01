@@ -10,11 +10,13 @@ from typing import cast
 
 from .atomic_write import (
     DurableWriteGuard,
-    atomic_write_text,
+    atomic_write_bytes,
     ensure_directory,
     remove_path,
 )
-from .models import Character, FutureSchemaVersionError
+from .character_codec import decode_character
+from .json_codec import FutureSchemaVersionError, validate_document_id
+from .models import Character
 
 log: Logger = logging.getLogger(__name__)
 
@@ -52,12 +54,12 @@ class CharacterStorage:
     def save(self, character: Character) -> None:
         """Atomically replace the one document for ``character``."""
 
-        data: str = json.dumps(character.to_dict(), ensure_ascii=False, indent=4) + "\n"
         path: Path = self.path_for(character.id)
         if character.id in self._isolated_ids:
             raise ValueError("cannot overwrite an isolated character document")
+        data = (json.dumps(character.to_dict(), ensure_ascii=False, allow_nan=False, indent=4) + "\n").encode("utf-8")
         with self._write_guard.protect(path):
-            atomic_write_text(path, data)
+            atomic_write_bytes(path, data)
         log.info(
             "saved character path=%s character_id=%s revision=%d",
             path,
@@ -76,19 +78,13 @@ class CharacterStorage:
     def path_for(self, character_id: str) -> Path:
         """Return an in-directory path for one generated document identifier."""
 
-        if not character_id or not character_id.isalnum():
-            raise ValueError("character id must be alphanumeric")
+        validate_document_id(character_id, document_name="character")
         return self.directory / f"{character_id}.json"
 
     def _load_one(self, path: Path) -> Character | None:
         try:
             raw: object = cast(object, json.loads(path.read_text(encoding="utf-8")))
-            if not isinstance(raw, dict):
-                raise TypeError("root must be an object")
-            mapping: dict[object, object] = cast(dict[object, object], raw)
-            character: Character = Character.from_dict(
-                {key: value for key, value in mapping.items() if isinstance(key, str)}
-            )
+            character = decode_character(raw)
             if path.stem != character.id:
                 raise ValueError("document id does not match its file name")
             return character

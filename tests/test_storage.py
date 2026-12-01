@@ -90,7 +90,7 @@ class ChatStorageTests(unittest.TestCase):
 
             with (
                 patch(
-                    "jouzetsu.storage.atomic_write_text",
+                    "jouzetsu.storage.atomic_write_bytes",
                     side_effect=OSError("disk failure"),
                 ),
                 self.assertRaisesRegex(OSError, "disk failure"),
@@ -127,7 +127,7 @@ class ChatStorageTests(unittest.TestCase):
             chat = Chat()
             storage.save_all([chat])
 
-            with patch("jouzetsu.storage.atomic_write_text") as write:
+            with patch("jouzetsu.storage.atomic_write_bytes") as write:
                 storage.save_all([chat])
 
             write.assert_not_called()

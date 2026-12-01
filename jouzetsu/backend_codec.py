@@ -89,9 +89,8 @@ def encode_inference(settings: ChatInferenceSettings) -> JsonObject:
     }
 
 
-def decode_inference(raw: object) -> ChatInferenceSettings:
+def decode_inference(raw: object, *, path: str = "inference") -> ChatInferenceSettings:
     decoder = JsonDecoder()
-    path = "inference"
     root = _versioned(
         decoder,
         raw,
@@ -121,9 +120,8 @@ def encode_attribution(attribution: GenerationAttribution) -> JsonObject:
     }
 
 
-def decode_attribution(raw: object) -> GenerationAttribution:
+def decode_attribution(raw: object, *, path: str = "attribution") -> GenerationAttribution:
     decoder = JsonDecoder()
-    path = "attribution"
     values = decoder.object(
         raw,
         path=path,

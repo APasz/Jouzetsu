@@ -78,6 +78,7 @@ def test_closed_broker_rejects_late_subscriptions_and_can_start_a_new_lifespan(
 
 @pytest.mark.parametrize("loop", ["asyncio", "uvloop"])
 @pytest.mark.parametrize("connections", [1, 2])
+@pytest.mark.filterwarnings("error:.*asyncio.iscoroutinefunction.*:DeprecationWarning")
 def test_server_shutdown_finishes_open_sse_requests_and_flushes_drafts(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,

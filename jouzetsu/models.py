@@ -2,33 +2,20 @@
 
 from __future__ import annotations
 
-import math
 import re
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Final, Literal, TypedDict, cast
 
-from .backend_codec import (
-    decode_attribution,
-    decode_inference,
-    encode_attribution,
-    encode_inference,
-)
 from .backend_models import ChatInferenceSettings, GenerationAttribution
-from .character_presets import CharacterFieldKind
-from .json_codec import JsonDecoder
+from .character_presets import CHARACTER_FIELD_KINDS, CharacterFieldKind
+from .json_codec import FutureSchemaVersionError as FutureSchemaVersionError  # noqa: PLC0414
 from .submissions import Submission, SubmissionJSON
 
 type Role = Literal["system", "user", "assistant"]
-
-
-def _json_list(raw: object, *, path: str) -> list[object]:
-    decoder = JsonDecoder()
-    values = decoder.list(raw, path=path)
-    return decoder.construct(lambda: values, path=path)
 
 
 CHARACTER_PROMPT_NAME_TEMPLATE: str = "You are roleplaying as {name}."
@@ -69,18 +56,6 @@ CHAT_TITLE_MAX_LENGTH: Final[int] = 48
 _TITLE_QUOTE_PAIRS: Final[tuple[tuple[str, str], ...]] = (('"', '"'), ("'", "'"), ("“", "”"), ("‘", "’"))
 CHARACTER_SCHEMA_VERSION: Final[int] = 1
 CHARACTER_DRAFT_DISPLAY_NAME: Final[str] = "Untitled character"
-
-
-class FutureSchemaVersionError(ValueError):
-    """A persisted document requires a newer application version to load safely."""
-
-    def __init__(self, *, document_name: str, version: int, supported_version: int) -> None:
-        self.document_name: str = document_name
-        self.version: int = version
-        self.supported_version: int = supported_version
-        super().__init__(
-            f"{document_name} schema version {version} is newer than supported version {supported_version}"
-        )
 
 
 class ChatTitleSource(str, Enum):
@@ -246,114 +221,21 @@ class CharacterName:
         return f"{self.given_name} {self.family_name}" if self.family_name else self.given_name
 
     def to_dict(self) -> CharacterNameJSON:
-        """Return the structured persistence shape for this name."""
+        from .character_codec import encode_character_name
 
-        return {"given": self.given_name, "family": self.family_name}
+        return encode_character_name(self)
 
     @classmethod
-    def from_dict(cls, raw: Mapping[str, object]) -> CharacterName:
-        """Load a persisted structured name while allowing an empty family name."""
+    def from_dict(cls, raw: object) -> CharacterName:
+        from .character_codec import decode_character_name
 
-        raw_family_name: object = raw.get("family", "")
-        if not isinstance(raw_family_name, str):
-            raise TypeError("character.name.family must be text")
-        return cls(
-            given_name=_required_string(raw.get("given"), field_name="character.name.given"),
-            family_name=raw_family_name,
-        )
+        return decode_character_name(raw)
 
 
-_LEGACY_DRAFT_CHARACTER_NAME: Final[CharacterName] = CharacterName(given_name="New", family_name="character")
+def new_document_id() -> str:
+    """Create an independent identity for a document, message or profile field."""
 
-
-def _new_id() -> str:
     return uuid.uuid4().hex[:12]
-
-
-def _required_string(raw: object, *, field_name: str) -> str:
-    """Read a non-empty string from a persisted document."""
-
-    if not isinstance(raw, str):
-        raise TypeError(f"{field_name} must be text")
-    if not raw.strip():
-        raise ValueError(f"{field_name} must be non-empty text")
-    return raw.strip()
-
-
-def _integer_from_json(raw: object, *, field_name: str, minimum: int) -> int:
-    """Read an integer above a defined lower bound from persisted data."""
-
-    if isinstance(raw, bool) or not isinstance(raw, int):
-        raise TypeError(f"{field_name} must be an integer")
-    if raw < minimum:
-        raise ValueError(f"{field_name} must be an integer greater than or equal to {minimum}")
-    return raw
-
-
-def _document_schema_version(raw: Mapping[str, object], *, document_name: str, supported_version: int) -> int | None:
-    """Read an optional document version and reject versions this build cannot load."""
-
-    if "schema_version" not in raw:
-        return None
-    version: object = raw["schema_version"]
-    if isinstance(version, bool) or not isinstance(version, int):
-        raise TypeError(f"{document_name}.schema_version must be an integer")
-    if version > supported_version:
-        raise FutureSchemaVersionError(
-            document_name=document_name,
-            version=version,
-            supported_version=supported_version,
-        )
-    if version < 1:
-        raise ValueError(f"{document_name} schema version {version} is unsupported")
-    return version
-
-
-def _role_from_json(raw: object) -> Role:
-    if not isinstance(raw, str):
-        raise TypeError("message role must be text")
-    if raw not in {"system", "user", "assistant"}:
-        raise ValueError(f"invalid message role: {raw!r}")
-    return cast(Role, raw)
-
-
-def _float_from_json(raw: object, *, default: float) -> float:
-    if raw is None:
-        return default
-    if isinstance(raw, bool) or not isinstance(raw, int | float | str):
-        raise TypeError(f"expected a number, got {raw!r}")
-    try:
-        value: float = float(raw)
-    except ValueError as exc:
-        raise ValueError(f"expected a number, got {raw!r}") from exc
-    if not math.isfinite(value) or value < 0:
-        raise ValueError(f"expected a non-negative finite number, got {raw!r}")
-    return value
-
-
-def _bool_from_json(raw: object, *, default: bool) -> bool:
-    if raw is None:
-        return default
-    if not isinstance(raw, bool):
-        raise TypeError(f"expected a boolean, got {raw!r}")
-    return raw
-
-
-def _required_bool_from_json(raw: object, *, field_name: str) -> bool:
-    """Read an explicitly persisted JSON boolean."""
-
-    if not isinstance(raw, bool):
-        raise TypeError(f"{field_name} must be a boolean")
-    return raw
-
-
-def _string_mapping(raw: object, *, field_name: str) -> dict[str, object]:
-    if not isinstance(raw, dict):
-        raise TypeError(f"{field_name} must be an object")
-    mapping: dict[object, object] = cast(dict[object, object], raw)
-    if not all(isinstance(key, str) for key in mapping):
-        raise TypeError(f"{field_name} must use string keys")
-    return {cast(str, key): value for key, value in mapping.items()}
 
 
 def _merge_message_content(previous_content: str, current_content: str) -> str:
@@ -366,17 +248,6 @@ def _merge_message_content(previous_content: str, current_content: str) -> str:
     return f"{previous}\n\n{current}"
 
 
-def _title_source_from_json(raw: object) -> ChatTitleSource:
-    """Read and validate an explicitly persisted chat title source."""
-
-    if not isinstance(raw, str):
-        raise TypeError("chat.title_source must be text")
-    try:
-        return ChatTitleSource(raw)
-    except ValueError as exc:
-        raise ValueError(f"invalid chat.title_source: {raw!r}") from exc
-
-
 @dataclass(frozen=True, slots=True)
 class CharacterChatBinding:
     """Identity of the immutable character revision used to start a chat."""
@@ -386,7 +257,7 @@ class CharacterChatBinding:
     revision: int
 
     def __post_init__(self) -> None:
-        if not self.id:
+        if not self.id.strip():
             raise ValueError("character binding id cannot be empty")
         if not self.name.strip():
             raise ValueError("character binding name cannot be empty")
@@ -394,46 +265,15 @@ class CharacterChatBinding:
             raise ValueError("character binding revision must be positive")
 
     def to_dict(self) -> CharacterChatBindingJSON:
-        return {"id": self.id, "name": self.name, "revision": self.revision}
+        from .chat_codec import encode_character_binding
+
+        return encode_character_binding(self)
 
     @classmethod
-    def from_dict(cls, raw: Mapping[str, object]) -> CharacterChatBinding:
-        return cls(
-            id=_required_string(raw.get("id"), field_name="chat.character.id"),
-            name=_required_string(raw.get("name"), field_name="chat.character.name"),
-            revision=_integer_from_json(raw.get("revision"), field_name="chat.character.revision", minimum=1),
-        )
+    def from_dict(cls, raw: object) -> CharacterChatBinding:
+        from .chat_codec import decode_character_binding
 
-
-def _character_cast_from_dict(raw: object, *, field_name: str) -> tuple[CharacterChatBinding, ...]:
-    """Load an ordered cast of immutable profile revision bindings."""
-
-    if not isinstance(raw, list):
-        raise TypeError(f"{field_name} must be a list")
-    character_bindings: tuple[CharacterChatBinding, ...] = tuple(
-        CharacterChatBinding.from_dict(_string_mapping(item, field_name=f"{field_name} item"))
-        for item in cast(list[object], raw)
-    )
-    character_ids: tuple[str, ...] = tuple(binding.id for binding in character_bindings)
-    if len(character_ids) != len(set(character_ids)):
-        raise ValueError(f"{field_name} cannot contain duplicate characters")
-    return character_bindings
-
-
-def _character_cast_from_chat(
-    raw: Mapping[str, object],
-) -> tuple[CharacterChatBinding, ...]:
-    """Load the current cast format or migrate the historical single binding."""
-
-    if "character_cast" in raw:
-        if "character" in raw:
-            raise ValueError("chat cannot define both character and character_cast")
-        return _character_cast_from_dict(raw["character_cast"], field_name="chat.character_cast")
-
-    raw_character: object = raw.get("character")
-    if raw_character is None:
-        return ()
-    return (CharacterChatBinding.from_dict(_string_mapping(raw_character, field_name="chat.character")),)
+        return decode_character_binding(raw)
 
 
 def chat_prompt_mode_from_text(raw: str) -> ChatPromptMode:
@@ -446,63 +286,33 @@ def chat_prompt_mode_from_text(raw: str) -> ChatPromptMode:
         raise ValueError(f"unknown chat prompt mode: {raw!r}") from exc
 
 
-def _chat_prompt_mode_from_chat(raw: Mapping[str, object], *, has_character_cast: bool) -> ChatPromptMode | None:
-    """Load a saved mode, treating pre-mode character chats as roleplay chats."""
-
-    raw_mode: object = raw.get("prompt_mode")
-    if raw_mode is None:
-        return ChatPromptMode.ROLEPLAY if has_character_cast else None
-    if not isinstance(raw_mode, str):
-        raise TypeError("chat.prompt_mode must be text or null")
-    if raw_mode != raw_mode.strip():
-        raise ValueError("chat.prompt_mode must not have surrounding whitespace")
-    try:
-        return ChatPromptMode(raw_mode)
-    except ValueError as exc:
-        raise ValueError(f"unknown chat prompt mode: {raw_mode!r}") from exc
-
-
 @dataclass(frozen=True, slots=True)
 class CharacterField:
     """A named profile value, including the widget used to edit it."""
 
-    id: str = field(default_factory=_new_id)
+    id: str = field(default_factory=new_document_id)
     label: str = ""
     kind: CharacterFieldKind = "short_text"
     value: str = ""
 
     def __post_init__(self) -> None:
-        if not self.id:
+        if not self.id.strip():
             raise ValueError("character field id cannot be empty")
         if not self.label.strip():
             raise ValueError("character field label cannot be empty")
-        if self.kind not in {"short_text", "long_text"}:
+        if self.kind not in CHARACTER_FIELD_KINDS:
             raise ValueError(f"invalid character field kind: {self.kind!r}")
 
     def to_dict(self) -> CharacterFieldJSON:
-        return {
-            "id": self.id,
-            "label": self.label,
-            "kind": self.kind,
-            "value": self.value,
-        }
+        from .character_codec import encode_character_field
+
+        return encode_character_field(self)
 
     @classmethod
-    def from_dict(cls, raw: Mapping[str, object]) -> CharacterField:
-        raw_kind: object = raw.get("kind", "short_text")
-        if not isinstance(raw_kind, str):
-            raise TypeError("character field kind must be text")
-        if raw_kind not in {"short_text", "long_text"}:
-            raise ValueError(f"invalid character field kind: {raw_kind!r}")
-        raw_value: object = raw.get("value", "")
-        if not isinstance(raw_value, str):
-            raise TypeError("character field value must be text")
-        return cls(
-            id=_required_string(raw.get("id"), field_name="character.fields.id"),
-            label=_required_string(raw.get("label"), field_name="character.fields.label"),
-            kind=cast(CharacterFieldKind, raw_kind),
-            value=raw_value,
-        )
+    def from_dict(cls, raw: object) -> CharacterField:
+        from .character_codec import decode_character_field
+
+        return decode_character_field(raw)
 
 
 @dataclass(frozen=True, slots=True)
@@ -530,44 +340,22 @@ class CharacterPresetSelection:
             raise ValueError("character extra preset ids must be unique")
 
     def to_dict(self) -> CharacterPresetSelectionJSON:
-        return {"base": self.base_id, "extras": list(self.extra_ids)}
+        from .character_codec import encode_character_presets
+
+        return encode_character_presets(self)
 
     @classmethod
-    def from_dict(cls, raw: Mapping[str, object]) -> CharacterPresetSelection:
-        raw_base_id: object = raw.get("base", "")
-        if not isinstance(raw_base_id, str):
-            raise TypeError("character.presets.base must be text")
-        if raw_base_id != raw_base_id.strip():
-            raise ValueError("character.presets.base must not have surrounding whitespace")
-        base_id: str = raw_base_id.strip()
-        raw_extra_ids: object = raw.get("extras", [])
-        if not isinstance(raw_extra_ids, list):
-            raise TypeError("character.presets.extras must be a list of text values")
-        extra_items: list[object] = cast(list[object], raw_extra_ids)
-        if not all(isinstance(preset_id, str) for preset_id in extra_items):
-            raise TypeError("character.presets.extras must be a list of text values")
-        extra_values: list[str] = [cast(str, preset_id) for preset_id in extra_items]
-        if any(preset_id != preset_id.strip() for preset_id in extra_values):
-            raise ValueError("character.presets.extras must not have surrounding whitespace")
-        extra_ids: tuple[str, ...] = tuple(extra_values)
-        return cls(base_id=base_id, extra_ids=extra_ids)
+    def from_dict(cls, raw: object) -> CharacterPresetSelection:
+        from .character_codec import decode_character_presets
 
-
-def _character_name_from_json(raw: object) -> CharacterName | None:
-    """Load either a structured name, a legacy display name, or a draft's null name."""
-
-    if raw is None:
-        return None
-    if isinstance(raw, str):
-        return CharacterName.from_display_name(raw)
-    return CharacterName.from_dict(_string_mapping(raw, field_name="character.name"))
+        return decode_character_presets(raw)
 
 
 @dataclass
 class Character:
     """A reusable, field-configured character profile stored as one document."""
 
-    id: str = field(default_factory=_new_id)
+    id: str = field(default_factory=new_document_id)
     name_parts: CharacterName | None = None
     is_draft: bool = False
     revision: int = 1
@@ -586,7 +374,7 @@ class Character:
         self._validate()
 
     def _validate(self) -> None:
-        if not self.id:
+        if not self.id.strip():
             raise ValueError("character id cannot be empty")
         raw_name_parts: object = cast(object, self.name_parts)
         if raw_name_parts is not None and not isinstance(raw_name_parts, CharacterName):
@@ -696,63 +484,15 @@ class Character:
         return "\n".join(profile_lines) if profile_lines else CHARACTER_PROMPT_EMPTY_PROFILE
 
     def to_dict(self) -> CharacterJSON:
-        return {
-            "schema_version": CHARACTER_SCHEMA_VERSION,
-            "id": self.id,
-            "name": self.name_parts.to_dict() if self.name_parts is not None else None,
-            "is_draft": self.is_draft,
-            "revision": self.revision,
-            "created_at": self.created_at,
-            "updated_at": self.updated_at,
-            "fields": [profile_field.to_dict() for profile_field in self.fields],
-            "presets": self.presets.to_dict(),
-        }
+        from .character_codec import encode_character
+
+        return encode_character(self)
 
     @classmethod
-    def from_dict(cls, raw: Mapping[str, object]) -> Character:
-        schema_version: int | None = _document_schema_version(
-            raw,
-            document_name="character",
-            supported_version=CHARACTER_SCHEMA_VERSION,
-        )
-        now: float = time.time()
-        raw_fields: object = raw.get("fields", [])
-        if not isinstance(raw_fields, list):
-            raise TypeError("character.fields must be a list")
-        fields: list[CharacterField] = [
-            CharacterField.from_dict(_string_mapping(item, field_name="character.fields item"))
-            for item in cast(list[object], raw_fields)
-        ]
-        presets: CharacterPresetSelection = CharacterPresetSelection.from_dict(
-            _string_mapping(raw.get("presets", {}), field_name="character.presets")
-        )
-        name_parts: CharacterName | None = _character_name_from_json(raw.get("name"))
-        if schema_version is None:
-            if name_parts is None:
-                raise ValueError("legacy character.name is required")
-            # Old documents used this name for onboarding drafts, even after
-            # profile fields or presets had been edited. This compatibility check
-            # runs only while migrating old data; current documents retain an
-            # explicit draft flag instead.
-            is_draft: bool = name_parts == _LEGACY_DRAFT_CHARACTER_NAME
-            if is_draft:
-                name_parts = None
-        else:
-            if "is_draft" not in raw:
-                raise ValueError("character.is_draft is required")
-            is_draft = _required_bool_from_json(raw["is_draft"], field_name="character.is_draft")
-            if is_draft != (name_parts is None):
-                raise ValueError("character.is_draft must match whether character.name is null")
-        return cls(
-            id=_required_string(raw.get("id"), field_name="character.id"),
-            name_parts=name_parts,
-            is_draft=is_draft,
-            revision=_integer_from_json(raw.get("revision", 1), field_name="character.revision", minimum=1),
-            created_at=_float_from_json(raw.get("created_at"), default=now),
-            updated_at=_float_from_json(raw.get("updated_at"), default=now),
-            fields=fields,
-            presets=presets,
-        )
+    def from_dict(cls, raw: object) -> Character:
+        from .character_codec import decode_character
+
+        return decode_character(raw)
 
 
 def compiled_character_chat_system_prompt(
@@ -923,38 +663,29 @@ class ImageAttachment:
             ("height", self.height),
             ("size_bytes", self.size_bytes),
         ):
-            _ = _integer_from_json(value, field_name=f"image.{name}", minimum=1)
+            if type(value) is not int:
+                raise TypeError(f"image.{name} must be an integer")
+            if value < 1:
+                raise ValueError(f"image.{name} must be positive")
 
     def to_dict(self) -> ImageAttachmentJSON:
-        return {
-            "id": self.id,
-            "name": self.name,
-            "media_type": self.media_type.value,
-            "width": self.width,
-            "height": self.height,
-            "size_bytes": self.size_bytes,
-        }
+        from .chat_codec import encode_image_attachment
+
+        return encode_image_attachment(self)
 
     @classmethod
-    def from_dict(cls, raw: Mapping[str, object]) -> ImageAttachment:
-        return cls(
-            id=_required_string(raw.get("id"), field_name="image.id"),
-            name=_required_string(raw.get("name"), field_name="image.name"),
-            media_type=ImageMediaType(_required_string(raw.get("media_type"), field_name="image.media_type")),
-            width=_integer_from_json(raw.get("width"), field_name="image.width", minimum=1),
-            height=_integer_from_json(raw.get("height"), field_name="image.height", minimum=1),
-            size_bytes=_integer_from_json(raw.get("size_bytes"), field_name="image.size_bytes", minimum=1),
-        )
+    def from_dict(cls, raw: object) -> ImageAttachment:
+        from .chat_codec import decode_image_attachment
+
+        return decode_image_attachment(raw)
 
 
 def image_attachments_from_json(raw: object) -> tuple[ImageAttachment, ...]:
-    """Read image references while treating historical missing fields as empty."""
+    """Decode image references submitted by a browser form."""
 
-    if not isinstance(raw, list):
-        raise TypeError("images must be a list")
-    return tuple(
-        ImageAttachment.from_dict(_string_mapping(item, field_name="image")) for item in cast(list[object], raw)
-    )
+    from .chat_codec import decode_images
+
+    return decode_images(raw)
 
 
 def _validate_image_references(raw: object) -> None:
@@ -973,7 +704,7 @@ class Message:
     position in the list.
     """
 
-    id: str = field(default_factory=_new_id)
+    id: str = field(default_factory=new_document_id)
     role: Role = "user"
     content: str = ""
     reasoning: str = ""
@@ -983,6 +714,8 @@ class Message:
     attributions: tuple[GenerationAttribution, ...] = ()
 
     def __post_init__(self) -> None:
+        if not self.id.strip():
+            raise ValueError("message id cannot be empty")
         _validate_image_references(self.images)
         if not isinstance(cast(object, self.attributions), tuple) or not all(
             isinstance(cast(object, item), GenerationAttribution) for item in self.attributions
@@ -1023,40 +756,15 @@ class Message:
         self.updated_at = time.time()
 
     def to_dict(self) -> MessageJSON:
-        return {
-            "id": self.id,
-            "role": self.role,
-            "content": self.content,
-            "reasoning": self.reasoning,
-            "images": [image.to_dict() for image in self.images],
-            "created_at": self.created_at,
-            "updated_at": self.updated_at,
-            "attributions": [encode_attribution(item) for item in self.attributions],
-        }
+        from .chat_codec import encode_message
+
+        return encode_message(self)
 
     @classmethod
-    def from_dict(cls, raw: Mapping[str, object]) -> Message:
-        now: float = time.time()
-        created_at: float = _float_from_json(raw.get("created_at"), default=now)
-        role: Role = _role_from_json(raw.get("role", "user"))
-        reasoning: object = raw.get("reasoning", "")
-        if not isinstance(reasoning, str):
-            raise TypeError("message.reasoning must be text")
-        if reasoning and role != "assistant":
-            raise ValueError("only assistant messages can have reasoning")
-        return cls(
-            id=str(raw.get("id") or _new_id()),
-            role=role,
-            content=str(raw.get("content", "")),
-            reasoning=reasoning,
-            images=image_attachments_from_json(raw.get("images", [])),
-            attributions=tuple(
-                decode_attribution(item)
-                for item in _json_list(raw.get("attributions", []), path="message.attributions")
-            ),
-            created_at=created_at,
-            updated_at=_float_from_json(raw.get("updated_at"), default=created_at),
-        )
+    def from_dict(cls, raw: object) -> Message:
+        from .chat_codec import decode_message
+
+        return decode_message(raw)
 
 
 @dataclass
@@ -1068,7 +776,7 @@ class Chat:
     time when this chat does not define an override.
     """
 
-    id: str = field(default_factory=_new_id)
+    id: str = field(default_factory=new_document_id)
     title: str = "New chat"
     title_source: ChatTitleSource = ChatTitleSource.AUTO
     created_at: float = field(default_factory=time.time)
@@ -1100,7 +808,7 @@ class Chat:
         if len({receipt.id for receipt in self.submissions}) != len(self.submissions):
             raise ValueError("duplicate submission identifiers")
         _validate_image_references(self.draft_images)
-        if not self.id:
+        if not self.id.strip():
             raise ValueError("chat id cannot be empty")
         if not self.title.strip():
             raise ValueError("chat title cannot be empty")
@@ -1136,11 +844,33 @@ class Chat:
 
         return replace(self, messages=[replace(message) for message in self.messages])
 
+    def message_index(self) -> dict[str, Message]:
+        """Index a transcript, rejecting ambiguous identities before saving or publication."""
+
+        messages: dict[str, Message] = {}
+        for message in self.messages:
+            if message.id in messages:
+                raise ValueError(f"duplicate message id: {message.id}")
+            messages[message.id] = message
+        return messages
+
     def apply(self, chat: Chat) -> None:
         """Publish a saved candidate while preserving chat and message references."""
 
         if self.id != chat.id:
             raise ValueError("cannot change chat identity")
+        messages: list[Message] = self.messages
+        if self.messages is not chat.messages:
+            existing_messages = self.message_index()
+            candidate_messages = chat.message_index()
+            messages = []
+            for candidate in candidate_messages.values():
+                message = existing_messages.get(candidate.id)
+                if message is None:
+                    message = candidate
+                else:
+                    message.apply(candidate)
+                messages.append(message)
         self.title = chat.title
         self.title_source = chat.title_source
         self.created_at = chat.created_at
@@ -1156,17 +886,7 @@ class Chat:
         self.revision = chat.revision
         self.draft_revision = chat.draft_revision
         self.submissions = chat.submissions
-        if self.messages is not chat.messages:
-            existing_messages = {message.id: message for message in self.messages}
-            messages: list[Message] = []
-            for candidate in chat.messages:
-                message = existing_messages.get(candidate.id)
-                if message is None:
-                    message = candidate
-                else:
-                    message.apply(candidate)
-                messages.append(message)
-            self.messages = messages
+        self.messages = messages
 
     @property
     def has_images(self) -> bool:
@@ -1305,78 +1025,15 @@ class Chat:
         return []
 
     def to_dict(self) -> ChatJSON:
-        return {
-            "schema_version": CHAT_SCHEMA_VERSION,
-            "id": self.id,
-            "title": self.title,
-            "title_source": self.title_source,
-            "created_at": self.created_at,
-            "updated_at": self.updated_at,
-            "system_prompt": self.system_prompt,
-            "prompt_mode": self.prompt_mode,
-            "postprocess_british_spellings": self.postprocess_british_spellings,
-            "save_reasoning": self.save_reasoning,
-            "draft": self.draft,
-            "draft_images": [image.to_dict() for image in self.draft_images],
-            "character_cast": [binding.to_dict() for binding in self.character_cast],
-            "messages": [m.to_dict() for m in self.messages],
-            "inference": encode_inference(self.inference),
-            "revision": self.revision,
-            "draft_revision": self.draft_revision,
-            "submissions": [receipt.to_dict() for receipt in self.submissions],
-        }
+        from .chat_codec import encode_chat
+
+        return encode_chat(self)
 
     @classmethod
-    def from_dict(cls, raw: Mapping[str, object]) -> Chat:
-        _ = _document_schema_version(
-            raw,
-            document_name="chat",
-            supported_version=CHAT_SCHEMA_VERSION,
-        )
-        now: float = time.time()
-        raw_messages: object = raw.get("messages", [])
-        if not isinstance(raw_messages, list):
-            raise TypeError("chat.messages must be a list")
-        messages: list[Message] = [
-            Message.from_dict(_string_mapping(item, field_name="chat.messages item"))
-            for item in cast(list[object], raw_messages)
-        ]
-        character_cast: tuple[CharacterChatBinding, ...] = _character_cast_from_chat(raw)
-        prompt_mode: ChatPromptMode | None = _chat_prompt_mode_from_chat(raw, has_character_cast=bool(character_cast))
-        title: str = str(raw.get("title", "New chat"))
-        title_source: ChatTitleSource = (
-            _title_source_from_json(raw["title_source"])
-            if "title_source" in raw
-            else (ChatTitleSource.AUTO if title == "New chat" else ChatTitleSource.MANUAL)
-        )
-        return cls(
-            id=str(raw.get("id") or _new_id()),
-            title=title,
-            title_source=title_source,
-            created_at=_float_from_json(raw.get("created_at"), default=now),
-            updated_at=_float_from_json(raw.get("updated_at"), default=now),
-            system_prompt=str(raw.get("system_prompt", "")),
-            prompt_mode=prompt_mode,
-            postprocess_british_spellings=_bool_from_json(
-                raw.get("postprocess_british_spellings"),
-                default=True,
-            ),
-            save_reasoning=_bool_from_json(raw.get("save_reasoning"), default=True),
-            draft=str(raw.get("draft", "")),
-            draft_images=image_attachments_from_json(raw.get("draft_images", [])),
-            character_cast=character_cast,
-            messages=messages,
-            inference=decode_inference(raw["inference"]) if "inference" in raw else ChatInferenceSettings(),
-            revision=_integer_from_json(raw.get("revision", 0), field_name="chat.revision", minimum=0),
-            draft_revision=_integer_from_json(
-                raw.get("draft_revision", 0),
-                field_name="chat.draft_revision",
-                minimum=0,
-            ),
-            submissions=tuple(
-                Submission.from_dict(item) for item in _json_list(raw.get("submissions", []), path="chat.submissions")
-            ),
-        )
+    def from_dict(cls, raw: object) -> Chat:
+        from .chat_codec import decode_chat
+
+        return decode_chat(raw)
 
 
 def generated_chat_title(content: str) -> str:

@@ -506,7 +506,9 @@ def test_model_management_checks_fingerprint_after_waiting_for_configuration(
                 await h.runtime.unload_model(model, expected_fingerprint=token)
 
         with patch.object(type(h.persistence), "save_config", side_effect=blocked_save):
-            updating = asyncio.create_task(h.runtime.update_backend(replace(config, base_url="http://other.example/v1")))
+            updating = asyncio.create_task(
+                h.runtime.update_backend(replace(config, base_url="http://other.example/v1"))
+            )
             await save_entered.wait()
             managing = asyncio.create_task(manage())
             try:

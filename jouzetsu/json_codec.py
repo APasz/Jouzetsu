@@ -3,9 +3,21 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import cast
+from typing import Final, Literal, cast
+
+_SURROGATES: Final[re.Pattern[str]] = re.compile(r"[\ud800-\udfff]")
+
+
+def validate_document_id(document_id: str, *, document_name: Literal["chat", "character"]) -> None:
+    """Require an identity that can name one persisted document inside its directory."""
+
+    if not isinstance(cast(object, document_id), str):
+        raise TypeError(f"{document_name} id must be text")
+    if not document_id or not document_id.isalnum():
+        raise ValueError(f"{document_name} id must be alphanumeric")
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,6 +36,18 @@ class JsonValidationError(ValueError):
         super().__init__("; ".join(f"{issue.path}: {issue.message}" for issue in self.issues))
 
 
+class FutureSchemaVersionError(ValueError):
+    """A persisted document requires a newer application version to load safely."""
+
+    def __init__(self, *, document_name: str, version: int, supported_version: int) -> None:
+        self.document_name = document_name
+        self.version = version
+        self.supported_version = supported_version
+        super().__init__(
+            f"{document_name} schema version {version} is newer than supported version {supported_version}"
+        )
+
+
 class JsonDecoder:
     """Collect strict type and shape errors while decoding one JSON document."""
 
@@ -32,6 +56,12 @@ class JsonDecoder:
 
     def issue(self, path: str, message: str) -> None:
         self.issues.append(JsonIssue(path, message))
+
+    def raise_if_invalid(self) -> None:
+        """Stop before interpreting a document whose shape or values are invalid."""
+
+        if self.issues:
+            raise JsonValidationError(self.issues)
 
     def object(
         self,
@@ -42,10 +72,13 @@ class JsonDecoder:
         optional: frozenset[str] = frozenset(),
     ) -> dict[str, object]:
         string_values: dict[str, object] = self.mapping(raw, path=path)
+        keys = string_values.keys()
+        if keys == required:
+            return string_values
         accepted: frozenset[str] = required | optional
-        for key in sorted(set(string_values) - accepted):
+        for key in sorted(keys - accepted):
             self.issue(f"{path}.{key}", "is not a recognised setting")
-        for key in sorted(required - set(string_values)):
+        for key in sorted(required - keys):
             self.issue(f"{path}.{key}", "is required")
         return string_values
 
@@ -56,15 +89,32 @@ class JsonDecoder:
             self.issue(path, "must be an object")
             return {}
         values: dict[object, object] = cast(dict[object, object], raw)
-        if any(not isinstance(key, str) for key in values):
-            self.issue(path, "must use string keys")
-        string_values: dict[str, object] = {key: value for key, value in values.items() if isinstance(key, str)}
-        return string_values
+        if all(isinstance(key, str) for key in values):
+            return cast(dict[str, object], values.copy())
+        self.issue(path, "must use string keys")
+        return {key: value for key, value in values.items() if isinstance(key, str)}
+
+    def document_version(self, values: Mapping[str, object], *, path: str, supported: int) -> int | None:
+        """Read a legacy/current version, isolating future documents before interpreting their fields."""
+
+        if "schema_version" not in values:
+            self.raise_if_invalid()
+            return None
+        version = self.integer(values["schema_version"], path=f"{path}.schema_version", default=supported)
+        if version > supported:
+            raise FutureSchemaVersionError(document_name=path, version=version, supported_version=supported)
+        if version < 1:
+            self.issue(f"{path}.schema_version", "must be a positive supported version")
+        self.raise_if_invalid()
+        return version
 
     def string(self, raw: object, *, path: str, default: str) -> str:
         if isinstance(raw, str):
-            return raw
-        self.issue(path, "must be a string")
+            if raw.isascii() or _SURROGATES.search(raw) is None:
+                return raw
+            self.issue(path, "must be valid UTF-8 text")
+        else:
+            self.issue(path, "must be a string")
         return default
 
     def boolean(self, raw: object, *, path: str, default: bool) -> bool:
@@ -80,17 +130,17 @@ class JsonDecoder:
         return None if raw is None else self.string(raw, path=path, default="")
 
     def choice[T](self, raw: object, *, path: str, choices: tuple[T, ...]) -> T:
-        for choice in choices:
-            if type(raw) is str and raw == choice:
-                return choice
+        if isinstance(raw, str):
+            for choice in choices:
+                if raw == choice:
+                    return choice
         self.issue(path, f"must be one of {', '.join(str(choice) for choice in choices)}")
         return choices[0]
 
     def construct[T](self, factory: Callable[[], T], *, path: str) -> T:
         """Reject boundary errors before invoking a domain model's validation."""
 
-        if self.issues:
-            raise JsonValidationError(self.issues)
+        self.raise_if_invalid()
         try:
             return factory()
         except (TypeError, ValueError) as exc:
@@ -119,6 +169,12 @@ class JsonDecoder:
                     return value
         self.issue(path, "must be a finite number")
         return default
+
+    def timestamp(self, raw: object, *, path: str) -> float:
+        value = self.number(raw, path=path, default=0.0)
+        if value < 0:
+            self.issue(path, "must be a non-negative finite number")
+        return value
 
     def list(self, raw: object, *, path: str) -> list[object]:
         if isinstance(raw, list):

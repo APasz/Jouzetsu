@@ -5,6 +5,7 @@ from dataclasses import replace
 from typing import cast
 
 import pytest
+from json_support import set_json_path
 
 from jouzetsu.backend_codec import (
     decode_attribution,
@@ -136,20 +137,6 @@ def configured_backend() -> BackendConfig:
         .set_model_alias(descriptor.key, "My model")
         .register_model("manual")
     )
-
-
-def set_json_path(raw: dict[str, object], path: tuple[str | int, ...], value: object) -> None:
-    def lookup(node: object, key: str | int) -> object:
-        return cast(list[object], node)[key] if isinstance(key, int) else cast(dict[str, object], node)[key]
-
-    node: object = raw
-    for part in path[:-1]:
-        node = lookup(node, part)
-    final = path[-1]
-    if isinstance(final, int):
-        cast(list[object], node)[final] = value
-    else:
-        cast(dict[str, object], node)[final] = value
 
 
 def test_backend_configuration_round_trip_preserves_cached_metadata_and_tombstones() -> None:

@@ -42,8 +42,16 @@ def prepare(settings: DeploymentSettings) -> None:
         service = pwd.getpwnam(SERVICE_USER)
     except KeyError:
         run(
-            "useradd", "--system", "--gid", SERVICE_USER, "--home-dir", str(PROJECT_ROOT),
-            "--no-create-home", "--shell", "/usr/sbin/nologin", SERVICE_USER,
+            "useradd",
+            "--system",
+            "--gid",
+            SERVICE_USER,
+            "--home-dir",
+            str(PROJECT_ROOT),
+            "--no-create-home",
+            "--shell",
+            "/usr/sbin/nologin",
+            SERVICE_USER,
         )
         service = pwd.getpwnam(SERVICE_USER)
     if service.pw_uid >= 1000 or service.pw_shell != "/usr/sbin/nologin" or service.pw_gid != group.gr_gid:
@@ -81,7 +89,13 @@ def install_service(settings: DeploymentSettings) -> None:
     os.chown(firewall, 0, 0)
     firewall.chmod(0o644)
     run("nft", "--check", "--file", str(firewall_directory / "jouzetsu.nft"))
-    run("systemd-analyze", "--generators=yes", "verify", "/etc/systemd/system/jouzetsu.service", "/etc/systemd/system/jouzetsu-firewall.service")
+    run(
+        "systemd-analyze",
+        "--generators=yes",
+        "verify",
+        "/etc/systemd/system/jouzetsu.service",
+        "/etc/systemd/system/jouzetsu-firewall.service",
+    )
     run("systemctl", "daemon-reload")
     run("systemctl", "enable", "jouzetsu-firewall.service", "jouzetsu.service")
     run("systemctl", "restart", "jouzetsu-firewall.service")

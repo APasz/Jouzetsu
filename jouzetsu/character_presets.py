@@ -14,7 +14,7 @@ from typing import Final, Literal, TypedDict, cast
 log: logging.Logger = logging.getLogger(__name__)
 type CharacterFieldKind = Literal["short_text", "long_text"]
 type CharacterPresetLayer = Literal["base", "extra"]
-_CHARACTER_FIELD_KINDS: Final[frozenset[CharacterFieldKind]] = frozenset({"short_text", "long_text"})
+CHARACTER_FIELD_KINDS: Final[tuple[CharacterFieldKind, ...]] = ("short_text", "long_text")
 _CHARACTER_PRESET_LAYERS: Final[frozenset[CharacterPresetLayer]] = frozenset({"base", "extra"})
 _PACK_IDENTIFIER_PATTERN: Final[re.Pattern[str]] = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 _BUILTIN_PACK_PATH: Final[Path] = Path(__file__).with_name("character_preset_data") / "builtin.json"
@@ -507,7 +507,7 @@ def _field_kind(raw: object, *, path: str) -> CharacterFieldKind:
 
     if not isinstance(raw, str):
         raise TypeError(f"{path} must be text")
-    if raw not in _CHARACTER_FIELD_KINDS:
+    if raw not in CHARACTER_FIELD_KINDS:
         raise ValueError(f"{path} must be 'short_text' or 'long_text'")
     return raw
 

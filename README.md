@@ -71,6 +71,16 @@ per message, 64 MiB per image, 512 MiB per upload, and 100 million pixels per
 image. The upload policy is centralised in `ImageLimits` for future settings.
 Chat documents use schema version 5, including backend profiles, generation
 attribution, independent committed/draft revisions, and submission receipts.
+Current chat and character documents reject unknown fields and incorrect JSON
+types, including nested messages, images, and profile fields. Historical chat
+versions and unversioned characters pass through explicit migrations before
+the same validation. Invalid and future-version files remain isolated in place
+and protected from overwrite. Loading never rewrites a document; saving a
+migrated document writes its current schema. Character v1 still permits an
+omitted preset selection, which defaults to an empty selection.
+Persisted document IDs must be alphanumeric, message IDs must be unique, and
+text must be valid UTF-8. Saves validate finite numbers, encode the complete
+batch, and check deletion IDs before changing files.
 After the first successful assistant reply is saved, the same model generates
 a short chat title. Manually named chats retain their titles. The refresh button
 beside the title in chat settings generates a new title from the full visible

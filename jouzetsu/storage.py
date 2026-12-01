@@ -12,11 +12,13 @@ from typing import cast
 
 from .atomic_write import (
     DurableWriteGuard,
-    atomic_write_text,
+    atomic_write_bytes,
     ensure_directory,
     move_path,
 )
-from .models import Chat, ChatJSON, FutureSchemaVersionError
+from .chat_codec import decode_chat
+from .json_codec import FutureSchemaVersionError, validate_document_id
+from .models import Chat, ChatJSON
 
 log: Logger = logging.getLogger(__name__)
 _CHAT_DIRECTORY_NAME: str = "chats"
@@ -67,7 +69,7 @@ class ChatStorage:
     ) -> None:
         """Persist changed documents and move explicitly deleted documents to trash."""
 
-        documents: list[tuple[str, Path, str]] = []
+        documents: list[tuple[Path, bytes]] = []
         record_ids: set[str] = set()
         written_count: int = 0
         for chat_record in chat_records:
@@ -75,16 +77,18 @@ class ChatStorage:
             if chat_id in record_ids:
                 raise ValueError(f"duplicate chat id: {chat_id}")
             record_ids.add(chat_id)
-            data: str = json.dumps(chat_record, ensure_ascii=False, indent=4) + "\n"
             path: Path = self.path_for(chat_id)
             if chat_id in self._isolated_ids:
                 raise ValueError("cannot overwrite an isolated chat document")
-            documents.append((chat_id, path, data))
+            data = (json.dumps(chat_record, ensure_ascii=False, allow_nan=False, indent=4) + "\n").encode("utf-8")
+            documents.append((path, data))
 
         deleted_ids: set[str] = set(deleted_chat_ids)
         overlap: set[str] = record_ids.intersection(deleted_ids)
         if overlap:
             raise ValueError(f"cannot save and delete the same chat: {sorted(overlap)!r}")
+        for chat_id in deleted_ids:
+            _ = self.path_for(chat_id)
 
         # Move deletions first. A sudden process failure can therefore leave a
         # prior snapshot in place, but cannot revive a successfully removed
@@ -92,11 +96,11 @@ class ChatStorage:
         for chat_id in deleted_ids:
             self.delete(chat_id)
 
-        for _chat_id, path, data in documents:
+        for path, data in documents:
             with self._write_guard.protect(path):
                 if self._document_matches(path, data):
                     continue
-                atomic_write_text(path, data)
+                atomic_write_bytes(path, data)
                 written_count += 1
         log.info(
             "saved chat records directory=%s changed_count=%d deleted_count=%d written_count=%d",
@@ -144,8 +148,7 @@ class ChatStorage:
     def path_for(self, chat_id: str) -> Path:
         """Return an in-directory path for one generated chat identifier."""
 
-        if not chat_id or not chat_id.isalnum():
-            raise ValueError("chat id must be alphanumeric")
+        validate_document_id(chat_id, document_name="chat")
         return self.directory / f"{chat_id}.json"
 
     def _load_documents(self) -> list[Chat]:
@@ -162,10 +165,7 @@ class ChatStorage:
     def _load_one(self, path: Path) -> Chat | None:
         try:
             raw: object = cast(object, json.loads(path.read_text(encoding="utf-8")))
-            if not isinstance(raw, dict):
-                raise TypeError("root must be an object")
-            mapping: dict[object, object] = cast(dict[object, object], raw)
-            chat: Chat = Chat.from_dict({key: value for key, value in mapping.items() if isinstance(key, str)})
+            chat = decode_chat(raw)
             if path.stem != chat.id:
                 raise ValueError("document id does not match its file name")
             return chat
@@ -183,13 +183,13 @@ class ChatStorage:
             return None
 
     @staticmethod
-    def _document_matches(path: Path, data: str) -> bool:
+    def _document_matches(path: Path, data: bytes) -> bool:
         """Return whether the existing document already equals the next canonical JSON."""
 
         try:
-            if path.stat().st_size != len(data.encode("utf-8")):
+            if path.stat().st_size != len(data):
                 return False
-            return path.read_text(encoding="utf-8") == data
+            return path.read_bytes() == data
         except FileNotFoundError:
             return False
 

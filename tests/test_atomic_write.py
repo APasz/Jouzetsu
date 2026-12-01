@@ -40,9 +40,7 @@ def test_atomic_files_are_private_by_default(tmp_path: Path, monkeypatch: pytest
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
-def test_invalid_shared_file_setting_preserves_the_destination(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_invalid_shared_file_setting_preserves_the_destination(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "document.json"
     _ = path.write_text("original")
     monkeypatch.setenv(SHARED_FILES_ENVIRONMENT_VARIABLE, "yes")
