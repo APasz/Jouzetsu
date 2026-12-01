@@ -1,4 +1,4 @@
-"""Typed runtime information shared by the LM Studio client, state, and UI."""
+"""Typed runtime information shared by backend adapters, state, and UI."""
 
 from __future__ import annotations
 

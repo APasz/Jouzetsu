@@ -24,7 +24,7 @@ from jouzetsu.backend_protocol import (
     ModelAvailability,
     ModelDiscovery,
 )
-from jouzetsu.config import AppConfig, ConfigStore
+from jouzetsu.config import AppConfig, ConfigStore, GenerationSettings
 from jouzetsu.inference import (
     ChangeKind,
     ChatBusy,
@@ -33,6 +33,7 @@ from jouzetsu.inference import (
     RevisionConflict,
     RuntimeChange,
 )
+from jouzetsu.inference_requests import BRITISH_ENGLISH_INSTRUCTION, prepare_job
 from jouzetsu.models import Chat, ChatJSON, ImageAttachment, ImageMediaType
 from jouzetsu.runtime import ModelCapabilities
 
@@ -974,6 +975,94 @@ def test_config_notifications_observe_complete_backend_publication(
         config = backend()
         await h.runtime.update_backend(config)
         assert observed == [True]
+        assert await h.runtime.shutdown()
+
+    asyncio.run(exercise())
+
+
+def test_prepared_request_includes_british_english_instruction(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        config = backend()
+        h = Harness(tmp_path, (config,))
+        chat = await h.chat()
+        job = prepare_job(
+            chat,
+            GenerationMode.REPLY,
+            config,
+            GenerationSettings(system_prompt="Answer tersely.", british_english=True),
+        )
+        assert job.request.messages[0].content == f"Answer tersely.\n\n{BRITISH_ENGLISH_INSTRUCTION}"
+        assert job.request.messages[1].content == "Hello"
+        assert await h.runtime.shutdown()
+
+    asyncio.run(exercise())
+
+
+def test_discovery_save_failure_does_not_publish_inventory(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        config = backend()
+        h = Harness(tmp_path, (config,))
+        await h.runtime.refresh_backend(config.id)
+        previous_inventory = h.runtime.inventory(config.id)
+        previous_health = h.runtime.health(config.id)
+        previous_configuration = h.runtime.configuration
+        discovered = ModelDiscovery(True, (replace(previous_inventory[0], display_name="Updated"),))
+        with (
+            patch.object(h.adapters[config.id], "discover_models", return_value=discovered),
+            patch.object(type(h.persistence), "save_config", side_effect=OSError("save failed")),
+            pytest.raises(OSError, match="save failed"),
+        ):
+            await h.runtime.refresh_backend(config.id)
+        assert h.runtime.inventory(config.id) == previous_inventory
+        assert h.runtime.health(config.id) == previous_health
+        assert h.runtime.configuration == previous_configuration
+        assert await h.runtime.shutdown()
+
+    asyncio.run(exercise())
+
+
+def test_cancelled_discovery_finishes_save_and_publication(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        config = backend()
+        h = Harness(tmp_path, (config,))
+        await h.runtime.refresh_backend(config.id)
+        discovered = ModelDiscovery(True, (replace(h.runtime.inventory(config.id)[0], display_name="Updated"),))
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        save = h.persistence.save_config
+        observed: list[tuple[str, str, BackendReachability]] = []
+
+        async def notify(change: RuntimeChange) -> None:
+            if change.kind is ChangeKind.CONFIG:
+                observed.append(
+                    (
+                        h.runtime.configuration.backend(config.id).model("model").descriptor.display_name,
+                        h.runtime.inventory(config.id)[0].display_name,
+                        h.runtime.health(config.id).state,
+                    )
+                )
+
+        h.runtime._notify_callback = notify  # pyright: ignore[reportPrivateUsage]
+
+        async def slow_save(candidate: AppConfig | None = None) -> None:
+            entered.set()
+            await release.wait()
+            await save(candidate)
+
+        with (
+            patch.object(h.adapters[config.id], "discover_models", return_value=discovered),
+            patch.object(type(h.persistence), "save_config", side_effect=slow_save),
+        ):
+            task = asyncio.create_task(h.runtime.refresh_backend(config.id))
+            await entered.wait()
+            task.cancel()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert observed == [("Updated", "Updated", BackendReachability.ONLINE)]
+        assert h.runtime.inventory(config.id) == discovered.models
+        assert h.runtime.configuration.backend(config.id).model("model").descriptor.display_name == "Updated"
+        assert h.store.load().backends.backend(config.id).model("model").descriptor.display_name == "Updated"
         assert await h.runtime.shutdown()
 
     asyncio.run(exercise())

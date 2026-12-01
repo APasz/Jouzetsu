@@ -12,6 +12,19 @@ from typing import cast, override
 import aiohttp
 
 from .async_workers import run_in_worker
+from .backend_base import BackendBase
+from .backend_http import (
+    CONNECT_TIMEOUT,
+    LOAD_TIMEOUT,
+    STREAM_IDLE_TIMEOUT,
+    UNLOAD_TIMEOUT,
+    HttpTransport,
+    encode_payload,
+    iter_stream_data,
+    json_object,
+    protocol_error,
+    token_count,
+)
 from .backend_models import BackendConfig, validate_model_id
 from .backend_protocol import (
     BackendError,
@@ -19,19 +32,6 @@ from .backend_protocol import (
     GenerationRequest,
     ModelDiscovery,
     ModelManagement,
-)
-from .backends import ChatCompletionsBackend
-from .chat_completions import (
-    CONNECT_TIMEOUT,
-    LOAD_TIMEOUT,
-    STREAM_IDLE_TIMEOUT,
-    UNLOAD_TIMEOUT,
-    build_messages,
-    encode_payload,
-    iter_stream_data,
-    json_object,
-    protocol_error,
-    token_count,
 )
 from .image_storage import ImageStorage
 from .runtime import (
@@ -47,6 +47,7 @@ from .runtime import (
     PredictionFragment,
     ReasoningOption,
 )
+from .wire_messages import build_messages
 
 _MINIMUM_OLLAMA_VERSION = (0, 14, 0)
 
@@ -145,16 +146,16 @@ def _keep_alive(minutes: int | None) -> str | int:
     return f"{minutes}m" if minutes is not None else -1
 
 
-class OllamaBackend(ChatCompletionsBackend):
+class OllamaBackend(BackendBase[HttpTransport]):
     """Use Ollama's native API for capabilities, reasoning and full history."""
 
     def __init__(self, config: BackendConfig, *, images: ImageStorage | None = None) -> None:
-        super().__init__(config, images=images)
+        super().__init__(config.id, HttpTransport(config.base_url))
+        self._images = images
         self._root = config.base_url.rstrip("/")
         self._idle_unload_minutes = config.ollama_idle_unload_minutes
 
     @property
-    @override
     def model_management(self) -> ModelManagement:
         return self
 
@@ -252,11 +253,10 @@ class OllamaBackend(ChatCompletionsBackend):
         ):
             raise protocol_error("Ollama did not confirm the model was unloaded.")
 
-    @override
     async def stream(self, request: GenerationRequest) -> AsyncGenerator[ChatStreamEvent]:
         request.validate_backend(self.id)
         await self._check_version()
-        payload = await run_in_worker(_encode_request, request, self._transport.images, self._idle_unload_minutes)
+        payload = await run_in_worker(_encode_request, request, self._images, self._idle_unload_minutes)
         session = await self._transport.session()
         started = asyncio.get_running_loop().time()
         first: float | None = None

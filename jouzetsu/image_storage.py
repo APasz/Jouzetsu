@@ -24,6 +24,11 @@ _IMAGE_FORMATS: Final[dict[str, ImageMediaType]] = {
 _PREVIEW_SIZE: Final[tuple[int, int]] = (320, 240)
 
 
+def image_source_key(image: ImageAttachment) -> tuple[str, ImageMediaType, int]:
+    """Identify the original and the metadata checked when reading it."""
+    return image.id, image.media_type, image.size_bytes
+
+
 def _write_if_changed(path: Path, data: bytes) -> None:
     """Repair damaged files without rewriting identical shared originals."""
 
@@ -143,7 +148,7 @@ class ImageStorage:
     def validate_available(self, images: Sequence[ImageAttachment]) -> None:
         """Reject missing originals before mutating a transcript for generation."""
 
-        for image in {image.id: image for image in images}.values():
+        for image in {image_source_key(image): image for image in images}.values():
             _ = self._read_original(image)
 
     def _read_original(self, image: ImageAttachment) -> bytes:

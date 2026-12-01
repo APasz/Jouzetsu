@@ -823,8 +823,12 @@ def test_spelling_settings_collapse_without_losing_values_or_hiding_errors(
     expect(details).to_have_js_property("open", False)
     save = browser_page.get_by_test_id("save-global-generation-button")
     expect(save).to_be_visible()
-    bounds = save.bounding_box()
-    assert bounds is not None and bounds["y"] + bounds["height"] <= 844
+    browser_page.wait_for_function("""() => {
+        const button = document.querySelector('[data-testid="save-global-generation-button"]');
+        if (!button) return false;
+        const bounds = button.getBoundingClientRect();
+        return bounds.width > 0 && bounds.height > 0 && bounds.bottom <= window.innerHeight;
+    }""")
     with browser_page.expect_navigation(wait_until="load"):
         save.click()
     assert browser_server.state.config.generation.british_spelling_replacements == original_replacements
@@ -2233,7 +2237,12 @@ def test_model_picker_keyboard_selection_and_live_refresh(browser_page: Page, br
     )
     picker.press("ArrowDown")
     expect(options).to_be_visible()
-    scroll_top = options.evaluate("element => { element.scrollTop = 400; return element.scrollTop; }")
+    scroll_top = browser_page.evaluate("""() => {
+        const element = document.getElementById('active-chat-model-options');
+        element.scrollTop = 400;
+        return element.scrollTop;
+    }""")
+    assert scroll_top > 0
     browser_page.evaluate("window.previousModelPicker = document.getElementById('active-chat-model')")
     _edit_message_in_background(browser_page, message.id, "Updated while the picker is open")
     browser_page.wait_for_function("() => window.previousModelPicker !== document.getElementById('active-chat-model')")

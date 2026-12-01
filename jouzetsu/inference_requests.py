@@ -9,9 +9,13 @@ from .backend_models import BackendConfig, BackendConfiguration, ChatInferenceSe
 from .backend_protocol import GenerationRequest, InferenceMessage
 from .config import CONTINUE_PROMPT_CONTENT, GenerationSettings
 from .inference_jobs import GenerationJob, GenerationMode
-from .lmstudio import BRITISH_ENGLISH_INSTRUCTION
 from .models import CHAT_TITLE_MAX_LENGTH, Chat, Message
 from .sampling import SamplingParameters
+
+BRITISH_ENGLISH_INSTRUCTION = (
+    "Use British English spelling and conventions in assistant responses, "
+    "unless the user explicitly asks for another dialect."
+)
 
 _TITLE_PARAMETERS = SamplingParameters(temperature=0.5, top_p=1.0, max_tokens=512)
 _TITLE_INSTRUCTION = (

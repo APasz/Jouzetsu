@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
-from datetime import UTC, datetime
 from typing import cast, override
 
+from .backend_base import BackendBase
+from .backend_http import LOAD_TIMEOUT, UNLOAD_TIMEOUT, json_object, protocol_error
 from .backend_models import (
     BackendConfig,
-    BackendId,
     BackendKind,
     LMStudioTransport,
     validate_model_id,
@@ -17,48 +17,31 @@ from .backend_models import (
 from .backend_protocol import (
     BackendError,
     BackendErrorCategory,
-    BackendHealth,
-    BackendReachability,
     GenerationRequest,
+    InferenceBackend,
     ModelDiscovery,
     ModelManagement,
 )
 from .chat_completions import (
-    LOAD_TIMEOUT,
-    UNLOAD_TIMEOUT,
     ChatCompletionsTransport,
-    json_object,
-    protocol_error,
 )
 from .image_storage import ImageStorage
-from .lmstudio import LMStudioClient, LMStudioError, lmstudio_server_root
+from .lmstudio import lmstudio_server_root, parse_model_inventory
+from .ollama_backend import OllamaBackend
 from .runtime import ChatStreamEvent, ModelDescriptor, ModelLoadProgress, ModelReady
 
 
-class ChatCompletionsBackend:
+class ChatCompletionsBackend(BackendBase[ChatCompletionsTransport]):
     """Generic servers have discovery where available and no native management."""
 
     def __init__(self, config: BackendConfig, *, images: ImageStorage | None = None) -> None:
-        self._id: BackendId = config.id
-        self._transport: ChatCompletionsTransport = ChatCompletionsTransport(config.base_url, images)
-
-    @property
-    def id(self) -> BackendId:
-        return self._id
+        super().__init__(config.id, ChatCompletionsTransport(config.base_url, images))
 
     @property
     def model_management(self) -> ModelManagement | None:
         return None
 
-    async def probe(self) -> BackendHealth:
-        try:
-            _ = await self.discover_models()
-        except BackendError as exc:
-            if exc.category is not BackendErrorCategory.OFFLINE:
-                raise
-            return BackendHealth(BackendReachability.OFFLINE, datetime.now(UTC))
-        return BackendHealth(BackendReachability.ONLINE, datetime.now(UTC))
-
+    @override
     async def discover_models(self) -> ModelDiscovery:
         payload = await self._transport.json_request(
             "GET",
@@ -93,20 +76,16 @@ class ChatCompletionsBackend:
             async for event in events:
                 yield event
 
-    async def close(self) -> None:
-        await self._transport.close()
 
-
-class LMStudioBackend(ChatCompletionsBackend):
+class LMStudioBackend(BackendBase[ChatCompletionsTransport]):
     """Native management plus the shared Chat Completions wire transport."""
 
     def __init__(self, config: BackendConfig, *, images: ImageStorage | None = None) -> None:
-        super().__init__(config, images=images)
+        super().__init__(config.id, ChatCompletionsTransport(config.base_url, images))
         self._responses: bool = config.lmstudio_transport is LMStudioTransport.RESPONSES
         self._native_root: str = f"{lmstudio_server_root(config.base_url)}/api/v1/models"
 
     @property
-    @override
     def model_management(self) -> ModelManagement:
         return self
 
@@ -114,8 +93,8 @@ class LMStudioBackend(ChatCompletionsBackend):
     async def discover_models(self) -> ModelDiscovery:
         payload = await self._transport.json_request("GET", self._native_root)
         try:
-            return ModelDiscovery(True, LMStudioClient.parse_model_inventory(payload))
-        except (LMStudioError, ValueError, TypeError) as exc:
+            return ModelDiscovery(True, parse_model_inventory(payload))
+        except (ValueError, TypeError, OverflowError) as exc:
             raise protocol_error("LM Studio returned an invalid model inventory.") from exc
 
     async def _model(self, model_id: str) -> ModelDescriptor:
@@ -162,11 +141,12 @@ class LMStudioBackend(ChatCompletionsBackend):
         return ModelReady(
             model.key,
             model.display_name,
-            model.context_length or model.max_context_length or 0,
+            (model.loaded_instances[0].context_length if model.loaded_instances else model.context_length)
+            or model.max_context_length
+            or 0,
             model.loaded_instance_ids[0],
         )
 
-    @override
     async def stream(self, request: GenerationRequest) -> AsyncGenerator[ChatStreamEvent]:
         request.validate_backend(self.id)
         model = await self._model(request.model.model_id)
@@ -179,13 +159,11 @@ class LMStudioBackend(ChatCompletionsBackend):
                 yield event
 
 
-def create_backend(config: BackendConfig, *, images: ImageStorage | None = None) -> ChatCompletionsBackend:
+def create_backend(config: BackendConfig, *, images: ImageStorage | None = None) -> InferenceBackend:
     match config.kind:
         case BackendKind.LM_STUDIO:
             return LMStudioBackend(config, images=images)
         case BackendKind.OLLAMA:
-            from .ollama_backend import OllamaBackend
-
             return OllamaBackend(config, images=images)
         case BackendKind.OPENAI_COMPATIBLE:
             return ChatCompletionsBackend(config, images=images)

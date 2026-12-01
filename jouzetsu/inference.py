@@ -989,14 +989,21 @@ class InferenceRuntime:
             try:
                 discovery = await runtime.adapter.discover_models()
                 changed = runtime.discovery != discovery or runtime.discovery_error is not None
-                runtime.discovery = discovery
                 async with self._config_lock:
                     current = self.configuration.backend(backend_id)
                     merged = current.merge_discovery(discovery.models)
-                    if merged != current:
-                        await self._save_configuration(self.configuration.with_backend(merged))
-                runtime.health = BackendHealth(BackendReachability.ONLINE, datetime.now(UTC))
-                runtime.discovery_error = None
+
+                    async def publish_discovery() -> None:
+                        config_changed = merged != current
+                        if config_changed:
+                            await self._save_configuration(self.configuration.with_backend(merged), notify=False)
+                        runtime.discovery = discovery
+                        runtime.health = BackendHealth(BackendReachability.ONLINE, datetime.now(UTC))
+                        runtime.discovery_error = None
+                        if config_changed:
+                            await self._notify(ChangeKind.CONFIG)
+
+                    await complete_before_cancelling(publish_discovery())
                 if changed:
                     log.info(
                         "backend discovery backend_id=%s base_url=%s version=%s discovery_supported=%s model_count=%d",

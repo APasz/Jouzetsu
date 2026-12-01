@@ -103,6 +103,24 @@ class ModelManagementSettings:
             raise ValueError("idle_unload_minutes must be a positive integer or null")
 
 
+def validate_model_descriptor(descriptor: ModelDescriptor) -> None:
+    """Validate metadata shared by discovered and registered models."""
+    validate_model_id(descriptor.key)
+    if not isinstance(cast(object, descriptor.display_name), str) or not descriptor.display_name.strip():
+        raise ValueError("model display name cannot be blank")
+    for name, value in (
+        ("context_length", descriptor.context_length),
+        ("max_context_length", descriptor.max_context_length),
+        ("auto_unload_minutes", descriptor.auto_unload_minutes),
+        ("size_bytes", descriptor.size_bytes),
+    ):
+        if value is not None and (type(value) is not int or value < 1):
+            raise ValueError(f"{name} must be a positive integer or null")
+    bits = descriptor.bits_per_weight
+    if bits is not None and (isinstance(bits, bool) or not math.isfinite(bits) or bits <= 0):
+        raise ValueError("bits_per_weight must be positive and finite or null")
+
+
 @dataclass(frozen=True, slots=True)
 class RegisteredModel:
     """Persistent metadata and alias; loaded instances remain runtime information."""
@@ -127,26 +145,13 @@ class RegisteredModel:
             raise ValueError("invalid reasoning options override")
         if not isinstance(cast(object, self.descriptor), ModelDescriptor):
             raise TypeError("registered metadata must be a ModelDescriptor")
-        validate_model_id(self.descriptor.key)
-        if not self.descriptor.display_name.strip():
-            raise ValueError("model display name cannot be blank")
+        validate_model_descriptor(self.descriptor)
         if self.descriptor.loaded_instance_ids or self.descriptor.loaded_instances:
             raise ValueError("registered metadata must not contain live model instances")
         if not isinstance(cast(object, self.alias), str) or self.alias != self.alias.strip():
             raise ValueError("model alias must be text without surrounding whitespace")
         if type(self.manually_registered) is not bool:
             raise TypeError("manually_registered must be a boolean")
-        for name, value in (
-            ("context_length", self.descriptor.context_length),
-            ("max_context_length", self.descriptor.max_context_length),
-            ("auto_unload_minutes", self.descriptor.auto_unload_minutes),
-            ("size_bytes", self.descriptor.size_bytes),
-        ):
-            if value is not None and (type(value) is not int or value < 1):
-                raise ValueError(f"{name} must be a positive integer or null")
-        bits = self.descriptor.bits_per_weight
-        if bits is not None and (isinstance(bits, bool) or not math.isfinite(bits) or bits <= 0):
-            raise ValueError("bits_per_weight must be positive and finite or null")
 
     @classmethod
     def discovered(cls, descriptor: ModelDescriptor) -> RegisteredModel:

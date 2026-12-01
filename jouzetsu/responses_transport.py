@@ -9,22 +9,21 @@ from typing import Literal, TypedDict, cast
 
 import aiohttp
 
+from .backend_http import (
+    encode_payload,
+    iter_sse_data,
+    json_object,
+    protocol_error,
+    token_count,
+)
 from .backend_protocol import (
     BackendError,
     BackendErrorCategory,
     GenerationRequest,
     UnsafeContextError,
 )
-from .chat_completions import (
-    build_messages,
-    encode_payload,
-    iter_sse_data,
-    json_object,
-    protocol_error,
-    reasoning_effort,
-    token_count,
-)
 from .image_storage import ImageStorage
+from .lmstudio import reasoning_effort
 from .models import Role
 from .runtime import (
     REASONING_OPTIONS,
@@ -36,6 +35,7 @@ from .runtime import (
     PredictionFragment,
     ReasoningOption,
 )
+from .wire_messages import build_messages
 
 
 class InputText(TypedDict):

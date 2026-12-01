@@ -21,6 +21,7 @@ from image_support import image_bytes
 from web_support import close_web_application, csrf_headers, noop, transport
 
 from jouzetsu.backend_codec import backend_fingerprint
+from jouzetsu.backend_http import iter_sse_data, iter_stream_data, json_object
 from jouzetsu.backend_models import (
     BackendConfig,
     BackendConfiguration,
@@ -36,13 +37,10 @@ from jouzetsu.backend_protocol import (
     GenerationRequest,
     InferenceMessage,
 )
-from jouzetsu.backends import ChatCompletionsBackend, LMStudioBackend
+from jouzetsu.backends import ChatCompletionsBackend, LMStudioBackend, create_backend
 from jouzetsu.chat_completions import (
     ChatCompletionsTransport,
     _encode_request,  # pyright: ignore[reportPrivateUsage]
-    iter_sse_data,
-    iter_stream_data,
-    json_object,
 )
 from jouzetsu.config import ConfigStore
 from jouzetsu.controllers import PersistenceController
@@ -64,6 +62,7 @@ from jouzetsu.state import AppState
 from jouzetsu.state_registry import ChatRegistry
 from jouzetsu.storage import ChatStorage
 from jouzetsu.web.application import WebApplication
+from jouzetsu.wire_messages import build_messages
 
 
 @asynccontextmanager
@@ -1115,7 +1114,7 @@ def test_stream_size_limit_applies_to_events_not_aggregate_network_chunks(framin
         async def grouped() -> AsyncIterator[bytes]:
             yield (b"data: small\n\n" if framing == "sse" else b"small\n") * 20
 
-        with patch("jouzetsu.chat_completions._MAX_EVENT_BYTES", 32):
+        with patch("jouzetsu.backend_http._MAX_EVENT_BYTES", 32):
             assert [data async for data in iter_stream_data(grouped(), framing=framing)] == [b"small"] * 20
 
             async def oversized() -> AsyncIterator[bytes]:
@@ -1137,7 +1136,7 @@ def test_stream_size_limit_rejects_unterminated_fragmented_events(framing: Liter
             raise AssertionError("The reader consumed input beyond the event size limit.")
 
         with (
-            patch("jouzetsu.chat_completions._MAX_EVENT_BYTES", 32),
+            patch("jouzetsu.backend_http._MAX_EVENT_BYTES", 32),
             pytest.raises(BackendError, match="size limit"),
         ):
             _ = [data async for data in iter_stream_data(oversized(), framing=framing)]
@@ -1715,6 +1714,295 @@ def test_discovery_timeout_remains_visible_while_manual_inference_can_succeed(
             assert chat.messages[-1].content == "Reply"
             error = runtime.discovery_error(backend.id)
             assert error and error.category is BackendErrorCategory.TIMEOUT
+            assert await runtime.shutdown()
+
+    asyncio.run(exercise())
+
+
+def test_lmstudio_inventory_preserves_metadata_and_unknown_capabilities() -> None:
+    async def exercise() -> None:
+        async def handler(req: web.Request) -> web.Response:
+            assert req.path == "/api/v1/models"
+            return web.json_response(
+                {
+                    "models": [
+                        {"type": "embedding", "key": "ignored"},
+                        {
+                            "type": "llm",
+                            "key": "google/gemma",
+                            "display_name": "Gemma",
+                            "publisher": "google",
+                            "architecture": "gemma",
+                            "format": "gguf",
+                            "quantization": {"name": "Q4_K_M", "bits_per_weight": 4},
+                            "size_bytes": 123456789,
+                            "params_string": "4B",
+                            "max_context_length": 8192,
+                            "description": "Demo description",
+                            "variants": ["q4"],
+                            "selected_variant": "q4",
+                            "loaded_instances": [
+                                {
+                                    "id": "gemma-instance",
+                                    "config": {
+                                        "context_length": 4096,
+                                        "eval_batch_size": 512,
+                                        "parallel": 2,
+                                        "flash_attention": True,
+                                        "num_experts": 8,
+                                        "offload_kv_cache_to_gpu": False,
+                                        "ttl": 121,
+                                    },
+                                }
+                            ],
+                            "capabilities": {
+                                "vision": True,
+                                "trained_for_tool_use": True,
+                                "reasoning": {"allowed_options": ["off", "on"], "default": "on"},
+                            },
+                        },
+                        {"type": "llm", "key": "unknown", "display_name": "Unknown"},
+                        {
+                            "type": "llm",
+                            "key": "unsupported",
+                            "display_name": "Unsupported",
+                            "capabilities": {"vision": False, "reasoning": False},
+                        },
+                        {"type": "llm", "key": "partial", "display_name": "Partial", "capabilities": {"vision": True}},
+                    ]
+                }
+            )
+
+        async with server(handler) as url:
+            adapter = LMStudioBackend(config(url, native=True))
+            models = {model.key: model for model in (await adapter.discover_models()).models}
+            model = models["google/gemma"]
+            assert (model.publisher, model.architecture, model.format) == ("google", "gemma", "gguf")
+            assert (model.quantization_name, model.bits_per_weight, model.size_bytes, model.params_string) == (
+                "Q4_K_M",
+                4.0,
+                123456789,
+                "4B",
+            )
+            assert (model.max_context_length, model.description, model.variants, model.selected_variant) == (
+                8192,
+                "Demo description",
+                ("q4",),
+                "q4",
+            )
+            assert model.loaded_instance_ids == ("gemma-instance",)
+            instance = model.loaded_instances[0]
+            assert (instance.context_length, instance.eval_batch_size, instance.parallel) == (4096, 512, 2)
+            assert (instance.flash_attention, instance.num_experts, instance.offload_kv_cache_to_gpu) == (
+                True,
+                8,
+                False,
+            )
+            assert model.auto_unload_minutes == instance.auto_unload_minutes == 3
+            assert model.capabilities.vision is True and model.capabilities.trained_for_tool_use is True
+            assert model.capabilities.reasoning_options == ("off", "on")
+            assert model.capabilities.reasoning_default == "on"
+            assert models["unknown"].capabilities.vision is None
+            assert models["unknown"].capabilities.reasoning is None
+            assert models["unsupported"].capabilities.vision is False
+            assert models["unsupported"].capabilities.reasoning is False
+            assert models["partial"].capabilities.vision is True
+            assert models["partial"].capabilities.reasoning is None
+            await adapter.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("kind", list(BackendKind))
+def test_backend_factory_probe_and_close(kind: BackendKind) -> None:
+    async def exercise() -> None:
+        async def handler(req: web.Request) -> web.Response:
+            if kind is BackendKind.LM_STUDIO:
+                return web.json_response({"models": []})
+            if kind is BackendKind.OLLAMA:
+                return web.json_response({"version": "0.40.16"} if req.path.endswith("/version") else {"models": []})
+            return web.json_response({"data": []})
+
+        async with server(handler) as url:
+            adapter = create_backend(BackendConfig.create(kind, "Test", url))
+            assert (await adapter.probe()).state is BackendReachability.ONLINE
+            await adapter.close()
+            await adapter.close()
+            with pytest.raises(RuntimeError, match="closed"):
+                await adapter.discover_models()
+
+    asyncio.run(exercise())
+
+
+_INVALID_LMSTUDIO_INVENTORIES: list[dict[str, object]] = [
+    {"models": "invalid"},
+    {"models": [{"type": "llm", "key": "m", "display_name": "M", "loaded_instances": [{}]}]},
+    *[
+        {"models": [{"type": "llm", "key": "m", "display_name": "M", "ttl": value}]}
+        for value in (float("nan"), float("inf"), float("-inf"))
+    ],
+    {"models": [{"type": "llm", "key": "m", "display_name": "M"}] * 2},
+    {
+        "models": [
+            {"type": "llm", "key": "m1", "display_name": "M1", "loaded_instances": [{"id": "shared"}]},
+            {"type": "llm", "key": "m2", "display_name": "M2", "loaded_instances": [{"id": "shared"}]},
+        ]
+    },
+]
+
+
+@pytest.mark.parametrize("payload", _INVALID_LMSTUDIO_INVENTORIES)
+def test_lmstudio_invalid_inventory_is_a_safe_protocol_error(payload: dict[str, object]) -> None:
+    async def exercise() -> None:
+        async def handler(req: web.Request) -> web.Response:
+            return web.json_response(payload)
+
+        async with server(handler) as url:
+            adapter = LMStudioBackend(config(url, native=True))
+            with pytest.raises(BackendError, match="invalid model inventory") as exc:
+                await adapter.discover_models()
+            assert exc.value.category is BackendErrorCategory.PROTOCOL
+            await adapter.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("kind", list(BackendKind))
+def test_backend_factory_probe_distinguishes_offline_from_invalid_responses(kind: BackendKind) -> None:
+    async def exercise() -> None:
+        adapter = create_backend(BackendConfig.create(kind, "Test", "http://localhost:1234/v1"))
+        with patch.object(aiohttp.ClientSession, "request", side_effect=aiohttp.ClientConnectionError("SECRET")):
+            assert (await adapter.probe()).state is BackendReachability.OFFLINE
+        with (
+            patch.object(aiohttp.ClientSession, "request", side_effect=TimeoutError("SECRET")),
+            pytest.raises(BackendError) as exc,
+        ):
+            await adapter.probe()
+        assert exc.value.category is BackendErrorCategory.TIMEOUT
+        assert "SECRET" not in str(exc.value)
+        await adapter.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"display_name": " "},
+        {"max_context_length": True},
+        {"max_context_length": 0},
+        {"size_bytes": -1},
+        {"quantization": {"bits_per_weight": float("nan")}},
+        {"quantization": {"bits_per_weight": 0}},
+        {"loaded_instances": [{"id": "i", "config": {"context_length": -1}}]},
+    ],
+)
+def test_lmstudio_rejects_metadata_that_cannot_be_registered(metadata: dict[str, object]) -> None:
+    async def exercise() -> None:
+        async def handler(req: web.Request) -> web.Response:
+            return web.json_response({"models": [{"type": "llm", "key": "m", "display_name": "M", **metadata}]})
+
+        async with server(handler) as url:
+            adapter = LMStudioBackend(config(url, native=True))
+            with pytest.raises(BackendError) as exc:
+                await adapter.discover_models()
+            assert exc.value.category is BackendErrorCategory.PROTOCOL
+            await adapter.close()
+
+    asyncio.run(exercise())
+
+
+def test_lmstudio_ready_context_belongs_to_selected_instance() -> None:
+    async def exercise() -> None:
+        async def handler(req: web.Request) -> web.Response:
+            return web.json_response(
+                {
+                    "models": [
+                        {
+                            "type": "llm",
+                            "key": "m",
+                            "display_name": "M",
+                            "max_context_length": 8192,
+                            "loaded_instances": [{"id": "first"}, {"id": "second", "config": {"context_length": 4096}}],
+                        }
+                    ]
+                }
+            )
+
+        async with server(handler) as url:
+            adapter = LMStudioBackend(config(url, native=True))
+            events = [item async for item in adapter.load_model("m")]
+            ready = next(item for item in events if isinstance(item, ModelReady))
+            assert (ready.instance_id, ready.context_length) == ("first", 8192)
+            await adapter.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("framing", ["sse", "ndjson"])
+def test_fragmented_large_stream_event_preserves_payload(framing: Literal["sse", "ndjson"]) -> None:
+    async def exercise() -> None:
+        payload = b"x" * 50000
+
+        async def chunks() -> AsyncIterator[bytes]:
+            if framing == "sse":
+                yield b"data: "
+            for value in payload:
+                yield bytes((value,))
+            yield b"\n\n" if framing == "sse" else b"\n"
+
+        assert [item async for item in iter_stream_data(chunks(), framing=framing)] == [payload]
+
+    asyncio.run(exercise())
+
+
+def test_message_images_reuse_valid_data_but_validate_inconsistent_references(tmp_path: Path) -> None:
+    images = ImageStorage(tmp_path)
+    image = images.store(image_bytes(), "one.png")
+    renamed = replace(image, name="two.png")
+    with patch.object(images, "data_url", wraps=images.data_url) as encode:
+        messages = build_messages((InferenceMessage("user", "", (image, renamed)),), images)
+    assert len(messages) == 1
+    assert encode.call_count == 1
+    for invalid in (replace(image, size_bytes=image.size_bytes + 1), replace(image, media_type=ImageMediaType.JPEG)):
+        with pytest.raises(BackendError, match="missing or damaged") as exc:
+            build_messages((InferenceMessage("user", "", (image, invalid)),), images)
+        assert exc.value.category is BackendErrorCategory.INCOMPATIBLE
+        with pytest.raises(ValueError, match="missing or damaged"):
+            images.validate_available((image, invalid))
+
+
+def test_invalid_lmstudio_inventory_preserves_previous_discovery_and_sets_stale_health(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        invalid = False
+
+        async def handler(req: web.Request) -> web.Response:
+            return web.json_response(
+                {
+                    "models": [
+                        {
+                            "type": "llm",
+                            "key": "catalog-model",
+                            "display_name": "" if invalid else "Catalog",
+                        }
+                    ]
+                }
+            )
+
+        async with server(handler) as url:
+            backend = config(url, native=True)
+            runtime = runtime_for_backend(tmp_path, backend)
+            await runtime.refresh_backend(backend.id)
+            previous_inventory = runtime.inventory(backend.id)
+            previous_configuration = runtime.configuration
+            invalid = True
+            with pytest.raises(BackendError) as exc:
+                await runtime.refresh_backend(backend.id)
+            assert exc.value.category is BackendErrorCategory.PROTOCOL
+            assert runtime.discovery_error(backend.id) is not None
+            assert runtime.health(backend.id).state is BackendReachability.STALE
+            assert runtime.inventory(backend.id) == previous_inventory
+            assert runtime.configuration == previous_configuration
             assert await runtime.shutdown()
 
     asyncio.run(exercise())

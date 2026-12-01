@@ -8,7 +8,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Final, Protocol, cast
 
-from .backend_models import BackendId, ModelRef
+from .backend_models import BackendId, ModelRef, validate_model_descriptor
 from .models import ImageAttachment, Role
 from .runtime import (
     REASONING_OPTIONS,
@@ -177,6 +177,8 @@ class ModelDiscovery:
             raise TypeError("discovery models must be an immutable tuple of descriptors")
         if not self.supported and self.models:
             raise ValueError("unsupported discovery cannot return model metadata")
+        for model in self.models:
+            validate_model_descriptor(model)
         ids = [model.key for model in self.models]
         if len(ids) != len(set(ids)):
             raise ValueError("discovery returned duplicate model ids")
