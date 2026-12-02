@@ -116,6 +116,8 @@ class AppState:
             kind = StateChangeKind.CONFIG
         elif change.kind is ChangeKind.DRAFT:
             kind = StateChangeKind.DRAFT
+        elif change.kind is ChangeKind.BACKENDS:
+            kind = StateChangeKind.BACKENDS
         await self._notify(kind)
 
     def session(self, chat_id: str) -> ChatSession:

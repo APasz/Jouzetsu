@@ -9,6 +9,7 @@ from enum import Enum
 from typing import Final, Protocol, cast
 
 from .backend_models import BackendId, ModelRef, validate_model_descriptor
+from .model_downloads import DownloadProgress, ModelDownloadRequest
 from .models import ImageAttachment, Role
 from .runtime import (
     REASONING_OPTIONS,
@@ -60,6 +61,7 @@ class BackendHealth:
 class BackendErrorCategory(str, Enum):
     OFFLINE = "offline"
     LOAD_FAILURE = "load_failure"
+    DOWNLOAD_FAILURE = "download_failure"
     TIMEOUT = "timeout"
     INCOMPATIBLE = "incompatible"
     PROTOCOL = "protocol"
@@ -192,12 +194,24 @@ class ModelManagement(Protocol):
     async def unload_model(self, instance_id: str) -> None: ...
 
 
+class ModelDownloads(Protocol):
+    """Optional transfers owned by the inference server, independent of loading."""
+
+    @property
+    def supports_download_cancellation(self) -> bool: ...
+
+    def download_model(self, request: ModelDownloadRequest) -> AsyncGenerator[DownloadProgress]: ...
+
+
 class InferenceBackend(Protocol):
     @property
     def id(self) -> BackendId: ...
 
     @property
     def model_management(self) -> ModelManagement | None: ...
+
+    @property
+    def model_downloads(self) -> ModelDownloads | None: ...
 
     async def probe(self) -> BackendHealth: ...
 

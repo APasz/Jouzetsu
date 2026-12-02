@@ -31,6 +31,7 @@ from fasthtml.common import (  # pyright: ignore[reportMissingTypeStubs]
     Option as _Option,
     P as _P,
     Pre as _Pre,
+    Progress as _Progress,
     Script as _Script,
     Section as _Section,
     Select as _Select,
@@ -89,6 +90,7 @@ Noscript: HtmlTag = _tag(_Noscript)
 Option: HtmlTag = _tag(_Option)
 P: HtmlTag = _tag(_P)
 Pre: HtmlTag = _tag(_Pre)
+Progress: HtmlTag = _tag(_Progress)
 Section: HtmlTag = _tag(_Section)
 Select: HtmlTag = _tag(_Select)
 Script: HtmlTag = _tag(_Script)

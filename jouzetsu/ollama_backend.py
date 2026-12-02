@@ -6,6 +6,7 @@ import asyncio
 import json
 import re
 from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from dataclasses import replace
 from typing import cast, override
 
@@ -22,6 +23,7 @@ from .backend_http import (
     encode_payload,
     iter_stream_data,
     json_object,
+    nonnegative_integer,
     protocol_error,
     token_count,
 )
@@ -31,9 +33,11 @@ from .backend_protocol import (
     BackendErrorCategory,
     GenerationRequest,
     ModelDiscovery,
+    ModelDownloads,
     ModelManagement,
 )
 from .image_storage import ImageStorage
+from .model_downloads import DownloadPhase, DownloadProgress, ModelDownloadRequest
 from .runtime import (
     REASONING_OPTIONS,
     ChatStreamEvent,
@@ -158,6 +162,75 @@ class OllamaBackend(BackendBase[HttpTransport]):
     @property
     def model_management(self) -> ModelManagement:
         return self
+
+    @property
+    @override
+    def model_downloads(self) -> ModelDownloads:
+        return self
+
+    @property
+    def supports_download_cancellation(self) -> bool:
+        return True
+
+    async def download_model(self, request: ModelDownloadRequest) -> AsyncGenerator[DownloadProgress]:
+        layers: dict[str, DownloadProgress] = {}
+        async with aclosing(
+            self._transport.stream_json_request(
+                f"{self._root}/api/pull",
+                payload={"model": request.ollama_model, "stream": True},
+                failure=BackendErrorCategory.DOWNLOAD_FAILURE,
+            )
+        ) as events:
+            async for payload in events:
+                if "error" in payload:
+                    raise BackendError(
+                        BackendErrorCategory.DOWNLOAD_FAILURE,
+                        "Ollama could not download this model. Check model compatibility and available disk space.",
+                    )
+                status = payload.get("status")
+                if not isinstance(status, str):
+                    raise protocol_error("Ollama returned an invalid download status.")
+                digest = payload.get("digest")
+                if digest is not None:
+                    if not isinstance(digest, str) or not digest or not status.startswith("pulling "):
+                        raise protocol_error("Ollama returned invalid download layer progress.")
+                    try:
+                        previous = layers.get(digest)
+                        total_bytes = nonnegative_integer(payload, "total")
+                        layers[digest] = DownloadProgress(
+                            DownloadPhase.DOWNLOADING,
+                            nonnegative_integer(payload, "completed") or 0,
+                            total_bytes if total_bytes is not None else previous.total_bytes if previous else None,
+                        )
+                    except ValueError as exc:
+                        raise protocol_error("Ollama returned invalid download byte counts.") from exc
+                    phase = DownloadPhase.DOWNLOADING
+                elif status == "pulling manifest":
+                    phase = DownloadPhase.STARTING
+                elif status in {
+                    "verifying sha256 digest",
+                    "writing manifest",
+                    "removing any unused layers",
+                    "removing unused layers",
+                } or status.startswith("couldn't remove unused layers:"):
+                    phase = DownloadPhase.FINALIZING
+                elif status == "success":
+                    phase = DownloadPhase.COMPLETED
+                else:
+                    raise protocol_error("Ollama returned an invalid download status.")
+                downloaded = sum(layer.downloaded_bytes or 0 for layer in layers.values()) if layers else None
+                total = (
+                    sum(layer.total_bytes or 0 for layer in layers.values())
+                    if layers and all(layer.total_bytes is not None for layer in layers.values())
+                    else None
+                )
+                if phase in {DownloadPhase.FINALIZING, DownloadPhase.COMPLETED} and total is not None:
+                    # Layers can finish between progress ticks without a final byte-count event.
+                    downloaded = total
+                yield DownloadProgress(phase, downloaded, total)
+                if phase is DownloadPhase.COMPLETED:
+                    return
+        raise protocol_error("Ollama disconnected before confirming the download completed.")
 
     async def _check_version(self) -> str:
         version = await self._transport.json_request("GET", f"{self._root}/api/version")

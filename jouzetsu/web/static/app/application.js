@@ -487,14 +487,14 @@ export const startApplication = () => {
                     const theme = document.querySelector('link[data-live-theme]');
                     if (theme instanceof HTMLLinkElement) theme.href = `/theme.css?revision=${encodeURIComponent(payload.revision)}`;
                     void chat.refreshDialogs();
-                } else if ((payload?.kind === 'full' || payload?.kind === 'status') && byId('backends-dialog')?.open) {
+                } else if ((payload?.kind === 'full' || payload?.kind === 'status' || payload?.backends_changed === true) && byId('backends-dialog')?.open) {
                     void chat.refreshBackends();
                 }
                 if (payload?.characters_changed === true && characters.refreshIfNeeded(notices.announce.bind(notices))) return;
                 if (payload?.kind === 'full' || payload?.kind === 'config') {
                     chat.scheduleFullRefresh();
                     void chat.refreshPanels();
-                } else if (payload?.kind === 'characters') {
+                } else if (payload?.kind === 'characters' || payload?.kind === 'backends') {
                     return;
                 } else if (payload?.kind === 'stream' || payload?.kind === 'status') {
                     chat.scheduleLiveRefresh();

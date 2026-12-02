@@ -25,6 +25,7 @@ from jouzetsu.backend_protocol import (
     GenerationRequest,
     InferenceBackend,
     ModelDiscovery,
+    ModelDownloads,
     ModelManagement,
 )
 from jouzetsu.config import ConfigStore
@@ -86,6 +87,10 @@ class FakeBackend:
     @property
     def model_management(self) -> ModelManagement | None:
         return self if self.native else None
+
+    @property
+    def model_downloads(self) -> ModelDownloads | None:
+        return None
 
     async def probe(self) -> BackendHealth:
         self.probes += 1

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
-from typing import cast, override
+from typing import Final, cast, override
+from urllib.parse import quote
 
 from .backend_base import BackendBase
-from .backend_http import LOAD_TIMEOUT, UNLOAD_TIMEOUT, json_object, protocol_error
+from .backend_http import LOAD_TIMEOUT, UNLOAD_TIMEOUT, json_object, nonnegative_integer, protocol_error
 from .backend_models import (
     BackendConfig,
     BackendKind,
@@ -20,6 +22,7 @@ from .backend_protocol import (
     GenerationRequest,
     InferenceBackend,
     ModelDiscovery,
+    ModelDownloads,
     ModelManagement,
 )
 from .chat_completions import (
@@ -27,8 +30,17 @@ from .chat_completions import (
 )
 from .image_storage import ImageStorage
 from .lmstudio import lmstudio_server_root, parse_model_inventory
+from .model_downloads import DownloadPhase, DownloadProgress, ModelDownloadRequest
 from .ollama_backend import OllamaBackend
 from .runtime import ChatStreamEvent, ModelDescriptor, ModelLoadProgress, ModelReady
+
+_DOWNLOAD_POLL_SECONDS: Final[float] = 1.0
+_LMSTUDIO_DOWNLOAD_PHASES: Final[dict[str, DownloadPhase]] = {
+    "downloading": DownloadPhase.DOWNLOADING,
+    "paused": DownloadPhase.PAUSED,
+    "completed": DownloadPhase.COMPLETED,
+    "already_downloaded": DownloadPhase.COMPLETED,
+}
 
 
 class ChatCompletionsBackend(BackendBase[ChatCompletionsTransport]):
@@ -88,6 +100,68 @@ class LMStudioBackend(BackendBase[ChatCompletionsTransport]):
     @property
     def model_management(self) -> ModelManagement:
         return self
+
+    @property
+    @override
+    def model_downloads(self) -> ModelDownloads:
+        return self
+
+    @property
+    def supports_download_cancellation(self) -> bool:
+        return False
+
+    async def download_model(self, request: ModelDownloadRequest) -> AsyncGenerator[DownloadProgress]:
+        payload = await self._transport.json_request(
+            "POST",
+            f"{self._native_root}/download",
+            payload={"model": request.url, "quantization": request.quantization},
+            failure=BackendErrorCategory.DOWNLOAD_FAILURE,
+        )
+        assert payload is not None
+        job_id: str | None = None
+        while True:
+            status = payload.get("status")
+            current_job = payload.get("job_id")
+            if job_id is not None and current_job != job_id:
+                raise protocol_error("LM Studio returned progress for a different download.")
+            if status == "failed":
+                raise BackendError(
+                    BackendErrorCategory.DOWNLOAD_FAILURE,
+                    "LM Studio could not download this model. Check model compatibility and available disk space.",
+                )
+            phase = _LMSTUDIO_DOWNLOAD_PHASES.get(status) if isinstance(status, str) else None
+            if phase is None:
+                raise protocol_error("LM Studio returned an invalid download status.")
+            if status == "already_downloaded" and job_id is not None:
+                raise protocol_error("LM Studio returned an invalid download status.")
+            if current_job is not None or status != "already_downloaded":
+                if (
+                    not isinstance(current_job, str)
+                    or not current_job
+                    or current_job != current_job.strip()
+                    or current_job in {".", ".."}
+                ):
+                    raise protocol_error("LM Studio returned an invalid download job ID.")
+                job_id = current_job
+            try:
+                progress = DownloadProgress(
+                    phase,
+                    nonnegative_integer(payload, "downloaded_bytes"),
+                    nonnegative_integer(payload, "total_size_bytes"),
+                )
+            except ValueError as exc:
+                raise protocol_error("LM Studio returned invalid download byte counts.") from exc
+            yield progress
+            if phase is DownloadPhase.COMPLETED:
+                return
+            await asyncio.sleep(_DOWNLOAD_POLL_SECONDS)
+            assert job_id is not None
+            payload = await self._transport.json_request(
+                "GET",
+                f"{self._native_root}/download/status/{quote(job_id, safe='')}",
+                failure=BackendErrorCategory.DOWNLOAD_FAILURE,
+            )
+            assert payload is not None
 
     @override
     async def discover_models(self) -> ModelDiscovery:

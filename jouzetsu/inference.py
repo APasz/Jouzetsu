@@ -9,7 +9,7 @@ import asyncio
 import logging
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
-from contextlib import aclosing, asynccontextmanager
+from contextlib import aclosing, asynccontextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -37,15 +37,24 @@ from .backend_protocol import (
     InferenceBackend,
     ModelAvailability,
     ModelDiscovery,
+    ModelDownloads,
     UnsafeContextError,
 )
 from .backends import create_backend
 from .config import AppConfig
 from .controllers import PersistenceController
+from .huggingface import inspect_huggingface_model
 from .image_storage import ImageStorage
 from .inference_backends import BackendRuntime
 from .inference_jobs import ChatBusy, GenerationJob, GenerationMode, JobPhase
 from .inference_requests import prepare_job, reasoning_fallback
+from .model_downloads import (
+    DownloadPhase,
+    DownloadProgress,
+    HuggingFaceModel,
+    ModelDownloadJob,
+    ModelDownloadRequest,
+)
 from .models import Chat, ChatTitleSource, ImageAttachment, Message, generated_chat_title
 from .runtime import (
     ModelDescriptor,
@@ -78,6 +87,7 @@ _POLL_SECONDS = 120.0
 _SHUTDOWN_SECONDS = 10.0
 _STREAM_UPDATE_SECONDS = 0.05
 _CANCELLATION_GRACE_SECONDS = 2.0
+_DOWNLOAD_UPDATE_SECONDS = 0.5
 
 
 class RevisionConflict(ValueError):
@@ -89,6 +99,7 @@ class ChangeKind(str, Enum):
     DRAFT = "draft"
     STATUS = "status"
     CONFIG = "config"
+    BACKENDS = "backends"
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,6 +258,15 @@ class InferenceRuntime:
     def discovery_error(self, backend_id: BackendId) -> BackendError | None:
         """Inventory errors remain visible independently of inference availability."""
         return self._backends[backend_id].discovery_error
+
+    def supports_model_downloads(self, backend_id: BackendId) -> bool:
+        return self._backends[backend_id].adapter.model_downloads is not None
+
+    def download_catalog(self, backend_id: BackendId) -> HuggingFaceModel | None:
+        return self._backends[backend_id].download_catalog
+
+    def model_download(self, backend_id: BackendId) -> ModelDownloadJob | None:
+        return self._backends[backend_id].download
 
     def job(self, chat_id: str) -> GenerationJob | None:
         return self.registry.get(chat_id).job if chat_id in self.registry else None
@@ -964,7 +984,7 @@ class InferenceRuntime:
 
     @asynccontextmanager
     async def _maintenance(
-        self, backend_id: BackendId, *, expected_fingerprint: str | None = None
+        self, backend_id: BackendId, *, expected_fingerprint: str | None = None, serialize: bool = True
     ) -> AsyncGenerator[BackendRuntime]:
         async with self._config_lock:
             if self._closing:
@@ -976,10 +996,129 @@ class InferenceRuntime:
             runtime = self._backends[backend_id]
             runtime.maintenance += 1
         try:
-            async with runtime.management_lock:
+            async with runtime.management_lock if serialize else nullcontext():
                 yield runtime
         finally:
             runtime.maintenance -= 1
+
+    def _download_provider(self, backend_id: BackendId, runtime: BackendRuntime) -> ModelDownloads:
+        if not self.configuration.backend(backend_id).enabled:
+            raise ValueError("backend is disabled")
+        provider = runtime.adapter.model_downloads
+        if provider is None:
+            raise ValueError("This backend does not support model downloads.")
+        return provider
+
+    @_command
+    async def inspect_model_download(
+        self, backend_id: BackendId, source: str, *, expected_fingerprint: str | None = None
+    ) -> HuggingFaceModel:
+        async with self._maintenance(backend_id, expected_fingerprint=expected_fingerprint, serialize=False) as runtime:
+            _ = self._download_provider(backend_id, runtime)
+            catalog = await inspect_huggingface_model(source)
+            runtime.download_catalog = catalog
+        await self._notify(ChangeKind.BACKENDS)
+        return catalog
+
+    @_command
+    async def start_model_download(
+        self, backend_id: BackendId, request: ModelDownloadRequest, *, expected_fingerprint: str | None = None
+    ) -> ModelDownloadJob:
+        async with self._maintenance(backend_id, expected_fingerprint=expected_fingerprint, serialize=False) as runtime:
+            provider = self._download_provider(backend_id, runtime)
+            previous = runtime.download
+            if previous is not None and previous.active:
+                if previous.request == request:
+                    return previous
+                raise ChatBusy("This backend already has an active model download.")
+            catalog = runtime.download_catalog
+            if catalog is None or catalog.repository != request.repository:
+                raise ValueError("Check this Hugging Face repository before downloading.")
+            variant = catalog.variant(request.quantization)
+            job = ModelDownloadJob(
+                request,
+                provider.supports_download_cancellation,
+                progress=DownloadProgress(total_bytes=variant.size_bytes),
+            )
+            runtime.download = job
+            job.task = asyncio.create_task(self._run_model_download(backend_id, provider, job))
+        self._activity.set()
+        await self._notify(ChangeKind.BACKENDS)
+        return job
+
+    @_command
+    async def cancel_model_download(self, backend_id: BackendId, job_id: str) -> None:
+        async with self._config_lock:
+            job = self._backends[backend_id].download
+            if job is None or job.id != job_id:
+                raise RevisionConflict("This download has changed. Refresh before cancelling.")
+            if not job.active:
+                return
+            if not job.can_cancel:
+                raise ValueError("This backend does not support cancelling downloads through its API.")
+            job.progress = replace(job.progress, phase=DownloadPhase.CANCELLING)
+            job.request_cancel()
+        await self._notify(ChangeKind.BACKENDS)
+
+    async def _run_model_download(self, backend_id: BackendId, provider: ModelDownloads, job: ModelDownloadJob) -> None:
+        job.started = True
+        completed: DownloadProgress | None = None
+        last_notified = 0.0
+        published: DownloadProgress | None = None
+        try:
+            if job.cancel_requested:
+                raise asyncio.CancelledError
+            async with aclosing(provider.download_model(job.request)) as events:
+                async for progress in events:
+                    if job.cancel_requested:
+                        raise asyncio.CancelledError
+                    if completed is not None or progress.phase in {
+                        DownloadPhase.FAILED,
+                        DownloadPhase.CANCELLED,
+                        DownloadPhase.CANCELLING,
+                    }:
+                        raise BackendError(
+                            BackendErrorCategory.PROTOCOL, "The backend returned invalid download events."
+                        )
+                    if progress.phase is DownloadPhase.COMPLETED:
+                        completed = progress
+                        job.progress = replace(progress, phase=DownloadPhase.FINALIZING)
+                    else:
+                        job.progress = progress
+                    now = time.monotonic()
+                    if job.progress != published and (
+                        published is None
+                        or job.progress.phase is not published.phase
+                        or now - last_notified >= _DOWNLOAD_UPDATE_SECONDS
+                    ):
+                        await self._notify(ChangeKind.BACKENDS)
+                        published = job.progress
+                        last_notified = now
+            if completed is None:
+                raise BackendError(BackendErrorCategory.DOWNLOAD_FAILURE, "The backend did not confirm the download.")
+            try:
+                if not self._closing:
+                    await self.refresh_backend(backend_id)
+            except Exception:  # noqa: BLE001
+                job.error = "Download completed, but the model list could not be refreshed. Refresh models to retry."
+            job.progress = completed
+        except asyncio.CancelledError:
+            job.progress = completed or replace(job.progress, phase=DownloadPhase.CANCELLED)
+            if completed is not None:
+                job.error = "Download completed. Refresh models to update the model list."
+            elif self._closing:
+                job.error = "Download tracking stopped during shutdown; the backend may continue downloading."
+        except BackendError as exc:
+            job.progress = replace(job.progress, phase=DownloadPhase.FAILED)
+            job.error = str(exc)
+            log.warning("model download failed backend_id=%s category=%s error=%s", backend_id, exc.category.value, exc)
+        except Exception as exc:  # noqa: BLE001
+            job.progress = replace(job.progress, phase=DownloadPhase.FAILED)
+            job.error = "The model download failed unexpectedly. Check the backend and try again."
+            log.error("model download failed backend_id=%s error_type=%s", backend_id, type(exc).__name__)
+        finally:
+            self._activity.set()
+            await self._notify(ChangeKind.BACKENDS)
 
     @_command
     async def refresh_backend(self, backend_id: BackendId) -> None:
@@ -1175,6 +1314,8 @@ class InferenceRuntime:
         if self._monitor_task is not None:
             _ = self._monitor_task.cancel()
         for runtime in self._backends.values():
+            if runtime.download is not None and runtime.download.active:
+                runtime.download.request_cancel()
             while runtime.queue:
                 job = runtime.queue.popleft()
                 _ = job.request_cancel()
@@ -1184,6 +1325,11 @@ class InferenceRuntime:
         tasks = [
             job.task for runtime in self._backends.values() for job in runtime.active.values() if job.task is not None
         ]
+        tasks.extend(
+            runtime.download.task
+            for runtime in self._backends.values()
+            if runtime.download is not None and runtime.download.task is not None and not runtime.download.task.done()
+        )
         if self._monitor_task is not None:
             tasks.append(self._monitor_task)
         try:

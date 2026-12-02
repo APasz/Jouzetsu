@@ -14,6 +14,7 @@ from ...backend_models import (
     RegisteredModel,
 )
 from ...backend_protocol import BackendReachability, ModelAvailability
+from ...model_downloads import DownloadPhase, ModelDownloadJob
 from ...runtime import REASONING_OPTIONS
 from ...sampling import SamplingParameters
 from ...state import AppState
@@ -29,6 +30,7 @@ from ..html import (
     Input,
     Option,
     P,
+    Progress,
     Section,
     Select,
     Small,
@@ -75,6 +77,16 @@ _STATUS_INDICATORS: Final[dict[BackendReachability, TabIndicator]] = {
     BackendReachability.OFFLINE: "error",
     BackendReachability.UNKNOWN: "warning",
     BackendReachability.STALE: "warning",
+}
+_DOWNLOAD_LABELS: Final[dict[DownloadPhase, str]] = {
+    DownloadPhase.STARTING: "Starting download…",
+    DownloadPhase.DOWNLOADING: "Downloading…",
+    DownloadPhase.PAUSED: "Paused by backend",
+    DownloadPhase.FINALIZING: "Finishing download…",
+    DownloadPhase.CANCELLING: "Cancelling…",
+    DownloadPhase.COMPLETED: "Download completed",
+    DownloadPhase.FAILED: "Download failed",
+    DownloadPhase.CANCELLED: "Download cancelled",
 }
 
 
@@ -300,6 +312,7 @@ def _backend_panel(state: AppState, backend: BackendConfig) -> HTML:
         ),
         P(str(discovery_error), role="status") if discovery_error else None,
         _backend_settings(state, backend, fingerprint=fingerprint),
+        _model_download_controls(state, backend, fingerprint=fingerprint),
         H3(f"Models · {len(backend.models)}", cls="jouzetsu-section-title"),
         Div(
             *(
@@ -349,6 +362,140 @@ def _backend_panel(state: AppState, backend: BackendConfig) -> HTML:
         ),
         id=f"backend-{backend.id}",
         cls="jouzetsu-backend-panel",
+    )
+
+
+def _download_size(size: int) -> str:
+    for unit, divisor in (("GiB", 1024**3), ("MiB", 1024**2), ("KiB", 1024)):
+        if size >= divisor:
+            return f"{size / divisor:.1f} {unit}"
+    return f"{size} B"
+
+
+def _download_status(backend: BackendConfig, job: ModelDownloadJob) -> HTML:
+    progress = job.progress
+    count = _download_size(progress.downloaded_bytes) if progress.downloaded_bytes is not None else ""
+    if progress.total_bytes is not None:
+        count += f" / {_download_size(progress.total_bytes)}" if count else _download_size(progress.total_bytes)
+    determinate = (
+        progress.total_bytes is not None and progress.total_bytes > 0 and progress.downloaded_bytes is not None
+    )
+    return Div(
+        P(f"{job.request.repository} · {job.request.quantization}"),
+        P(_DOWNLOAD_LABELS[progress.phase], role="status", data_download_phase=progress.phase.value),
+        Progress(
+            max=progress.total_bytes if determinate else 1,
+            value=progress.downloaded_bytes if determinate else None,
+            aria_label="Model download progress",
+        )
+        if job.active
+        else None,
+        Small(count) if count else None,
+        P(job.error, role="status", cls="jouzetsu-form-help") if job.error else None,
+        Form(
+            Input(type="hidden", name="download_job_id", value=job.id),
+            Button("Cancel download", type="submit", cls="jouzetsu-button", data_busy_label="Cancelling…"),
+            action=f"/settings/backends/{backend.id}/cancel-download",
+            method="post",
+            data_live_submit="true",
+            data_live_notice="Download cancellation requested",
+            data_live_backends_only="true",
+        )
+        if job.active and job.can_cancel and progress.phase is not DownloadPhase.CANCELLING
+        else None,
+        Small("Manage paused downloads in LM Studio.") if progress.phase is DownloadPhase.PAUSED else None,
+        cls="jouzetsu-model-download-status",
+        data_testid="model-download-status",
+    )
+
+
+def _model_download_controls(state: AppState, backend: BackendConfig, *, fingerprint: str) -> HTML | None:
+    if not state.inference.supports_model_downloads(backend.id):
+        return None
+    catalog = state.inference.download_catalog(backend.id)
+    job = state.inference.model_download(backend.id)
+    active = job is not None and job.active
+    selection_id = f"download-start-{backend.id}"
+    selected_quantization = (
+        job.request.quantization
+        if job is not None and catalog is not None and job.request.repository == catalog.repository
+        else "Q4_K_M"
+    )
+    return Div(
+        _download_status(backend, job) if job else None,
+        Details(
+            Summary("Download model from Hugging Face"),
+            P(f"Download public GGUF models to {backend.name}. You can close this dialog while downloading."),
+            Form(
+                _snapshot(fingerprint),
+                field(
+                    "Hugging Face repository",
+                    Input(
+                        name="repository",
+                        value=catalog.repository if catalog else "",
+                        placeholder="owner/model or https://huggingface.co/owner/model",
+                        required=True,
+                    ),
+                ),
+                Button(
+                    "Check repository",
+                    type="submit",
+                    cls="jouzetsu-button",
+                    data_busy_label="Checking…",
+                    disabled=not backend.enabled,
+                ),
+                action=f"/settings/backends/{backend.id}/inspect-download",
+                method="post",
+                data_live_submit="true",
+                data_live_notice="Repository checked",
+                data_live_backends_only="true",
+                data_live_discard_edits=selection_id,
+                cls="jouzetsu-backend-form",
+                id=f"download-inspect-{backend.id}",
+            ),
+            Form(
+                _snapshot(fingerprint),
+                Input(type="hidden", name="repository", value=catalog.repository),
+                P(catalog.repository),
+                field(
+                    "Quantization",
+                    Select(
+                        *(
+                            Option(
+                                f"{variant.quantization} · {_download_size(variant.size_bytes)}"
+                                if variant.size_bytes is not None
+                                else f"{variant.quantization} · size unknown",
+                                value=variant.quantization,
+                                selected=variant.quantization == selected_quantization,
+                            )
+                            for variant in catalog.variants
+                        ),
+                        name="quantization",
+                        required=True,
+                    ),
+                ),
+                Small("Sizes cover GGUF weights; the backend may download additional files."),
+                Button(
+                    "Download model",
+                    type="submit",
+                    cls="jouzetsu-button",
+                    data_busy_label="Starting…",
+                    disabled=active or not backend.enabled,
+                ),
+                action=f"/settings/backends/{backend.id}/download-model",
+                method="post",
+                data_live_submit="true",
+                data_live_notice="Model download started",
+                data_live_backends_only="true",
+                cls="jouzetsu-backend-form",
+                id=selection_id,
+            )
+            if catalog
+            else None,
+            id=f"backend-download-{backend.id}",
+            cls="jouzetsu-backend-details",
+        ),
+        cls="jouzetsu-model-downloads",
     )
 
 

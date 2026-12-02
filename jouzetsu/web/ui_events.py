@@ -22,6 +22,7 @@ class UiEvent:
     kind: StateChangeKind
     characters_changed: bool = False
     configuration_changed: bool = False
+    backends_changed: bool = False
 
 
 class UiEventBroker:
@@ -49,6 +50,7 @@ class UiEventBroker:
             kind=kind,
             characters_changed=kind is StateChangeKind.CHARACTERS,
             configuration_changed=kind is StateChangeKind.CONFIG,
+            backends_changed=kind is StateChangeKind.BACKENDS,
         )
         for queue in tuple(self._queues):
             queued_event: UiEvent = event
@@ -133,6 +135,8 @@ def _coalesce(previous: UiEvent, current: UiEvent) -> UiEvent:
         kind = StateChangeKind.DRAFT
     elif StateChangeKind.STREAM in kinds:
         kind = StateChangeKind.STREAM
+    elif StateChangeKind.STATUS in kinds:
+        kind = StateChangeKind.STATUS
     else:
         kind = current.kind
     return UiEvent(
@@ -140,6 +144,7 @@ def _coalesce(previous: UiEvent, current: UiEvent) -> UiEvent:
         kind=kind,
         characters_changed=previous.characters_changed or current.characters_changed,
         configuration_changed=previous.configuration_changed or current.configuration_changed,
+        backends_changed=previous.backends_changed or current.backends_changed,
     )
 
 
@@ -152,6 +157,7 @@ def _sse_frame(event: UiEvent) -> str:
             "kind": event.kind.value,
             "characters_changed": event.characters_changed,
             "configuration_changed": event.configuration_changed,
+            "backends_changed": event.backends_changed,
         },
         separators=(",", ":"),
     )

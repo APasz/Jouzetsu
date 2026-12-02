@@ -12,6 +12,7 @@ from itertools import chain
 from .backend_models import BackendConfig
 from .backend_protocol import BackendError, BackendErrorCategory, BackendHealth, InferenceBackend, ModelDiscovery
 from .inference_jobs import ChatBusy, GenerationJob
+from .model_downloads import HuggingFaceModel, ModelDownloadJob
 from .runtime import ModelLoadProgress, ModelReady, RuntimePhase
 
 
@@ -28,10 +29,14 @@ class BackendRuntime:
     unload_retry_at: float = 0.0
     unloading_model_id: str | None = None
     discovery_error: BackendError | None = None
+    download_catalog: HuggingFaceModel | None = None
+    download: ModelDownloadJob | None = None
 
     @property
     def busy(self) -> bool:
-        return bool(self.queue or self.active or self.maintenance)
+        return bool(
+            self.queue or self.active or self.maintenance or (self.download is not None and self.download.active)
+        )
 
     async def prepare_model(
         self, job: GenerationJob, config: BackendConfig, notify: Callable[[], Awaitable[None]]

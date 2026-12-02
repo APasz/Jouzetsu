@@ -7,7 +7,14 @@ from datetime import UTC, datetime
 
 from .backend_http import HttpTransport
 from .backend_models import BackendId
-from .backend_protocol import BackendError, BackendErrorCategory, BackendHealth, BackendReachability, ModelDiscovery
+from .backend_protocol import (
+    BackendError,
+    BackendErrorCategory,
+    BackendHealth,
+    BackendReachability,
+    ModelDiscovery,
+    ModelDownloads,
+)
 
 
 class BackendBase[Transport: HttpTransport](ABC):
@@ -18,6 +25,10 @@ class BackendBase[Transport: HttpTransport](ABC):
     @property
     def id(self) -> BackendId:
         return self._id
+
+    @property
+    def model_downloads(self) -> ModelDownloads | None:
+        return None
 
     @abstractmethod
     async def discover_models(self) -> ModelDiscovery: ...

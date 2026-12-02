@@ -14,3 +14,4 @@ class StateChangeKind(Enum):
     STREAM = "stream"
     STATUS = "status"
     CHARACTERS = "characters"
+    BACKENDS = "backends"

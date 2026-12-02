@@ -46,6 +46,7 @@ from ..config import (
     ThemeSettings,
 )
 from ..inference import GenerationMode, RevisionConflict
+from ..model_downloads import ModelDownloadRequest, huggingface_repository
 from ..models import (
     Character,
     CharacterField,
@@ -1132,6 +1133,25 @@ def _register_backend_routes(context: RouteContext) -> None:
                 else:
                     await runtime.unload_model(model, expected_fingerprint=form.required_text("backend_fingerprint"))
                 await runtime.refresh_backend(backend_id)
+                return
+            if action == "inspect-download":
+                _ = await runtime.inspect_model_download(
+                    backend_id,
+                    form.required_text("repository"),
+                    expected_fingerprint=form.required_text("backend_fingerprint"),
+                )
+                return
+            if action == "download-model":
+                _ = await runtime.start_model_download(
+                    backend_id,
+                    ModelDownloadRequest(
+                        huggingface_repository(form.required_text("repository")), form.required_text("quantization")
+                    ),
+                    expected_fingerprint=form.required_text("backend_fingerprint"),
+                )
+                return
+            if action == "cancel-download":
+                await runtime.cancel_model_download(backend_id, form.required_text("download_job_id"))
                 return
             runtime.validate_backend_snapshot(backend, form.required_text("backend_fingerprint"))
             if action == "save":

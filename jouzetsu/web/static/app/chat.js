@@ -454,14 +454,18 @@ export class ChatController {
             }
             if (revision && form.elements.namedItem('revision')) form.elements.namedItem('revision').value = revision;
             if (form.dataset.liveDiscardEdits) {
-                byId(form.dataset.liveDiscardEdits)?.querySelectorAll('form[data-local-dirty]').forEach(
+                const discardedRoot = byId(form.dataset.liveDiscardEdits);
+                if (discardedRoot instanceof HTMLFormElement) delete discardedRoot.dataset.localDirty;
+                discardedRoot?.querySelectorAll('form[data-local-dirty]').forEach(
                     (discarded) => { delete discarded.dataset.localDirty; },
                 );
             }
             if (!resubmit) delete form.dataset.localDirty;
             // Refresh accepted values while keeping duplicate submissions blocked.
             form.dataset.liveCommitted = 'true';
-            await Promise.all([this.replaceFragment(), this.refreshPanels()]);
+            if (form.dataset.liveBackendsOnly !== 'true') {
+                await Promise.all([this.replaceFragment(), this.refreshPanels()]);
+            }
             if (new URL(form.action).pathname.startsWith('/settings/backends/')) await this.refreshBackends();
             if (!resubmit && form.dataset.liveCloseDialog) this.#panels.closeDialog(byId(form.dataset.liveCloseDialog));
             this.#notices.announceForForm(

@@ -559,7 +559,7 @@ def test_pending_registration_limit_cannot_block_valid_phrase_enrollment(
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("current", ("stream", "characters", "status"))
+@pytest.mark.parametrize("current", ("stream", "characters", "status", "backends"))
 def test_coalescing_cannot_drop_draft_refresh_during_generation(tmp_path: Path, current: str) -> None:
     from jouzetsu.events import StateChangeKind
 

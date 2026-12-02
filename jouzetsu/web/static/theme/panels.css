@@ -1188,6 +1188,29 @@ form[aria-busy="true"] [data-busy-label] {
     margin-top: 12px;
 }
 
+.jouzetsu-model-downloads,
+.jouzetsu-model-download-status {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.jouzetsu-model-download-status {
+    border: 1px solid var(--jouzetsu-app-border);
+    padding: 12px;
+}
+
+.jouzetsu-model-download-status p {
+    margin: 0;
+}
+
+.jouzetsu-model-download-status progress {
+    width: 100%;
+    accent-color: var(--jouzetsu-app-key-visual);
+}
+
 .jouzetsu-model-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));

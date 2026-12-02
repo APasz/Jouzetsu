@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncGenerator, Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
 from typing import Final, Literal, TypedDict, cast
+from unittest.mock import AsyncMock
 
 import pytest
 from browser_support import (
@@ -28,8 +30,9 @@ from playwright.sync_api import (
     sync_playwright,
 )
 
+from jouzetsu.backend_codec import backend_fingerprint
 from jouzetsu.backend_models import RegisteredModel
-from jouzetsu.backend_protocol import BackendError, BackendErrorCategory
+from jouzetsu.backend_protocol import BackendError, BackendErrorCategory, ModelDownloads
 from jouzetsu.config import (
     CONTINUE_PROMPT_CONTENT,
     ConfigStore,
@@ -37,6 +40,13 @@ from jouzetsu.config import (
     MessageAction,
     MessageActionStyle,
     StarterPrompt,
+)
+from jouzetsu.model_downloads import (
+    DownloadPhase,
+    DownloadProgress,
+    GGUFVariant,
+    HuggingFaceModel,
+    ModelDownloadRequest,
 )
 from jouzetsu.models import Chat, ChatTitleSource
 from jouzetsu.runtime import ModelCapabilities, ModelDescriptor
@@ -2063,6 +2073,114 @@ def test_ollama_backend_can_be_added(browser_page: Page, browser_server: Browser
         .ollama_idle_unload_minutes
         == 12
     )
+
+
+@pytest.mark.parametrize("viewport_width", [960, 390])
+def test_model_download_progress_survives_dialog_close_and_dirty_forms(
+    browser_page: Page,
+    browser_server: BrowserServer,
+    monkeypatch: pytest.MonkeyPatch,
+    viewport_width: int,
+    tmp_path: Path,
+) -> None:
+    class Downloads:
+        def __init__(self) -> None:
+            self.complete = Event()
+            self.advance = Event()
+            self.requests: list[ModelDownloadRequest] = []
+
+        @property
+        def supports_download_cancellation(self) -> bool:
+            return True
+
+        async def download_model(self, request: ModelDownloadRequest) -> AsyncGenerator[DownloadProgress]:
+            self.requests.append(request)
+            yield DownloadProgress(DownloadPhase.DOWNLOADING, 512 * 1024**2, 2 * 1024**3)
+            while not self.advance.is_set() and not self.complete.is_set():
+                await asyncio.sleep(0.02)
+            yield DownloadProgress(DownloadPhase.DOWNLOADING, 1024**3, 2 * 1024**3)
+            while not self.complete.is_set():
+                await asyncio.sleep(0.02)
+            yield DownloadProgress(DownloadPhase.COMPLETED, 2 * 1024**3, 2 * 1024**3)
+
+    downloads = Downloads()
+
+    def provider(_: BrowserTestBackend) -> ModelDownloads:
+        return downloads
+
+    catalog = HuggingFaceModel("owner/model-GGUF", (GGUFVariant("Q4_K_M", 1024**3), GGUFVariant("Q8_0", 2 * 1024**3)))
+    other_catalog = HuggingFaceModel("owner-model/GGUF", (GGUFVariant("Q5_K_M", 1024**3),))
+    remote_catalog = HuggingFaceModel(
+        "other/model-GGUF", (GGUFVariant("Q6_K", 1024**3), GGUFVariant("Q8_0", 2 * 1024**3))
+    )
+    monkeypatch.setattr(BrowserTestBackend, "model_downloads", property(provider))
+    monkeypatch.setattr(
+        "jouzetsu.inference.inspect_huggingface_model", AsyncMock(side_effect=(catalog, remote_catalog, other_catalog))
+    )
+    monkeypatch.setattr("jouzetsu.inference._DOWNLOAD_UPDATE_SECONDS", 0)
+    browser_page.set_viewport_size({"width": viewport_width, "height": 844})
+    backend = browser_server.state.config.backends.backends[0]
+    try:
+        browser_page.goto("/chats?dialog=backends")
+        browser_page.get_by_text("Download model from Hugging Face", exact=True).click()
+        source = browser_page.get_by_role("textbox", name="Hugging Face repository")
+        source.fill("https://huggingface.co/owner/model-GGUF")
+        with browser_page.expect_response("**/inspect-download") as checked:
+            browser_page.get_by_role("button", name="Check repository", exact=True).click()
+        assert checked.value.ok
+        quantization = browser_page.get_by_role("combobox", name="Quantization", exact=True)
+        expect(quantization).to_have_value("Q4_K_M")
+        expect(quantization.locator('option[value="Q8_0"]')).to_have_text("Q8_0 · 2.0 GiB")
+        quantization.select_option("Q8_0")
+        with browser_page.expect_response("**/download-model") as started:
+            browser_page.get_by_role("button", name="Download model", exact=True).click()
+        assert started.value.ok
+        status = browser_page.get_by_test_id("model-download-status")
+        expect(status.locator("[data-download-phase]")).to_have_attribute("data-download-phase", "downloading")
+        expect(status.get_by_role("progressbar")).to_have_attribute("value", str(512 * 1024**2))
+        expect(status.get_by_role("button", name="Cancel download")).to_be_visible()
+        expect(quantization).to_have_value("Q8_0")
+        browser_page.get_by_test_id("backends-dialog-close-button").click()
+        browser_page.get_by_test_id("open-nav-button").click()
+        browser_page.get_by_test_id("backends-button").click()
+        expect(status).to_be_visible()
+        source.fill(other_catalog.repository)
+        fragment_requests: list[str] = []
+        browser_page.on(
+            "request", lambda request: fragment_requests.append(request.url) if "/fragments/" in request.url else None
+        )
+        downloads.advance.set()
+        expect(status.get_by_role("progressbar")).to_have_attribute("value", str(1024**3))
+        assert fragment_requests and all("/fragments/backends" in url for url in fragment_requests)
+        expect(quantization).to_have_value("Q8_0")
+        browser_page.screenshot(path=str(tmp_path / "downloads.png"))
+        downloads.complete.set()
+        expect(status.locator("[data-download-phase]")).to_have_attribute("data-download-phase", "completed")
+        expect(source).to_have_value(other_catalog.repository)
+        expect(browser_page.get_by_role("button", name="Download model", exact=True)).to_be_enabled()
+        assert downloads.requests == [ModelDownloadRequest(catalog.repository, "Q8_0")]
+        assert browser_server.state.inference.model_download(backend.id) is not None
+        assert browser_page.locator("#backends-dialog").evaluate(
+            "element => element.scrollWidth <= element.clientWidth"
+        )
+        token = browser_page.locator("[data-csrf-token]").get_attribute("data-csrf-token")
+        assert token is not None
+        remote_lookup = browser_page.request.post(
+            f"/settings/backends/{backend.id}/inspect-download",
+            headers={"X-Jouzetsu-CSRF": token, "HX-Request": "true"},
+            form={"repository": remote_catalog.repository, "backend_fingerprint": backend_fingerprint(backend)},
+        )
+        assert remote_lookup.ok
+        expect(quantization).to_have_value("Q6_K")
+        expect(source).to_have_value(other_catalog.repository)
+        quantization.select_option("Q8_0")
+        with browser_page.expect_response("**/inspect-download") as rechecked:
+            browser_page.get_by_role("button", name="Check repository", exact=True).click()
+        assert rechecked.value.ok
+        expect(quantization).to_have_value("Q5_K_M")
+        expect(source).to_have_value(other_catalog.repository)
+    finally:
+        downloads.complete.set()
 
 
 def test_ollama_model_management_controls_are_visible(browser_page: Page, browser_server: BrowserServer) -> None:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import AsyncIterable, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator
 from typing import Final, Literal, cast
 
 import aiohttp
@@ -98,13 +98,17 @@ async def iter_sse_data(chunks: AsyncIterable[bytes]) -> AsyncIterator[str]:
             raise protocol_error() from exc
 
 
-def token_count(usage: dict[str, object], name: str) -> int | None:
-    value = usage.get(name)
+def nonnegative_integer(payload: dict[str, object], name: str) -> int | None:
+    value = payload.get(name)
     if value is None:
         return None
     if type(value) is not int or value < 0:
         raise protocol_error()
     return value
+
+
+def token_count(usage: dict[str, object], name: str) -> int | None:
+    return nonnegative_integer(usage, name)
 
 
 def encode_payload(payload: dict[str, object]) -> bytes:
@@ -163,6 +167,32 @@ class HttpTransport:
             raise BackendError(BackendErrorCategory.OFFLINE, "The backend is unreachable.") from exc
         except (aiohttp.ClientError, ValueError, TypeError) as exc:
             raise protocol_error() from exc
+
+    async def stream_json_request(
+        self, url: str, *, payload: dict[str, object], failure: BackendErrorCategory
+    ) -> AsyncGenerator[dict[str, object]]:
+        """Read bounded NDJSON events without imposing a total transfer duration."""
+        try:
+            session = await self.session()
+            async with session.post(
+                url,
+                json=payload,
+                timeout=aiohttp.ClientTimeout(total=None, sock_connect=CONNECT_TIMEOUT, sock_read=STREAM_IDLE_TIMEOUT),
+                allow_redirects=False,
+            ) as response:
+                if response.status != 200:
+                    raise BackendError(failure, f"The backend returned HTTP {response.status}.")
+                async for data in iter_stream_data(response.content.iter_any(), framing="ndjson"):
+                    if data.strip():
+                        yield json_object(json.loads(data))
+        except TimeoutError as exc:
+            raise BackendError(
+                BackendErrorCategory.TIMEOUT, "The backend stopped reporting download progress."
+            ) from exc
+        except aiohttp.ClientConnectionError as exc:
+            raise BackendError(BackendErrorCategory.OFFLINE, "The backend connection was lost.") from exc
+        except (aiohttp.ClientError, ValueError, TypeError) as exc:
+            raise protocol_error("The backend returned invalid download progress.") from exc
 
     async def close(self) -> None:
         self._closed = True
