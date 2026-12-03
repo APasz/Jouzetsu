@@ -200,7 +200,7 @@ manage paused downloads in LM Studio. Restarting Jouzetsu stops progress trackin
 the backend may continue downloading. Use **Refresh models** to discover completed
 downloads after a restart. Search and authenticated repositories are not supported.
 
-Ollama model cards include **Delete**, with confirmation, to remove that model
+Ollama model details include **Delete**, with confirmation, to remove that model
 from the backend's storage. Deletion is blocked while the model has queued or
 active work, or a model download is running. Deleting a default model clears the
 backend's default; existing chats retain their history and model selections.

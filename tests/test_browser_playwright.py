@@ -2866,7 +2866,7 @@ def model_deletion(browser_server: BrowserServer) -> Iterator[AsyncMock]:
 
 
 @pytest.mark.parametrize("width", [390, 960])
-def test_model_card_deletion_requires_confirmation_and_updates_models(
+def test_model_dialog_deletion_requires_confirmation_and_updates_models(
     browser_page: Page, browser_server: BrowserServer, model_deletion: AsyncMock, width: int
 ) -> None:
     state = browser_server.state
@@ -2877,29 +2877,58 @@ def test_model_card_deletion_requires_confirmation_and_updates_models(
         browser_page.get_by_role("button", name="Refresh models", exact=True).click()
     card = browser_page.locator('[data-model-card="browser-test-model"]')
     expect(card.get_by_role("button", name="Unload", exact=True)).to_be_visible()
-    button = card.get_by_role("button", name="Delete", exact=True)
+    expect(card.get_by_role("button", name="Delete", exact=True)).to_have_count(0)
+    card.get_by_role("button", name="Configure Browser test model", exact=True).click()
+    dialog = browser_page.locator("dialog[data-model-dialog][open]")
+    alias = dialog.locator('input[name="alias"]')
+    alias.fill("Unfinished alias")
+    button = dialog.get_by_role("button", name="Delete", exact=True)
     expect(button).to_be_visible()
     assert button.evaluate(
         """button => {
             const buttonBox = button.getBoundingClientRect();
-            const cardBox = button.closest('[data-model-card]').getBoundingClientRect();
-            return buttonBox.left >= cardBox.left && buttonBox.right <= cardBox.right;
+            const dialogBox = button.closest('dialog').getBoundingClientRect();
+            return buttonBox.left >= dialogBox.left && buttonBox.right <= dialogBox.right;
         }"""
     )
 
     browser_page.once("dialog", lambda dialog: dialog.dismiss())
     button.click()
     model_deletion.delete_model.assert_not_awaited()
-    expect(card).to_be_visible()
+    expect(dialog).to_be_visible()
+    expect(alias).to_have_value("Unfinished alias")
 
     browser_page.once("dialog", lambda dialog: dialog.accept())
     with browser_page.expect_response(f"**/settings/backends/{backend.id}/delete-model") as response:
         button.click()
     assert response.value.status == 200
+    expect(dialog).to_have_count(0)
+    expect(browser_page.locator("#backends-dialog")).to_be_visible()
     expect(card).to_have_count(0)
     expect(browser_page.locator('[data-model-card="text-model"]')).to_be_visible()
     model_deletion.delete_model.assert_awaited_once_with("browser-test-model")
     assert state.config.backends.backend(backend.id).defaults.model_id is None
+
+
+def test_failed_model_deletion_preserves_dialog_edits(
+    browser_page: Page, browser_server: BrowserServer, model_deletion: AsyncMock
+) -> None:
+    backend = browser_server.state.config.backends.backends[0]
+    model_deletion.delete_model.side_effect = ValueError("Model is busy")
+    browser_page.goto("/chats?dialog=backends")
+    browser_page.get_by_role("button", name="Configure Browser test model", exact=True).click()
+    dialog = browser_page.locator("dialog[data-model-dialog][open]")
+    alias = dialog.locator('input[name="alias"]')
+    alias.fill("Keep these unsaved edits")
+    browser_page.once("dialog", lambda confirmation: confirmation.accept())
+    with browser_page.expect_response(f"**/settings/backends/{backend.id}/delete-model") as response:
+        dialog.get_by_role("button", name="Delete", exact=True).click()
+    assert response.value.status == 400
+    expect(dialog).to_be_visible()
+    expect(dialog.get_by_role("alert")).to_contain_text("Model is busy")
+    expect(alias).to_have_value("Keep these unsaved edits")
+    expect(dialog.get_by_role("button", name="Delete", exact=True)).to_be_enabled()
+    assert browser_server.state.config.backends.backend(backend.id).model("browser-test-model").alias == ""
 
 
 def test_remote_model_deletion_preserves_unsaved_edits_until_the_dialog_closes(
@@ -2974,6 +3003,7 @@ def test_only_loaded_models_have_an_unload_action_on_the_card(
     dialog = browser_page.locator("dialog[data-model-dialog][open]")
     expect(dialog.get_by_role("button", name="Load", exact=True)).to_be_visible()
     expect(dialog.get_by_role("button", name="Unload", exact=True)).to_be_visible()
+    expect(dialog.get_by_role("button", name="Delete", exact=True)).to_have_count(0)
     alias = dialog.locator('input[name="alias"]')
     alias.fill("Keep this unfinished edit")
     with browser_page.expect_response(f"**/settings/backends/{backend.id}/load") as loaded:

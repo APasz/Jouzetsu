@@ -100,6 +100,7 @@ def _action(
     confirm: str = "",
     model_id: str | None = None,
     marker: str = "",
+    close_dialog: str = "",
 ) -> HTML:
     busy_label, notice = _ACTION_FEEDBACK[action]
     icon_only = action == "test"
@@ -127,6 +128,7 @@ def _action(
         id=marker or None,
         data_live_notice=notice or None,
         data_live_discard_edits=f"backend-{backend.id}" if action == "remove" else None,
+        data_live_close_dialog=close_dialog or None,
     )
 
 
@@ -329,7 +331,6 @@ def _backend_panel(state: AppState, backend: BackendConfig) -> HTML:
                     instances(model),
                     fingerprint=fingerprint,
                     availability=availability[model.descriptor.key],
-                    can_delete=can_delete and availability[model.descriptor.key] is not ModelAvailability.UNAVAILABLE,
                 )
                 for model in backend.models
             ),
@@ -365,6 +366,7 @@ def _backend_panel(state: AppState, backend: BackendConfig) -> HTML:
                 instances(model),
                 fingerprint=fingerprint,
                 availability=availability[model.descriptor.key],
+                can_delete=can_delete and availability[model.descriptor.key] is not ModelAvailability.UNAVAILABLE,
             )
             for model in backend.models
         ),
@@ -710,7 +712,6 @@ def _model_card(
     *,
     fingerprint: str,
     availability: ModelAvailability,
-    can_delete: bool,
 ) -> HTML:
     model_id = model.descriptor.key
     dialog_id = _model_dialog_id(backend, model)
@@ -745,25 +746,11 @@ def _model_card(
                 fingerprint=fingerprint,
                 model_id=model_id,
                 marker=f"{dialog_id}-card-unload",
-            )
-            if can_unload
-            else None,
-            _action(
-                "Delete",
-                backend,
-                "delete-model",
-                fingerprint=fingerprint,
-                model_id=model_id,
-                confirm=f'Delete "{model_label(model)}" ({model_id}) from {backend.name}? '
-                "This removes its model files from the backend. Existing chats are kept.",
-                marker=f"{dialog_id}-card-delete",
-            )
-            if can_delete
-            else None,
+            ),
             cls="jouzetsu-model-card-actions",
             data_live_group="true",
         )
-        if can_delete or can_unload
+        if can_unload
         else None,
         cls="jouzetsu-model-card",
         data_model_card=model_id,
@@ -777,6 +764,7 @@ def _model_dialog(
     *,
     fingerprint: str,
     availability: ModelAvailability,
+    can_delete: bool,
 ) -> HTML:
     dialog_id = _model_dialog_id(backend, model)
     return Dialog(
@@ -828,6 +816,18 @@ def _model_dialog(
                         model_id=model.descriptor.key,
                     )
                     if backend.kind.supports_model_management
+                    else None,
+                    _action(
+                        "Delete",
+                        backend,
+                        "delete-model",
+                        fingerprint=fingerprint,
+                        model_id=model.descriptor.key,
+                        confirm=f'Delete "{model_label(model)}" ({model.descriptor.key}) from {backend.name}? '
+                        "This removes its model files from the backend. Existing chats are kept.",
+                        close_dialog=dialog_id,
+                    )
+                    if can_delete
                     else None,
                     cls="jouzetsu-dialog-actions",
                     data_live_group="true",
