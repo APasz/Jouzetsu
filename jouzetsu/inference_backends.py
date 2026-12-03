@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from collections.abc import Awaitable, Callable
-from contextlib import aclosing
+from collections.abc import Awaitable, Callable, Generator
+from contextlib import aclosing, contextmanager
 from dataclasses import dataclass, field
 from itertools import chain
 
@@ -27,10 +27,11 @@ class BackendRuntime:
     maintenance: int = 0
     last_used: dict[str, float] = field(default_factory=dict)
     unload_retry_at: float = 0.0
-    unloading_model_id: str | None = None
+    changing_model_id: str | None = None
     discovery_error: BackendError | None = None
     download_catalog: HuggingFaceModel | None = None
     download: ModelDownloadJob | None = None
+    pending_model_deletions: set[str] = field(default_factory=set)
 
     @property
     def busy(self) -> bool:
@@ -88,16 +89,12 @@ class BackendRuntime:
         return ready
 
     async def unload_model(self, model_id: str, *, idle_before: float | None = None) -> None:
-        if any(job.request.model.model_id == model_id for job in chain(self.queue, self.active.values())):
-            raise ChatBusy("model has queued or active work")
         if idle_before is not None and self.last_used.get(model_id, float("inf")) > idle_before:
             return
         management = self.adapter.model_management
         if management is None:
             raise ValueError("backend does not support model management")
-        # Reserve before discovery yields; later submissions must not race an unload.
-        self.unloading_model_id = model_id
-        try:
+        with self.reserve_model(model_id):
             discovery = await self.adapter.discover_models()
             descriptor = next(
                 (item for item in discovery.models if item.key == model_id),
@@ -108,6 +105,17 @@ class BackendRuntime:
             if descriptor is not None:
                 for instance_id in descriptor.loaded_instance_ids:
                     await management.unload_model(instance_id)
+
+    @contextmanager
+    def reserve_model(self, model_id: str) -> Generator[None]:
+        """Block new submissions until model maintenance and its state updates finish."""
+        if any(job.request.model.model_id == model_id for job in chain(self.queue, self.active.values())):
+            raise ChatBusy("model has queued or active work")
+        if self.changing_model_id is not None:
+            raise ChatBusy("model maintenance is already in progress")
+        self.changing_model_id = model_id
+        try:
+            yield
             _ = self.last_used.pop(model_id, None)
         finally:
-            self.unloading_model_id = None
+            self.changing_model_id = None

@@ -24,6 +24,7 @@ from jouzetsu.backend_protocol import (
     BackendReachability,
     GenerationRequest,
     InferenceBackend,
+    ModelDeletion,
     ModelDiscovery,
     ModelDownloads,
     ModelManagement,
@@ -90,6 +91,10 @@ class FakeBackend:
 
     @property
     def model_downloads(self) -> ModelDownloads | None:
+        return None
+
+    @property
+    def model_deletion(self) -> ModelDeletion | None:
         return None
 
     async def probe(self) -> BackendHealth:

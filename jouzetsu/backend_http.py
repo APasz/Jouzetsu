@@ -146,6 +146,7 @@ class HttpTransport:
         timeout: float = DISCOVERY_TIMEOUT,
         unsupported: frozenset[int] = frozenset(),
         failure: BackendErrorCategory = BackendErrorCategory.PROTOCOL,
+        expect_json: bool = True,
     ) -> dict[str, object] | None:
         try:
             session = await self.session()
@@ -160,6 +161,8 @@ class HttpTransport:
                     return None
                 if response.status != 200:
                     raise BackendError(failure, f"The backend returned HTTP {response.status}.")
+                if not expect_json:
+                    return None
                 return json_object(cast(object, await response.json(content_type=None)))
         except TimeoutError as exc:
             raise BackendError(BackendErrorCategory.TIMEOUT, "The backend request timed out.") from exc

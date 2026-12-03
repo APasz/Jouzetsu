@@ -1291,13 +1291,19 @@ form[aria-busy="true"] [data-busy-label] {
     color: var(--jouzetsu-app-foreground);
 }
 
-.jouzetsu-model-card > form {
-    align-self: flex-end;
-    margin: 0;
+.jouzetsu-model-card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px;
     padding: 0 10px 10px;
 }
 
-.jouzetsu-model-card > form > button {
+.jouzetsu-model-card-actions > form {
+    margin: 0;
+}
+
+.jouzetsu-model-card-actions > form > button {
     min-height: 30px;
     font-size: 11px;
 }

@@ -62,6 +62,7 @@ class BackendErrorCategory(str, Enum):
     OFFLINE = "offline"
     LOAD_FAILURE = "load_failure"
     DOWNLOAD_FAILURE = "download_failure"
+    DELETE_FAILURE = "delete_failure"
     TIMEOUT = "timeout"
     INCOMPATIBLE = "incompatible"
     PROTOCOL = "protocol"
@@ -203,6 +204,12 @@ class ModelDownloads(Protocol):
     def download_model(self, request: ModelDownloadRequest) -> AsyncGenerator[DownloadProgress]: ...
 
 
+class ModelDeletion(Protocol):
+    """Optional removal of model files from the inference server's storage."""
+
+    async def delete_model(self, model_id: str) -> None: ...
+
+
 class InferenceBackend(Protocol):
     @property
     def id(self) -> BackendId: ...
@@ -212,6 +219,9 @@ class InferenceBackend(Protocol):
 
     @property
     def model_downloads(self) -> ModelDownloads | None: ...
+
+    @property
+    def model_deletion(self) -> ModelDeletion | None: ...
 
     async def probe(self) -> BackendHealth: ...
 

@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from threading import Event
 from typing import Final, Literal, TypedDict, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, PropertyMock, patch
 
 import pytest
 from browser_support import (
@@ -2842,6 +2842,87 @@ def test_model_dialog_preserves_edits_and_cancel_discards_them(
     expect(card.get_by_role("button", name="Configure Saved alias")).to_be_visible()
     assert browser_server.state.config.backends.backend(backend.id).model("browser-test-model").alias == "Saved alias"
     assert browser_server.state.config.backends.backend(backend.id).defaults == backend.defaults
+
+
+@pytest.fixture()
+def model_deletion(browser_server: BrowserServer) -> Iterator[AsyncMock]:
+    from jouzetsu.backend_models import BackendKind
+
+    state = browser_server.state
+    backend = replace(state.config.backends.backends[0], kind=BackendKind.OLLAMA)
+    state.config.backends = replace(state.config.backends, backends=(backend,))
+    first, *others = browser_server.client.descriptors
+    browser_server.client.descriptors = (replace(first, loaded_instance_ids=(first.key,)), *others)
+    deletion = AsyncMock()
+
+    async def delete_model(model_id: str) -> None:
+        browser_server.client.descriptors = tuple(
+            descriptor for descriptor in browser_server.client.descriptors if descriptor.key != model_id
+        )
+
+    deletion.delete_model.side_effect = delete_model
+    with patch.object(BrowserTestBackend, "model_deletion", new_callable=PropertyMock, return_value=deletion):
+        yield deletion
+
+
+@pytest.mark.parametrize("width", [390, 960])
+def test_model_card_deletion_requires_confirmation_and_updates_models(
+    browser_page: Page, browser_server: BrowserServer, model_deletion: AsyncMock, width: int
+) -> None:
+    state = browser_server.state
+    backend = state.config.backends.backends[0]
+    browser_page.set_viewport_size({"width": width, "height": 800})
+    browser_page.goto("/chats?dialog=backends")
+    with browser_page.expect_response(f"**/settings/backends/{backend.id}/test"):
+        browser_page.get_by_role("button", name="Refresh models", exact=True).click()
+    card = browser_page.locator('[data-model-card="browser-test-model"]')
+    expect(card.get_by_role("button", name="Unload", exact=True)).to_be_visible()
+    button = card.get_by_role("button", name="Delete", exact=True)
+    expect(button).to_be_visible()
+    assert button.evaluate(
+        """button => {
+            const buttonBox = button.getBoundingClientRect();
+            const cardBox = button.closest('[data-model-card]').getBoundingClientRect();
+            return buttonBox.left >= cardBox.left && buttonBox.right <= cardBox.right;
+        }"""
+    )
+
+    browser_page.once("dialog", lambda dialog: dialog.dismiss())
+    button.click()
+    model_deletion.delete_model.assert_not_awaited()
+    expect(card).to_be_visible()
+
+    browser_page.once("dialog", lambda dialog: dialog.accept())
+    with browser_page.expect_response(f"**/settings/backends/{backend.id}/delete-model") as response:
+        button.click()
+    assert response.value.status == 200
+    expect(card).to_have_count(0)
+    expect(browser_page.locator('[data-model-card="text-model"]')).to_be_visible()
+    model_deletion.delete_model.assert_awaited_once_with("browser-test-model")
+    assert state.config.backends.backend(backend.id).defaults.model_id is None
+
+
+def test_remote_model_deletion_preserves_unsaved_edits_until_the_dialog_closes(
+    browser_page: Page, browser_server: BrowserServer, model_deletion: AsyncMock
+) -> None:
+    backend = browser_server.state.config.backends.backends[0]
+    browser_page.goto("/chats?dialog=backends")
+    card = browser_page.locator('[data-model-card="browser-test-model"]')
+    card.get_by_role("button", name="Configure Browser test model", exact=True).click()
+    dialog = browser_page.locator("dialog[data-model-dialog][open]")
+    alias = dialog.locator('input[name="alias"]')
+    alias.fill("Keep these unsaved edits")
+    token = browser_page.locator("[data-csrf-token]").get_attribute("data-csrf-token") or ""
+    response = browser_page.request.post(
+        f"/settings/backends/{backend.id}/delete-model",
+        headers={"X-Jouzetsu-CSRF": token, "HX-Request": "true"},
+        form={"model_id": "browser-test-model", "backend_fingerprint": backend_fingerprint(backend)},
+    )
+    assert response.ok
+    model_deletion.delete_model.assert_awaited_once_with("browser-test-model")
+    expect(alias).to_have_value("Keep these unsaved edits")
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(card).to_have_count(0)
 
 
 def test_only_loaded_models_have_an_unload_action_on_the_card(

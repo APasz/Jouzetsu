@@ -1134,6 +1134,12 @@ def _register_backend_routes(context: RouteContext) -> None:
                     await runtime.unload_model(model, expected_fingerprint=form.required_text("backend_fingerprint"))
                 await runtime.refresh_backend(backend_id)
                 return
+            if action == "delete-model":
+                await runtime.delete_model(
+                    ModelRef(backend_id, form.required_text("model_id")),
+                    expected_fingerprint=form.required_text("backend_fingerprint"),
+                )
+                return
             if action == "inspect-download":
                 _ = await runtime.inspect_model_download(
                     backend_id,
@@ -1238,6 +1244,8 @@ def _register_backend_routes(context: RouteContext) -> None:
             operation,
             notice=(lambda: context.state.inference.connection_summary(BackendId(_path_text(request, "backend_id"))))
             if _path_text(request, "action") == "test"
+            else "Model deleted"
+            if _path_text(request, "action") == "delete-model"
             else "Backend updated",
             require_global_settings=True,
             dialog="backends",

@@ -32,6 +32,7 @@ from .backend_protocol import (
     BackendError,
     BackendErrorCategory,
     GenerationRequest,
+    ModelDeletion,
     ModelDiscovery,
     ModelDownloads,
     ModelManagement,
@@ -167,6 +168,22 @@ class OllamaBackend(BackendBase[HttpTransport]):
     @override
     def model_downloads(self) -> ModelDownloads:
         return self
+
+    @property
+    @override
+    def model_deletion(self) -> ModelDeletion:
+        return self
+
+    async def delete_model(self, model_id: str) -> None:
+        validate_model_id(model_id)
+        _ = await self._transport.json_request(
+            "DELETE",
+            f"{self._root}/api/delete",
+            payload={"model": model_id},
+            timeout=UNLOAD_TIMEOUT,
+            failure=BackendErrorCategory.DELETE_FAILURE,
+            expect_json=False,
+        )
 
     @property
     def supports_download_cancellation(self) -> bool:

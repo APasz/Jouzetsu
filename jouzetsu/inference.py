@@ -205,8 +205,10 @@ class InferenceRuntime:
         return self._backends[backend_id].discovery
 
     def model_availability(self, model: ModelRef) -> ModelAvailability:
-        """Only a current, supported inventory can establish model absence."""
+        """Use confirmed deletions or a current, supported inventory to establish absence."""
         runtime = self._backends[model.backend_id]
+        if model.model_id in runtime.pending_model_deletions:
+            return ModelAvailability.UNAVAILABLE
         discovery = runtime.discovery
         if (
             runtime.health.state is not BackendReachability.ONLINE
@@ -261,6 +263,9 @@ class InferenceRuntime:
 
     def supports_model_downloads(self, backend_id: BackendId) -> bool:
         return self._backends[backend_id].adapter.model_downloads is not None
+
+    def supports_model_deletion(self, backend_id: BackendId) -> bool:
+        return self._backends[backend_id].adapter.model_deletion is not None
 
     def download_catalog(self, backend_id: BackendId) -> HuggingFaceModel | None:
         return self._backends[backend_id].download_catalog
@@ -532,10 +537,10 @@ class InferenceRuntime:
                     BackendErrorCategory.OFFLINE,
                     "The selected backend is offline or disabled.",
                 )
-            if runtime.unloading_model_id == model.model_id:
+            if runtime.changing_model_id == model.model_id:
                 raise BackendError(
                     BackendErrorCategory.LOAD_FAILURE,
-                    "The selected model is being unloaded. Try again after unloading finishes.",
+                    "The selected model is undergoing maintenance. Try again when it finishes.",
                 )
             self._require_available_model(model)
             job = prepare_job(chat, mode, config, self.persistence.config.generation)
@@ -973,9 +978,7 @@ class InferenceRuntime:
             await complete_before_cancelling(publish())
 
     async def _save_configuration(self, backends: BackendConfiguration, *, notify: bool = True) -> None:
-        if self._closing:
-            raise RuntimeError("runtime is shutting down")
-
+        """Commit an admitted command, including while shutdown waits for it."""
         candidate = replace(self.persistence.config, backends=backends)
         await self.persistence.save_config(candidate)
         self.persistence.config.apply(candidate)
@@ -1026,9 +1029,14 @@ class InferenceRuntime:
     ) -> ModelDownloadJob:
         async with self._maintenance(backend_id, expected_fingerprint=expected_fingerprint, serialize=False) as runtime:
             provider = self._download_provider(backend_id, runtime)
+            if runtime.changing_model_id is not None:
+                raise ChatBusy("Wait for model maintenance to finish before downloading.")
             previous = runtime.download
             if previous is not None and previous.active:
-                if previous.request == request:
+                if (previous.request.repository, previous.request.quantization) == (
+                    request.repository,
+                    request.quantization,
+                ):
                     return previous
                 raise ChatBusy("This backend already has an active model download.")
             catalog = runtime.download_catalog
@@ -1036,7 +1044,7 @@ class InferenceRuntime:
                 raise ValueError("Check this Hugging Face repository before downloading.")
             variant = catalog.variant(request.quantization)
             job = ModelDownloadJob(
-                request,
+                replace(request, ollama_tag=variant.ollama_tag),
                 provider.supports_download_cancellation,
                 progress=DownloadProgress(total_bytes=variant.size_bytes),
             )
@@ -1130,7 +1138,11 @@ class InferenceRuntime:
                 changed = runtime.discovery != discovery or runtime.discovery_error is not None
                 async with self._config_lock:
                     current = self.configuration.backend(backend_id)
-                    merged = current.merge_discovery(discovery.models)
+                    merged = current
+                    for model in current.models:
+                        if model.descriptor.key in runtime.pending_model_deletions:
+                            merged = merged.remove_model(model.descriptor.key)
+                    merged = merged.merge_discovery(discovery.models)
 
                     async def publish_discovery() -> None:
                         config_changed = merged != current
@@ -1139,6 +1151,7 @@ class InferenceRuntime:
                         runtime.discovery = discovery
                         runtime.health = BackendHealth(BackendReachability.ONLINE, datetime.now(UTC))
                         runtime.discovery_error = None
+                        runtime.pending_model_deletions.clear()
                         if config_changed:
                             await self._notify(ChangeKind.CONFIG)
 
@@ -1179,6 +1192,45 @@ class InferenceRuntime:
                 ),
             )
         await self._notify(ChangeKind.STATUS)
+
+    @_command
+    async def delete_model(self, model: ModelRef, *, expected_fingerprint: str | None = None) -> None:
+        await complete_before_cancelling(self._delete_model(model, expected_fingerprint))
+
+    async def _delete_model(self, model: ModelRef, expected_fingerprint: str | None) -> None:
+        async with self._maintenance(model.backend_id, expected_fingerprint=expected_fingerprint) as runtime:
+            current = self.configuration.backend(model.backend_id)
+            self.validate_backend_snapshot(current, expected_fingerprint)
+            if not current.enabled:
+                raise ValueError("backend is disabled")
+            _ = current.model(model.model_id)
+            deletion = runtime.adapter.model_deletion
+            if deletion is None:
+                raise ValueError("This backend does not support deleting model files.")
+            if runtime.download is not None and runtime.download.active:
+                raise ChatBusy("Wait for the model download to finish before deleting models.")
+            with runtime.reserve_model(model.model_id):
+                await deletion.delete_model(model.model_id)
+                runtime.pending_model_deletions.add(model.model_id)
+                if runtime.discovery is not None:
+                    runtime.discovery = replace(
+                        runtime.discovery,
+                        models=tuple(item for item in runtime.discovery.models if item.key != model.model_id),
+                    )
+                async with self._config_lock:
+                    current = self.configuration.backend(model.backend_id)
+                    try:
+                        await self._save_configuration(
+                            self.configuration.with_backend(current.remove_model(model.model_id)), notify=False
+                        )
+                    except Exception as exc:
+                        await self._notify(ChangeKind.BACKENDS)
+                        raise BackendError(
+                            BackendErrorCategory.DELETE_FAILURE,
+                            "The model files were deleted, but its settings could not be saved. Refresh models to retry.",
+                        ) from exc
+                    runtime.pending_model_deletions.discard(model.model_id)
+            await self._notify(ChangeKind.CONFIG)
 
     @_command
     async def unload_model(self, model: ModelRef, *, expected_fingerprint: str | None = None) -> None:

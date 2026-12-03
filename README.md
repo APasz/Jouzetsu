@@ -189,6 +189,8 @@ repository URL or `owner/model`, and choose **Check repository**. Select a
 quantization and start the download. Shown sizes cover GGUF weights; the backend
 may fetch additional files. Repositories must have recognised quantization names
 and one model per quantization; split GGUFs must include every shard.
+Ollama download tags retain filename modifiers such as `-imat` while the selector
+shows the quantization name.
 The selected backend downloads into its own model store, including when it runs
 on another machine. Progress and errors remain available when you close and
 reopen the dialog, and successful downloads refresh the model list automatically.
@@ -197,6 +199,13 @@ cancelled and retried; LM Studio's API exposes progress but no cancellation, so
 manage paused downloads in LM Studio. Restarting Jouzetsu stops progress tracking;
 the backend may continue downloading. Use **Refresh models** to discover completed
 downloads after a restart. Search and authenticated repositories are not supported.
+
+Ollama model cards include **Delete**, with confirmation, to remove that model
+from the backend's storage. Deletion is blocked while the model has queued or
+active work, or a model download is running. Deleting a default model clears the
+backend's default; existing chats retain their history and model selections.
+If saving settings fails after deletion, **Refresh models** retries the cleanup.
+LM Studio and generic APIs do not expose model-file deletion.
 
 Use the installed service manager for managed backends rather than launching a
 second server under another account. For Linux Ollama, use

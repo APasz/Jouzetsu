@@ -109,6 +109,40 @@ def test_dynamic_quantizations_retain_their_distinct_backend_tags() -> None:
     assert request.ollama_model.endswith(":UD-Q4_K_XL")
 
 
+@pytest.mark.parametrize(
+    "model",
+    ["CaptainErisNebula-12B-Chimera-v1.1", "CaptainErisNebula-12B-AOE-v1", "Irix-12B-Reasoner-v.0.2"],
+)
+@pytest.mark.parametrize("split", [False, True])
+def test_repository_retains_imatrix_suffix_in_ollama_tag(model: str, split: bool) -> None:
+    files = (
+        (
+            (f"Q4_K_M/{model}-Q4_K_M-imat-00001-of-00002.gguf", 40),
+            (f"Q4_K_M/{model}-Q4_K_M-imat-00002-of-00002.gguf", 60),
+        )
+        if split
+        else ((f"{model}-Q4_K_M-imat.gguf", 100),)
+    )
+    catalog = parse_huggingface_model(f"Lewdiculous/{model}-GGUF-IQ-Imatrix", metadata(*files))
+    assert catalog.variants == (GGUFVariant("Q4_K_M", 100, "Q4_K_M-imat"),)
+
+
+@pytest.mark.parametrize("tag", ["", "Q4_K_M/other", "Q4_K_M:other", "Q4_K_M\n", "https://example.com", "Q" * 81])
+def test_download_tags_reject_invalid_registry_syntax(tag: str) -> None:
+    with pytest.raises(ValueError, match="Ollama download tag"):
+        _ = GGUFVariant("Q4_K_M", ollama_tag=tag)
+    with pytest.raises(ValueError, match="Ollama download tag"):
+        _ = replace(_REQUEST, ollama_tag=tag)
+
+
+def test_download_tags_accept_ollama_length_and_character_boundaries() -> None:
+    tag = "_" + "a" * 79
+    request = replace(_REQUEST, ollama_tag=tag)
+    assert request.ollama_model.endswith(f":{tag}")
+    with pytest.raises(ValueError, match="Ollama download tag"):
+        _ = replace(_REQUEST, quantization="Q4_" + "A" * 78).ollama_model
+
+
 def test_catalog_rejects_mutable_variant_collections() -> None:
     with pytest.raises(TypeError, match="immutable tuple"):
         _ = HuggingFaceModel(_CATALOG.repository, list(_CATALOG.variants))  # type: ignore[arg-type]
@@ -137,9 +171,11 @@ def test_unsupported_repositories_fail_explicitly(payload: dict[str, object]) ->
 
 
 @pytest.mark.parametrize("kind", [BackendKind.LM_STUDIO, BackendKind.OLLAMA])
-def test_native_downloads_use_backend_storage_and_report_completion(kind: BackendKind) -> None:
+@pytest.mark.parametrize("ollama_tag", [None, "Q4_K_M-imat"])
+def test_native_downloads_use_backend_storage_and_report_completion(kind: BackendKind, ollama_tag: str | None) -> None:
     async def exercise() -> None:
         calls: list[tuple[str, object]] = []
+        request = replace(_REQUEST, ollama_tag=ollama_tag)
 
         async def handler(req: web.Request) -> web.Response:
             calls.append((req.path, await req.json() if req.method == "POST" else None))
@@ -174,15 +210,18 @@ def test_native_downloads_use_backend_storage_and_report_completion(kind: Backen
             assert provider is not None
             try:
                 with patch("jouzetsu.backends._DOWNLOAD_POLL_SECONDS", 0):
-                    events = [event async for event in provider.download_model(_REQUEST)]
+                    events = [event async for event in provider.download_model(request)]
                 assert events[-1].phase is DownloadPhase.COMPLETED
                 if kind is BackendKind.LM_STUDIO:
-                    assert calls[0] == ("/api/v1/models/download", {"model": _REQUEST.url, "quantization": "Q4_K_M"})
+                    assert calls[0] == ("/api/v1/models/download", {"model": request.url, "quantization": "Q4_K_M"})
                     assert calls[1][0] == "/api/v1/models/download/status/job_1"
                     assert events[-1].downloaded_bytes == 100
                     assert not provider.supports_download_cancellation
                 else:
-                    assert calls == [("/v1/api/pull", {"model": _REQUEST.ollama_model, "stream": True})]
+                    expected_tag = ollama_tag or "Q4_K_M"
+                    assert calls == [
+                        ("/v1/api/pull", {"model": f"hf.co/{request.repository}:{expected_tag}", "stream": True})
+                    ]
                     assert events[2].downloaded_bytes == 105
                     assert events[2].total_bytes == 110
                     assert events[-1].downloaded_bytes == events[-1].total_bytes == 110
@@ -364,21 +403,27 @@ class DownloadBackend(FakeBackend):
         )
 
 
-def test_background_download_deduplicates_and_allows_chat_and_refreshes_inventory(tmp_path: Path) -> None:
+@pytest.mark.parametrize("ollama_tag", [None, "Q4_K_M-imat"])
+def test_background_download_deduplicates_and_allows_chat_and_refreshes_inventory(
+    tmp_path: Path, ollama_tag: str | None
+) -> None:
     async def exercise() -> None:
         config = backend(native=True)
         harness = Harness(tmp_path, (config,), adapter_factory=DownloadBackend)
         runtime = harness.runtime
         adapter = harness.adapters[config.id]
         assert isinstance(adapter, DownloadBackend)
+        catalog = replace(
+            _CATALOG, variants=(replace(_CATALOG.variants[0], ollama_tag=ollama_tag), _CATALOG.variants[1])
+        )
         try:
-            with patch("jouzetsu.inference.inspect_huggingface_model", AsyncMock(return_value=_CATALOG)):
+            with patch("jouzetsu.inference.inspect_huggingface_model", AsyncMock(return_value=catalog)):
                 _ = await runtime.inspect_model_download(config.id, _CATALOG.repository)
             job = await runtime.start_model_download(config.id, _REQUEST)
             await adapter.entered.wait()
             assert job.progress.downloaded_bytes == 10
             assert await runtime.start_model_download(config.id, _REQUEST) is job
-            assert len(adapter.downloads) == 1
+            assert adapter.downloads == [replace(_REQUEST, ollama_tag=ollama_tag)]
             with pytest.raises(ChatBusy, match="active model download"):
                 _ = await runtime.start_model_download(config.id, replace(_REQUEST, quantization="Q8_0"))
             with pytest.raises(ChatBusy):

@@ -56,13 +56,14 @@ from .tabs import (
 
 _DIALOG_ID: Final[str] = "backends-dialog"
 _NEW_TAB: Final[DialogTab] = DialogTab("new", "+ New Backend")
-type BackendAction = Literal["test", "remove", "load", "unload", "default-model"]
+type BackendAction = Literal["test", "remove", "load", "unload", "default-model", "delete-model"]
 _ACTION_FEEDBACK: Final[dict[BackendAction, tuple[str, str]]] = {
     "test": ("Refreshing…", ""),
     "remove": ("Removing…", "Backend removed"),
     "load": ("Loading…", "Model loaded"),
     "unload": ("Unloading…", "Model unloaded"),
     "default-model": ("Updating…", "Default model updated"),
+    "delete-model": ("Deleting…", "Model deleted"),
 }
 _BACKEND_TYPES: Final[dict[BackendKind, tuple[str, str]]] = {
     BackendKind.LM_STUDIO: ("LM Studio", "http://localhost:1234/v1"),
@@ -102,13 +103,18 @@ def _action(
 ) -> HTML:
     busy_label, notice = _ACTION_FEEDBACK[action]
     icon_only = action == "test"
+    button_class = "jouzetsu-button"
+    if icon_only:
+        button_class += " jouzetsu-backend-refresh"
+    elif action == "delete-model":
+        button_class += " jouzetsu-button-danger"
     return Form(
         _snapshot(fingerprint),
         Input(type="hidden", name="model_id", value=model_id) if model_id is not None else None,
         Button(
             render_icon("refresh") if icon_only else label,
             type="submit",
-            cls="jouzetsu-button jouzetsu-backend-refresh" if icon_only else "jouzetsu-button",
+            cls=button_class,
             aria_label=label if icon_only else None,
             title=label if icon_only else None,
             data_confirm=confirm or None,
@@ -272,6 +278,7 @@ def _new_backend_form() -> HTML:
 def _backend_panel(state: AppState, backend: BackendConfig) -> HTML:
     fingerprint = backend_fingerprint(backend)
     health = state.inference.health(backend.id)
+    can_delete = backend.enabled and state.inference.supports_model_deletion(backend.id)
     discovery_error = state.inference.discovery_error(backend.id)
     observed = {model.key: model for model in state.inference.inventory(backend.id)}
     availability = {
@@ -322,6 +329,7 @@ def _backend_panel(state: AppState, backend: BackendConfig) -> HTML:
                     instances(model),
                     fingerprint=fingerprint,
                     availability=availability[model.descriptor.key],
+                    can_delete=can_delete and availability[model.descriptor.key] is not ModelAvailability.UNAVAILABLE,
                 )
                 for model in backend.models
             ),
@@ -702,9 +710,11 @@ def _model_card(
     *,
     fingerprint: str,
     availability: ModelAvailability,
+    can_delete: bool,
 ) -> HTML:
     model_id = model.descriptor.key
     dialog_id = _model_dialog_id(backend, model)
+    can_unload = backend.kind.supports_model_management and bool(instances)
     return Div(
         Button(
             Span(
@@ -727,15 +737,33 @@ def _model_card(
             aria_label=f"Configure {model_label(model)}",
             aria_haspopup="dialog",
         ),
-        _action(
-            "Unload",
-            backend,
-            "unload",
-            fingerprint=fingerprint,
-            model_id=model_id,
-            marker=f"{dialog_id}-card-unload",
+        Div(
+            _action(
+                "Unload",
+                backend,
+                "unload",
+                fingerprint=fingerprint,
+                model_id=model_id,
+                marker=f"{dialog_id}-card-unload",
+            )
+            if can_unload
+            else None,
+            _action(
+                "Delete",
+                backend,
+                "delete-model",
+                fingerprint=fingerprint,
+                model_id=model_id,
+                confirm=f'Delete "{model_label(model)}" ({model_id}) from {backend.name}? '
+                "This removes its model files from the backend. Existing chats are kept.",
+                marker=f"{dialog_id}-card-delete",
+            )
+            if can_delete
+            else None,
+            cls="jouzetsu-model-card-actions",
+            data_live_group="true",
         )
-        if backend.kind.supports_model_management and instances
+        if can_delete or can_unload
         else None,
         cls="jouzetsu-model-card",
         data_model_card=model_id,

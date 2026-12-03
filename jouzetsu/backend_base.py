@@ -12,6 +12,7 @@ from .backend_protocol import (
     BackendErrorCategory,
     BackendHealth,
     BackendReachability,
+    ModelDeletion,
     ModelDiscovery,
     ModelDownloads,
 )
@@ -28,6 +29,10 @@ class BackendBase[Transport: HttpTransport](ABC):
 
     @property
     def model_downloads(self) -> ModelDownloads | None:
+        return None
+
+    @property
+    def model_deletion(self) -> ModelDeletion | None:
         return None
 
     @abstractmethod

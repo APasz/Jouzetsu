@@ -13,6 +13,12 @@ from uuid import uuid4
 _REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9][A-Za-z0-9_.-]*")
 QUANTIZATION_PATTERN = r"(?:(?:UD-)?(?:I?Q\d[A-Z0-9_]*|TQ[12]_0)|BF16|F16|F32|F8_E4M3|MXFP4(?:_MOE)?|NVFP4)"
 _QUANTIZATION = re.compile(QUANTIZATION_PATTERN)
+_OLLAMA_TAG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}")
+
+
+def _validate_ollama_tag(tag: str | None) -> None:
+    if tag is not None and (not isinstance(cast(object, tag), str) or not _OLLAMA_TAG.fullmatch(tag)):
+        raise ValueError("invalid Ollama download tag")
 
 
 def huggingface_repository(source: str) -> str:
@@ -34,12 +40,14 @@ def huggingface_repository(source: str) -> str:
 class GGUFVariant:
     quantization: str
     size_bytes: int | None = None
+    ollama_tag: str | None = None
 
     def __post_init__(self) -> None:
         if not _QUANTIZATION.fullmatch(self.quantization):
             raise ValueError("invalid GGUF quantization")
         if self.size_bytes is not None and (type(self.size_bytes) is not int or self.size_bytes <= 0):
             raise ValueError("GGUF size must be a positive integer or unknown")
+        _validate_ollama_tag(self.ollama_tag)
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,12 +76,14 @@ class HuggingFaceModel:
 class ModelDownloadRequest:
     repository: str
     quantization: str
+    ollama_tag: str | None = None
 
     def __post_init__(self) -> None:
         if huggingface_repository(self.repository) != self.repository:
             raise ValueError("repository must be a canonical Hugging Face ID")
         if not _QUANTIZATION.fullmatch(self.quantization):
             raise ValueError("invalid GGUF quantization")
+        _validate_ollama_tag(self.ollama_tag)
 
     @property
     def url(self) -> str:
@@ -81,7 +91,9 @@ class ModelDownloadRequest:
 
     @property
     def ollama_model(self) -> str:
-        return f"hf.co/{self.repository}:{self.quantization}"
+        tag = self.quantization if self.ollama_tag is None else self.ollama_tag
+        _validate_ollama_tag(tag)
+        return f"hf.co/{self.repository}:{tag}"
 
 
 class DownloadPhase(str, Enum):

@@ -439,7 +439,7 @@ def test_generation_does_not_race_a_model_unload_during_discovery(
         unloading = asyncio.create_task(h.runtime.unload_model(ModelRef(config.id, "model")))
         await adapter.discovery_entered.wait()
         assert await h.runtime.generate(chat.id, chat.revision) is None
-        assert "being unloaded" in str(h.registry.get(chat.id).latest_error)
+        assert "undergoing maintenance" in str(h.registry.get(chat.id).latest_error)
         adapter.discovery_release.set()
         await unloading
         assert adapter.unloads == ["instance"] and not adapter.requests

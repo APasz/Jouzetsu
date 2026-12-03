@@ -63,7 +63,11 @@ def parse_huggingface_model(repository: str, payload: dict[str, object]) -> Hugg
             raise ValueError(f"The {quantization} GGUF is missing shards or has inconsistent split filenames.")
         sizes = tuple(files.values())
         size_bytes = sum(size for size in sizes if size is not None) if all(s is not None for s in sizes) else None
-        variants.append(GGUFVariant(quantization, size_bytes))
+        stem = next(iter(groups)).rsplit("/", 1)[-1]
+        match = list(_QUANTIZATION_IN_FILENAME.finditer(stem))[-1]
+        # Hub registry tags match filename endings, including modifiers such as -imat.
+        tag = stem[match.start(1) :]
+        variants.append(GGUFVariant(quantization, size_bytes, tag if tag != quantization else None))
     if not variants:
         raise ValueError("No GGUF models with recognised quantization names were found in this repository.")
     return HuggingFaceModel(repository, tuple(variants))

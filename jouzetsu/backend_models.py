@@ -300,6 +300,15 @@ class BackendConfig(BackendIdentity):
         updated = tuple(models.values())
         return self if updated == self.models else replace(self, models=updated)
 
+    def remove_model(self, model_id: str) -> BackendConfig:
+        """Forget a deleted model and clear its default without changing chat profiles."""
+        _ = self.model(model_id)
+        return replace(
+            self,
+            models=tuple(model for model in self.models if model.descriptor.key != model_id),
+            defaults=replace(self.defaults, model_id=None) if self.defaults.model_id == model_id else self.defaults,
+        )
+
     def set_model_alias(self, model_id: str, alias: str) -> BackendConfig:
         model = self.model(model_id)
         updated = replace(model, alias=alias)
