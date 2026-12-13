@@ -61,8 +61,12 @@ export class DraftController {
             window.clearTimeout(this.#timer);
             this.#timer = 0;
         }
+        if (!this.#dirty) return true;
         const draft = this.#currentDraft();
-        if (!draft || !this.#dirty) return true;
+        if (!draft) {
+            this.#reportFailure();
+            return false;
+        }
         try {
             await this.#queueDraft(draft.chatId, draft.value);
             if (this.#isCurrent(draft)) this.#dirty = false;

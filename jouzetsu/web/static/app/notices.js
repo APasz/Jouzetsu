@@ -1,6 +1,8 @@
 import { byId } from './dom.js';
 import { createIcon } from './icons.js';
 
+const FEEDBACK_SURFACE_SELECTOR = 'dialog, [data-utility-page]';
+
 export const RETRY_DRAFT_NOTICE_ACTION = 'retry-draft';
 
 const NOTICE_DISMISS_DELAY_MS = 3600;
@@ -55,11 +57,11 @@ export class NoticeController {
         if (feedback) { feedback.replaceChildren(); feedback.hidden = true; }
     }
 
-    preserveDialogFeedback(current, next) {
+    preserveSurfaceFeedback(current, next) {
         for (const feedback of current.querySelectorAll('[data-dialog-feedback]')) {
             if (feedback.hidden || !feedback.textContent) continue;
-            const dialogId = feedback.closest('dialog')?.id;
-            if (!dialogId) throw new Error('Dialog feedback must belong to a named dialog.');
+            const dialogId = feedback.closest(FEEDBACK_SURFACE_SELECTOR)?.id;
+            if (!dialogId) throw new Error('Feedback must belong to a named settings page or dialog.');
             const dialog = next.id === dialogId ? next : next.querySelector(`#${CSS.escape(dialogId)}`);
             if (!dialog) continue;
             const replacement = this.#dialogFeedback(dialog);
@@ -69,16 +71,16 @@ export class NoticeController {
     }
 
     #dialogForForm(form) {
-        for (let source = form.closest('dialog'); source; source = source.parentElement?.closest('dialog')) {
+        for (let source = form.closest(FEEDBACK_SURFACE_SELECTOR); source; source = source.parentElement?.closest(FEEDBACK_SURFACE_SELECTOR)) {
             const dialog = byId(source.id);
-            if (dialog instanceof HTMLDialogElement && dialog.open) return dialog;
+            if (dialog instanceof HTMLElement && (!(dialog instanceof HTMLDialogElement) || dialog.open)) return dialog;
         }
         return null;
     }
 
     #dialogFeedback(dialog) {
         return Array.from(dialog.querySelectorAll('[data-dialog-feedback]')).find(
-            (feedback) => feedback.closest('dialog') === dialog,
+            (feedback) => feedback.closest(FEEDBACK_SURFACE_SELECTOR) === dialog,
         );
     }
 

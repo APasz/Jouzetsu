@@ -68,6 +68,12 @@
     align-items: center;
     min-width: 0;
     gap: 8px;
+    text-decoration: none;
+}
+
+.jouzetsu-sheet-brand-lockup:focus-visible {
+    outline: 1px solid var(--jouzetsu-app-key-visual);
+    outline-offset: 4px;
 }
 
 .jouzetsu-sheet-brand-icon {
@@ -337,7 +343,6 @@
 }
 
 .jouzetsu-chat-list,
-.jouzetsu-utilities,
 .jouzetsu-device-list,
 .jouzetsu-model-list,
 .jouzetsu-stats-sections {
@@ -621,41 +626,6 @@
     border-left: 3px solid var(--jouzetsu-app-key-visual);
 }
 
-.jouzetsu-utility-link {
-    display: flex;
-    align-items: center;
-    width: 100%;
-    min-height: 36px;
-    gap: 8px;
-    padding: 6px 8px;
-    border: 0;
-    background: transparent;
-    color: var(--jouzetsu-app-text-muted);
-    font-size: 12px;
-    line-height: 1;
-    text-align: left;
-    text-decoration: none;
-}
-
-.jouzetsu-utility-link:hover,
-.jouzetsu-utility-link:focus-visible {
-    background: var(--jouzetsu-app-surface-raised);
-    color: var(--jouzetsu-app-text);
-    outline: none;
-}
-
-.jouzetsu-utility-icon {
-    flex: 0 0 16px;
-    width: 16px;
-    color: var(--jouzetsu-app-foreground);
-    font-size: 16px;
-    text-align: center;
-}
-
-.jouzetsu-utility-label {
-    min-width: 0;
-}
-
 .jouzetsu-settings-form,
 .jouzetsu-device-form {
     display: flex;
@@ -738,6 +708,7 @@
 }
 
 .jouzetsu-password-control > input {
+    display: block;
     padding-right: 60px;
 }
 
@@ -994,11 +965,7 @@
     font-family: var(--jouzetsu-font-mono);
 }
 
-.jouzetsu-backends-dialog {
-    width: min(860px, calc(100vw - 32px));
-}
-
-.jouzetsu-backends-dialog > .jouzetsu-modal-card,
+.jouzetsu-backends-settings > .jouzetsu-modal-card,
 .jouzetsu-model-dialog > .jouzetsu-modal-card {
     gap: 0;
     padding: 0;
@@ -1060,7 +1027,7 @@
     margin: 0;
 }
 
-.jouzetsu-backends-dialog .jouzetsu-tab {
+.jouzetsu-backends-settings .jouzetsu-tab {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
@@ -1071,7 +1038,7 @@
     text-align: left;
 }
 
-.jouzetsu-backends-dialog .jouzetsu-tab[data-tab-pinned] {
+.jouzetsu-backends-settings .jouzetsu-tab[data-tab-pinned] {
     position: sticky;
     z-index: 1;
     right: 0;
@@ -1080,8 +1047,8 @@
     box-shadow: -6px 0 0 var(--jouzetsu-app-surface);
 }
 
-.jouzetsu-backends-dialog .jouzetsu-tab[data-tab-pinned]:hover,
-.jouzetsu-backends-dialog .jouzetsu-tab[data-tab-pinned]:focus-visible {
+.jouzetsu-backends-settings .jouzetsu-tab[data-tab-pinned]:hover,
+.jouzetsu-backends-settings .jouzetsu-tab[data-tab-pinned]:focus-visible {
     background: var(--jouzetsu-app-surface-raised);
 }
 

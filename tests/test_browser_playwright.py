@@ -828,7 +828,7 @@ def test_spelling_settings_collapse_without_losing_values_or_hiding_errors(
 ) -> None:
     browser_page.set_viewport_size({"width": viewport_width, "height": 844})
     original_replacements = list(browser_server.state.config.generation.british_spelling_replacements)
-    browser_page.goto("/chats?dialog=global")
+    _open_utility_page(browser_page, "/settings")
     details = browser_page.get_by_test_id("spelling-replacements-details")
     expect(details).to_have_js_property("open", False)
     save = browser_page.get_by_test_id("save-global-generation-button")
@@ -1195,6 +1195,30 @@ def _open_chat_page(page: Page) -> None:
     _wait_for_animation_frames(page)
 
 
+def _open_homepage_utility(page: Page, marker: str) -> None:
+    with page.expect_navigation(wait_until="load"):
+        page.get_by_test_id(marker).click()
+
+
+def _open_utility_page(page: Page, path: str) -> None:
+    page.goto(path)
+    expect(page.locator("[data-utility-page]")).to_be_visible()
+    page.wait_for_load_state("load")
+
+
+def _refresh_utility_in_background(page: Page) -> None:
+    """Publish a configuration change and wait for this utility to reconcile."""
+
+    page.evaluate("window.originalUtility = document.querySelector('[data-utility-page]')")
+    token = page.locator("[data-csrf-token]").get_attribute("data-csrf-token")
+    assert token
+    response = page.request.post(
+        "/settings/global/prompt", headers={"X-Jouzetsu-CSRF": token}, form={"system_prompt": "Background refresh"}
+    )
+    assert response.ok
+    page.wait_for_function("() => document.querySelector('[data-utility-page]') !== window.originalUtility")
+
+
 def _send_only(page: Page) -> None:
     page.get_by_test_id("composer-menu-toggle").click()
     page.get_by_test_id("send-only-button").click()
@@ -1212,10 +1236,10 @@ def test_colourway_editor_updates_owned_ui_and_light_mode(
     browser_page.set_viewport_size({"width": viewport_width, "height": 844})
     _ = browser_server.state.chats[0].add_message("user", "My message")
     _ = browser_server.state.chats[0].add_message("assistant", "Assistant reply")
-    _open_chat_page(browser_page)
-    browser_page.locator('[data-panel-open="navigation"]').click()
-    browser_page.get_by_test_id("global-settings-button").click()
-    browser_page.get_by_test_id("global-settings-dialog-appearance-tab").click()
+    chat_page = browser_page.context.new_page()
+    _open_chat_page(chat_page)
+    _open_utility_page(browser_page, "/settings")
+    browser_page.get_by_test_id("global-settings-appearance-tab").click()
 
     for owner, value in (
         ("app", "#897aab"),
@@ -1238,46 +1262,41 @@ def test_colourway_editor_updates_owned_ui_and_light_mode(
         "assistant": "rgb(0, 170, 136)",
         "system": "rgb(68, 136, 238)",
     }
-    assert _rendered_colourways(browser_page) == expected
-    expect(browser_page.locator(".jouzetsu-composer-primary")).to_have_css("background-color", expected["user"])
+    assert _rendered_colourways(browser_page, chat_page) == expected
+    expect(chat_page.locator(".jouzetsu-composer-primary")).to_have_css("background-color", expected["user"])
 
     browser_page.get_by_test_id("theme-user-accent-color").fill("#22bbdd")
     save()
     expected["user"] = "rgb(34, 187, 221)"
-    assert _rendered_colourways(browser_page) == expected
-    expect(browser_page.locator(".jouzetsu-composer-primary")).to_have_css("background-color", expected["user"])
+    assert _rendered_colourways(browser_page, chat_page) == expected
+    expect(chat_page.locator(".jouzetsu-composer-primary")).to_have_css("background-color", expected["user"])
 
     browser_page.get_by_test_id("appearance-dark-mode").uncheck()
     save()
-    assert _rendered_colourways(browser_page) == expected
+    assert _rendered_colourways(browser_page, chat_page) == expected
     expect(browser_page.locator("body")).to_have_css("background-color", "rgb(255, 255, 255)")
     expect(browser_page.locator("html")).to_have_css("color-scheme", "light")
     _ = browser_page.screenshot(path=str(tmp_path / "appearance-light.png"))
+    chat_page.close()
 
 
-def test_reset_keeps_its_action_after_a_draft_flush(browser_page: Page, browser_server: BrowserServer) -> None:
-    """A reset submitter remains the target after preserving a pending composer draft."""
+def test_global_prompt_reset_returns_to_settings(browser_page: Page, browser_server: BrowserServer) -> None:
+    """Resetting the app default returns to its settings page."""
 
     expected_prompt = browser_server.state.config.generation.system_prompt
     browser_server.state.config.generation.system_prompt = "Custom global prompt"
 
-    def block_draft_save(route: Route) -> None:
-        route.abort()
-
-    browser_page.route("**/chat/draft", block_draft_save)
-    _open_chat_page(browser_page)
-    browser_page.get_by_test_id("message-input").fill("Draft that cannot save")
-    browser_page.locator('[data-panel-open="navigation"]').click()
-    browser_page.get_by_test_id("global-settings-button").click()
+    _open_utility_page(browser_page, "/settings")
     browser_page.once("dialog", lambda dialog: dialog.accept())
 
     with browser_page.expect_navigation(wait_until="load"):
         browser_page.get_by_test_id("reset-global-prompt-button").click()
 
     assert browser_server.state.config.generation.system_prompt == expected_prompt
+    expect(browser_page).to_have_url(f"{browser_server.base_url}/settings?tab=behaviour")
 
 
-def _rendered_colourways(page: Page) -> dict[str, str]:
+def _rendered_colourways(page: Page, chat_page: Page) -> dict[str, str]:
     """Sample actual component colours, including the shared-control scope."""
 
     targets = (
@@ -1294,18 +1313,22 @@ def _rendered_colourways(page: Page) -> dict[str, str]:
         ),
         ("system", ".jouzetsu-dialog-feedback", "border-left-color"),
     )
-    # Sample connected elements together; an SSE refresh can replace the dialog between calls.
-    return cast(
-        dict[str, str],
-        page.evaluate(
-            """targets => Object.fromEntries(targets.map(([owner, selector, property]) => {
+    colours: dict[str, str] = {}
+    for target_page, owners in ((page, ("app", "system")), (chat_page, ("user", "assistant"))):
+        colours.update(
+            cast(
+                dict[str, str],
+                target_page.evaluate(
+                    """targets => Object.fromEntries(targets.map(([owner, selector, property]) => {
             const element = document.querySelector(selector);
             if (!(element instanceof HTMLElement)) throw new Error(`Missing colour target: ${selector}`);
             return [owner, getComputedStyle(element).getPropertyValue(property)];
         }))""",
-            targets,
-        ),
-    )
+                    tuple(target for target in targets if target[0] in owners),
+                ),
+            )
+        )
+    return colours
 
 
 def _seed_scrollable_transcript(server: BrowserServer) -> str:
@@ -1747,20 +1770,29 @@ def test_saved_approval_phrase_can_be_revealed_edited_and_cleared(
     original = 'Test phrase with & "quotes"'
     browser_server.state.config.access.approval_phrase = original
     browser_page.set_viewport_size({"width": viewport_width, "height": 844})
-    _open_chat_page(browser_page)
-    browser_page.get_by_test_id("open-nav-button").click()
-    browser_page.get_by_test_id("access-settings-button").click()
+    browser_page.goto("/")
+    _open_homepage_utility(browser_page, "access-settings-button")
     phrase = browser_page.get_by_label("Approval phrase", exact=True)
     expect(phrase).to_have_value(original)
     expect(phrase).to_have_attribute("type", "password")
     show = browser_page.get_by_role("button", name="Show approval phrase", exact=True)
-    assert show.evaluate("""button => {
-        const input = document.getElementById(button.getAttribute('aria-controls'));
+    expect(show).to_be_visible()
+    browser_page.evaluate("() => document.fonts.ready")
+    _wait_for_animation_frames(browser_page)
+    control_id = show.get_attribute("aria-controls")
+    assert control_id
+    browser_page.wait_for_function(
+        """controlId => {
+        const input = document.getElementById(controlId);
+        const button = input?.parentElement?.querySelector('[data-password-toggle]');
+        if (!(input instanceof HTMLInputElement) || !(button instanceof HTMLButtonElement)) return false;
         const field = input.getBoundingClientRect();
         const toggle = button.getBoundingClientRect();
         return toggle.left >= field.left && toggle.right <= field.right
             && toggle.top >= field.top && toggle.bottom <= field.bottom;
-    }""")
+    }""",
+        arg=control_id,
+    )
     _ = browser_page.screenshot(path=str(tmp_path / "approval-phrase-control.png"))
     show.click()
     expect(phrase).to_have_attribute("type", "text")
@@ -1989,7 +2021,7 @@ def test_reasoning_control_updates_chat_profile(
     profile = state.chats[0].inference.selected_profile
     assert profile is not None and profile.reasoning == "model_default"
     expect(browser_page.get_by_test_id("reasoning-level-toggle")).to_have_count(0)
-    browser_page.goto("/chats?dialog=backends")
+    _open_utility_page(browser_page, "/backends")
     browser_page.get_by_role("button", name="Configure Browser test model", exact=True).click()
     model_form = browser_page.locator(f'#backend-{configured.id} form[action$="/alias"]').filter(
         has=browser_page.locator('input[name="model_id"][value="browser-test-model"]')
@@ -2020,7 +2052,7 @@ def test_lmstudio_responses_transport_can_be_selected_and_saved(
         model_management=ModelManagementSettings(automatic_loading=automatic_loading),
     )
     state.config.backends = replace(configuration, backends=(backend,))
-    browser_page.goto("/chats?dialog=backends")
+    _open_utility_page(browser_page, "/backends")
     browser_page.locator(f"#backend-settings-{backend.id} > summary").click()
     form = browser_page.locator(f'form[action="/settings/backends/{backend.id}/save"]')
     expect(form.locator('[name="automatic_loading"]')).to_have_count(0)
@@ -2046,7 +2078,7 @@ def test_lmstudio_responses_transport_can_be_selected_and_saved(
 def test_ollama_backend_can_be_added(browser_page: Page, browser_server: BrowserServer) -> None:
     from jouzetsu.backend_models import BackendKind
 
-    browser_page.goto("/chats?dialog=backends&tab=new")
+    _open_utility_page(browser_page, "/backends?tab=new")
     form = browser_page.get_by_test_id("add-backend-form")
     form.locator('[name="name"]').fill("Ollama")
     form.locator('[name="kind"]').select_option("ollama")
@@ -2059,7 +2091,7 @@ def test_ollama_backend_can_be_added(browser_page: Page, browser_server: Browser
         ConfigStore.for_paths(browser_server.state.config.paths).load().backends.backend(backend.id).base_url
         == "http://127.0.0.1:11434"
     )
-    browser_page.get_by_test_id(f"backends-dialog-{backend.id}-tab").click()
+    browser_page.get_by_test_id(f"backends-settings-{backend.id}-tab").click()
     browser_page.locator(f"#backend-settings-{backend.id} > summary").click()
     settings = browser_page.locator(f'form[action="/settings/backends/{backend.id}/save"]')
     settings.locator('[name="ollama_idle_unload_minutes"]').fill("12")
@@ -2076,7 +2108,7 @@ def test_ollama_backend_can_be_added(browser_page: Page, browser_server: Browser
 
 
 @pytest.mark.parametrize("viewport_width", [960, 390])
-def test_model_download_progress_survives_dialog_close_and_dirty_forms(
+def test_model_download_progress_survives_page_navigation_and_dirty_forms(
     browser_page: Page,
     browser_server: BrowserServer,
     monkeypatch: pytest.MonkeyPatch,
@@ -2121,7 +2153,7 @@ def test_model_download_progress_survives_dialog_close_and_dirty_forms(
     browser_page.set_viewport_size({"width": viewport_width, "height": 844})
     backend = browser_server.state.config.backends.backends[0]
     try:
-        browser_page.goto("/chats?dialog=backends")
+        _open_utility_page(browser_page, "/backends")
         browser_page.get_by_text("Download model from Hugging Face", exact=True).click()
         source = browser_page.get_by_role("textbox", name="Hugging Face repository")
         source.fill("https://huggingface.co/owner/model-GGUF")
@@ -2140,10 +2172,10 @@ def test_model_download_progress_survives_dialog_close_and_dirty_forms(
         expect(status.get_by_role("progressbar")).to_have_attribute("value", str(512 * 1024**2))
         expect(status.get_by_role("button", name="Cancel download")).to_be_visible()
         expect(quantization).to_have_value("Q8_0")
-        browser_page.get_by_test_id("backends-dialog-close-button").click()
-        browser_page.get_by_test_id("open-nav-button").click()
-        browser_page.get_by_test_id("backends-button").click()
+        browser_page.get_by_role("link", name="Jouzetsu home", exact=True).click()
+        _open_homepage_utility(browser_page, "backends-button")
         expect(status).to_be_visible()
+        browser_page.get_by_text("Download model from Hugging Face", exact=True).click()
         source.fill(other_catalog.repository)
         fragment_requests: list[str] = []
         browser_page.on(
@@ -2152,7 +2184,6 @@ def test_model_download_progress_survives_dialog_close_and_dirty_forms(
         downloads.advance.set()
         expect(status.get_by_role("progressbar")).to_have_attribute("value", str(1024**3))
         assert fragment_requests and all("/fragments/backends" in url for url in fragment_requests)
-        expect(quantization).to_have_value("Q8_0")
         browser_page.screenshot(path=str(tmp_path / "downloads.png"))
         downloads.complete.set()
         expect(status.locator("[data-download-phase]")).to_have_attribute("data-download-phase", "completed")
@@ -2160,7 +2191,7 @@ def test_model_download_progress_survives_dialog_close_and_dirty_forms(
         expect(browser_page.get_by_role("button", name="Download model", exact=True)).to_be_enabled()
         assert downloads.requests == [ModelDownloadRequest(catalog.repository, "Q8_0")]
         assert browser_server.state.inference.model_download(backend.id) is not None
-        assert browser_page.locator("#backends-dialog").evaluate(
+        assert browser_page.locator("#backends-settings").evaluate(
             "element => element.scrollWidth <= element.clientWidth"
         )
         token = browser_page.locator("[data-csrf-token]").get_attribute("data-csrf-token")
@@ -2190,7 +2221,7 @@ def test_ollama_model_management_controls_are_visible(browser_page: Page, browse
     config = state.config.backends
     backend = replace(config.backends[0], kind=BackendKind.OLLAMA)
     state.config.backends = replace(config, backends=(backend,))
-    browser_page.goto("/chats?dialog=backends")
+    _open_utility_page(browser_page, "/backends")
     browser_page.get_by_role("button", name="Configure Browser test model", exact=True).click()
     model_form = browser_page.locator("dialog[data-model-dialog][open]")
     expect(model_form.get_by_text("Load state unknown")).to_be_visible()
@@ -2214,7 +2245,7 @@ def test_unknown_reasoning_capabilities_do_not_erase_model_default(
         models=(model, *backend.models[1:]),
     )
     state.config.backends = replace(configuration, backends=(configured,))
-    browser_page.goto("/chats?dialog=backends")
+    _open_utility_page(browser_page, "/backends")
     browser_page.get_by_role("button", name="Configure Browser test model", exact=True).click()
     form = browser_page.locator(f'#backend-{backend.id} form[action$="/alias"]').filter(
         has=browser_page.locator('input[name="model_id"][value="browser-test-model"]')
@@ -2289,10 +2320,8 @@ def test_capability_badges_render_and_follow_the_selected_model(
             .append(createIcon('fim'));
     }""")
     _expect_icons_painted(browser_page)
-    browser_page.goto("/chats?dialog=global")
-    browser_page.get_by_test_id("global-settings-dialog-close-button").click()
-    browser_page.get_by_test_id("open-nav-button").click()
-    browser_page.get_by_test_id("backends-button").click()
+    browser_page.goto("/")
+    _open_homepage_utility(browser_page, "backends-button")
     backend_editor = browser_page.locator(f"#backend-{backend.id}")
     backend_editor.locator("summary", has_text="Backend settings").click()
     default_picker = browser_page.get_by_test_id(f"backend-model-{backend.id}")
@@ -2416,9 +2445,10 @@ def test_backend_model_picker_survives_configuration_refresh(
     """A dialog refresh retains focus, the popup, and any unsaved default model."""
 
     backend = browser_server.state.config.backends.backends[0]
-    browser_page.goto("/chats?dialog=backends")
+    _open_utility_page(browser_page, "/backends")
     browser_page.locator(f"#backend-settings-{backend.id} > summary").click()
     picker = browser_page.get_by_test_id(f"backend-model-{backend.id}")
+    browser_page.evaluate("window.originalBackends = document.getElementById('backends-settings')")
     options = browser_page.locator(f"#backend-model-{backend.id}-options")
     picker.click()
     if unsaved:
@@ -2438,11 +2468,7 @@ def test_backend_model_picker_survives_configuration_refresh(
     }""")
         == 200
     )
-    browser_page.wait_for_function("""() => {
-        const dialog = document.getElementById('global-settings-dialog');
-        return document.getElementById('backends-dialog').open && dialog.querySelector('textarea[name="system_prompt"]')
-            .value === 'Changed in the background';
-    }""")
+    browser_page.wait_for_function("() => document.getElementById('backends-settings') !== window.originalBackends")
     expect(picker).to_be_focused()
     expect(picker).to_have_attribute("aria-expanded", "true")
     expect(options).to_be_visible()
@@ -2503,7 +2529,7 @@ def test_model_picker_fits_its_scroll_container(
         browser_page.get_by_test_id("open-settings-button").click()
         picker = browser_page.get_by_test_id("active-chat-model")
     else:
-        browser_page.goto("/chats?dialog=backends")
+        _open_utility_page(browser_page, "/backends")
         browser_page.locator(f"#backend-settings-{backend.id} > summary").click()
         picker = browser_page.get_by_test_id(f"backend-model-{backend.id}")
     picker.evaluate("element => element.scrollIntoView({block: 'end'})")
@@ -2512,7 +2538,7 @@ def test_model_picker_fits_its_scroll_container(
     expect(options).to_be_visible()
     assert options.evaluate("""element => {
         const bounds = element.getBoundingClientRect();
-        const container = element.closest('.jouzetsu-panel-content, dialog');
+        const container = element.closest('.jouzetsu-panel-content, dialog, .jouzetsu-utility-main');
         const clip = container.getBoundingClientRect();
         return bounds.top >= Math.max(0, clip.top)
             && bounds.bottom <= Math.min(innerHeight, clip.bottom);
@@ -2579,7 +2605,7 @@ def test_phosphor_icons_render_and_continue_keeps_its_armed_variant(
 def test_dynamically_added_controls_use_the_same_phosphor_sprite(
     browser_page: Page,
 ) -> None:
-    browser_page.goto("/chats?dialog=global")
+    _open_utility_page(browser_page, "/settings")
     details = browser_page.get_by_test_id("spelling-replacements-details")
     details.locator("summary").click()
     original = details.locator(".jouzetsu-spelling-arrow use").first.get_attribute("href")
@@ -2603,7 +2629,7 @@ def test_phosphor_access_and_error_icons_preserve_their_behaviour(
     browser_page.goto("/access/denied")
     expect(browser_page.locator(".jouzetsu-access-icon use")).to_have_attribute("href", re.compile(r"#lock$"))
     _expect_icons_painted(browser_page)
-    browser_page.goto("/chats?dialog=access&error=Example%20error")
+    _open_utility_page(browser_page, "/access?error=Example%20error")
     _expect_icons_painted(browser_page)
     expect(browser_page.locator(".jouzetsu-dialog-feedback .jouzetsu-error-icon")).to_be_visible()
     card = browser_page.locator(".jouzetsu-device-card").first
@@ -2671,9 +2697,9 @@ def test_every_message_action_icon_uses_its_configured_colour(
         == 200
     )
     assert state.config.ui.message_action_style is MessageActionStyle.SEMANTIC
-    browser_page.get_by_test_id("open-nav-button").click()
-    browser_page.get_by_test_id("global-settings-button").click()
-    browser_page.get_by_test_id("global-settings-dialog-appearance-tab").click()
+    browser_page.goto("/")
+    _open_homepage_utility(browser_page, "global-settings-button")
+    browser_page.get_by_test_id("global-settings-appearance-tab").click()
     expect(browser_page.get_by_test_id("message-action-style")).to_have_value("semantic")
 
 
@@ -2709,14 +2735,14 @@ def test_rejected_shift_click_does_not_change_the_next_keyboard_send(
 
 def test_backend_controls_are_usable_on_mobile(browser_page: Page) -> None:
     browser_page.set_viewport_size({"width": 390, "height": 844})
-    browser_page.goto("/chats?dialog=backends&tab=new")
+    _open_utility_page(browser_page, "/backends?tab=new")
     form = browser_page.get_by_test_id("add-backend-form")
     expect(form).to_be_visible()
     form.locator('[name="name"]').fill("Second local")
     form.locator('[name="base_url"]').fill("http://localhost:9000/v1")
     with browser_page.expect_navigation():
         form.get_by_role("button", name="Add backend").click()
-    expect(browser_page.locator("#backends-dialog")).to_be_visible()
+    expect(browser_page.locator("#backends-settings")).to_be_visible()
     expect(browser_page.get_by_role("tab", name="Second local", exact=False)).to_be_visible()
 
 
@@ -2727,8 +2753,10 @@ def test_missing_model_icons_and_refresh_feedback_recover(
     descriptors = browser_server.client.descriptors
     browser_server.client.descriptors = ()
     browser_page.set_viewport_size({"width": width, "height": 844})
-    browser_page.goto("/chats?dialog=backends")
-    dialog = browser_page.locator("#backends-dialog")
+    _open_utility_page(browser_page, "/backends")
+    dialog = browser_page.locator("#backends-settings")
+    chat_page = browser_page.context.new_page()
+    _open_chat_page(chat_page)
     refresh = dialog.get_by_role("button", name="Refresh models", exact=True)
     expect(refresh).to_have_attribute("title", "Refresh models")
     expect(refresh).to_have_text("")
@@ -2739,8 +2767,8 @@ def test_missing_model_icons_and_refresh_feedback_recover(
     warnings = dialog.locator('.jouzetsu-model-grid [data-model-availability="unavailable"]')
     expect(warnings).to_have_count(2)
     expect(warnings.first).to_have_attribute("title", "Model unavailable. Refresh models or choose another.")
-    expect(browser_page.locator('#composer-status [data-model-availability="unavailable"]')).to_have_count(1)
-    expect(browser_page.locator("#composer-status [data-composer-status-state]")).to_have_text("Missing")
+    expect(chat_page.locator('#composer-status [data-model-availability="unavailable"]')).to_have_count(1)
+    expect(chat_page.locator("#composer-status [data-composer-status-state]")).to_have_text("Missing")
     assert browser_page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     browser_page.screenshot(path=tmp_path / f"missing-models-{width}.png", full_page=True)
     browser_server.client.descriptors = descriptors
@@ -2755,17 +2783,21 @@ def test_missing_model_icons_and_refresh_feedback_recover(
         browser_server.state.config.backends.backends[0].id,
     )
     expect(warnings).to_have_count(0)
-    expect(browser_page.locator("#composer-status [data-model-availability]")).to_have_count(0)
+    expect(chat_page.locator("#composer-status [data-model-availability]")).to_have_count(0)
     expect(dialog.locator("[data-backend-inventory]")).to_have_attribute("title", "Connected · 2 models")
     refresh.click()
     expect(dialog.locator("[data-dialog-feedback]").first).to_have_text("Connected · 2 models")
+    chat_page.close()
 
 
-def test_backends_menu_and_connection_tabs(browser_page: Page) -> None:
-    _open_chat_page(browser_page)
-    browser_page.get_by_test_id("open-nav-button").click()
-    browser_page.get_by_test_id("backends-button").click()
-    dialog = browser_page.locator("#backends-dialog")
+@pytest.mark.parametrize("viewport_width", [390, 960])
+def test_homepage_utilities_and_backend_connection_tabs(browser_page: Page, viewport_width: int) -> None:
+    browser_page.set_viewport_size({"width": viewport_width, "height": 844})
+    browser_page.goto("/")
+    expect(browser_page.get_by_test_id("launch-chats-link")).to_be_visible()
+    expect(browser_page.get_by_test_id("launch-characters-link")).to_be_visible()
+    _open_homepage_utility(browser_page, "backends-button")
+    dialog = browser_page.locator("#backends-settings")
     expect(dialog).to_be_visible()
     expect(dialog.locator(".jouzetsu-backend-default-form")).to_have_css("display", "grid")
     tabs = dialog.get_by_role("tab")
@@ -2781,6 +2813,7 @@ def test_backends_menu_and_connection_tabs(browser_page: Page) -> None:
     form.locator('[name="base_url"]').fill("http://localhost:9000/v1")
     with browser_page.expect_navigation():
         form.get_by_role("button", name="Add backend").click()
+    assert browser_page.url.split("?", maxsplit=1)[0].endswith("/backends")
     second = dialog.get_by_role("tab", name="Second connection", exact=False)
     expect(second).to_have_attribute("aria-selected", "true")
     expect(dialog.get_by_role("tab")).to_have_count(3)
@@ -2788,10 +2821,48 @@ def test_backends_menu_and_connection_tabs(browser_page: Page) -> None:
     second.press("Home")
     expect(dialog.get_by_role("tab").first).to_have_attribute("aria-selected", "true")
     expect(dialog.get_by_role("tab").first).to_be_focused()
-    browser_page.get_by_test_id("backends-dialog-close-button").click()
-    browser_page.get_by_test_id("open-nav-button").click()
-    browser_page.get_by_test_id("global-settings-button").click()
-    expect(browser_page.locator('#global-settings-dialog [role="tab"]')).to_have_text(["Behaviour", "Appearance"])
+    browser_page.get_by_role("link", name="Jouzetsu home", exact=True).click()
+    _open_homepage_utility(browser_page, "global-settings-button")
+    expect(browser_page.locator('#global-settings [role="tab"]')).to_have_text(["Behaviour", "Appearance"])
+
+
+@pytest.mark.parametrize("viewport_width", [390, 1280])
+@pytest.mark.parametrize(
+    "path, active, default", [("/settings", "appearance", "behaviour"), ("/access", "logs", "access")]
+)
+def test_utility_tabs_survive_reload_and_browser_history(
+    browser_page: Page, browser_server: BrowserServer, viewport_width: int, path: str, active: str, default: str
+) -> None:
+    browser_page.set_viewport_size({"width": viewport_width, "height": 844})
+    _open_utility_page(browser_page, path)
+    settings = browser_page.locator("[data-utility-page]")
+    active_tab = settings.locator(f'[role="tab"][data-tab-name="{active}"]')
+    active_tab.click()
+    expect(browser_page).to_have_url(f"{browser_server.base_url}{path}?tab={active}")
+    browser_page.reload()
+    expect(active_tab).to_have_attribute("aria-selected", "true")
+    settings.locator(f'[role="tab"][data-tab-name="{default}"]').click()
+    browser_page.go_back()
+    expect(active_tab).to_have_attribute("aria-selected", "true")
+    expect(browser_page).to_have_url(f"{browser_server.base_url}{path}?tab={active}")
+    expect(browser_page.locator("dialog[open]")).to_have_count(0)
+    browser_page.get_by_role("link", name="Jouzetsu home", exact=True).click()
+    expect(browser_page.get_by_test_id("launch-chats-link")).to_be_visible()
+    browser_page.go_back()
+    expect(active_tab).to_have_attribute("aria-selected", "true")
+
+
+@pytest.mark.parametrize("path", ["/settings", "/backends", "/access"])
+def test_unknown_utility_tab_replaces_the_url_with_the_selected_tab(
+    browser_page: Page, browser_server: BrowserServer, path: str
+) -> None:
+    browser_page.add_init_script("window.initialHistoryLength = history.length;")
+    _open_utility_page(browser_page, f"{path}?tab=unknown#page-section")
+    selected = browser_page.locator('[data-utility-page] [role="tab"][aria-selected="true"][data-tab-name]')
+    name = selected.get_attribute("data-tab-name")
+    assert name
+    expect(browser_page).to_have_url(f"{browser_server.base_url}{path}?tab={name}#page-section")
+    assert browser_page.evaluate("history.length === window.initialHistoryLength")
 
 
 @pytest.mark.parametrize("viewport_width", [390, 1280])
@@ -2803,8 +2874,8 @@ def test_model_dialog_preserves_edits_and_cancel_discards_them(
 ) -> None:
     browser_page.set_viewport_size({"width": viewport_width, "height": 844})
     backend = browser_server.state.config.backends.backends[0]
-    browser_page.goto("/chats?dialog=backends")
-    parent = browser_page.locator("#backends-dialog")
+    _open_utility_page(browser_page, "/backends")
+    parent = browser_page.locator("#backends-settings")
     card = parent.locator('[data-model-card="browser-test-model"]')
     expect(card.get_by_role("button")).to_have_count(1)
     expect(card.locator(".jouzetsu-model-identifier")).to_have_count(0)
@@ -2814,7 +2885,7 @@ def test_model_dialog_preserves_edits_and_cancel_discards_them(
     dialog = browser_page.locator("dialog[data-model-dialog][open]")
     alias = dialog.locator('input[name="alias"]')
     alias.fill("Unfinished alias")
-    browser_page.evaluate("window.originalBackends = document.getElementById('backends-dialog')")
+    browser_page.evaluate("window.originalBackends = document.getElementById('backends-settings')")
     token = browser_page.locator("[data-csrf-token]").get_attribute("data-csrf-token")
     assert token is not None
     response = browser_page.request.post(
@@ -2823,7 +2894,7 @@ def test_model_dialog_preserves_edits_and_cancel_discards_them(
         form={"system_prompt": "Refresh while editing a model"},
     )
     assert response.ok
-    browser_page.wait_for_function("() => document.getElementById('backends-dialog') !== window.originalBackends")
+    browser_page.wait_for_function("() => document.getElementById('backends-settings') !== window.originalBackends")
     expect(dialog).to_be_visible()
     expect(alias).to_have_value("Unfinished alias")
     expect(alias).to_be_focused()
@@ -2872,7 +2943,7 @@ def test_model_dialog_deletion_requires_confirmation_and_updates_models(
     state = browser_server.state
     backend = state.config.backends.backends[0]
     browser_page.set_viewport_size({"width": width, "height": 800})
-    browser_page.goto("/chats?dialog=backends")
+    _open_utility_page(browser_page, "/backends")
     with browser_page.expect_response(f"**/settings/backends/{backend.id}/test"):
         browser_page.get_by_role("button", name="Refresh models", exact=True).click()
     card = browser_page.locator('[data-model-card="browser-test-model"]')
@@ -2903,7 +2974,7 @@ def test_model_dialog_deletion_requires_confirmation_and_updates_models(
         button.click()
     assert response.value.status == 200
     expect(dialog).to_have_count(0)
-    expect(browser_page.locator("#backends-dialog")).to_be_visible()
+    expect(browser_page.locator("#backends-settings")).to_be_visible()
     expect(card).to_have_count(0)
     expect(browser_page.locator('[data-model-card="text-model"]')).to_be_visible()
     model_deletion.delete_model.assert_awaited_once_with("browser-test-model")
@@ -2915,7 +2986,7 @@ def test_failed_model_deletion_preserves_dialog_edits(
 ) -> None:
     backend = browser_server.state.config.backends.backends[0]
     model_deletion.delete_model.side_effect = ValueError("Model is busy")
-    browser_page.goto("/chats?dialog=backends")
+    _open_utility_page(browser_page, "/backends")
     browser_page.get_by_role("button", name="Configure Browser test model", exact=True).click()
     dialog = browser_page.locator("dialog[data-model-dialog][open]")
     alias = dialog.locator('input[name="alias"]')
@@ -2935,7 +3006,7 @@ def test_remote_model_deletion_preserves_unsaved_edits_until_the_dialog_closes(
     browser_page: Page, browser_server: BrowserServer, model_deletion: AsyncMock
 ) -> None:
     backend = browser_server.state.config.backends.backends[0]
-    browser_page.goto("/chats?dialog=backends")
+    _open_utility_page(browser_page, "/backends")
     card = browser_page.locator('[data-model-card="browser-test-model"]')
     card.get_by_role("button", name="Configure Browser test model", exact=True).click()
     dialog = browser_page.locator("dialog[data-model-dialog][open]")
@@ -2989,7 +3060,7 @@ def test_only_loaded_models_have_an_unload_action_on_the_card(
         )
 
     monkeypatch.setattr(browser_server.client, "discover_models", discover_models)
-    browser_page.goto("/chats?dialog=backends")
+    _open_utility_page(browser_page, "/backends")
     cards = browser_page.locator(".jouzetsu-model-grid")
     expect(cards.locator(".jouzetsu-model-load-state")).to_have_count(0)
     expect(cards.get_by_role("button", name="Unload", exact=True)).to_have_count(0)
@@ -3034,7 +3105,7 @@ def test_default_model_action_preserves_sampling_and_existing_chat_profile(
     state = browser_server.state
     backend = state.config.backends.backends[0]
     profile = state.chats[0].inference.selected_profile
-    browser_page.goto("/chats?dialog=backends")
+    _open_utility_page(browser_page, "/backends")
     browser_page.get_by_role("button", name="Configure Text model", exact=True).click()
     dialog = browser_page.locator("dialog[data-model-dialog][open]")
     alias = dialog.locator('input[name="alias"]')
@@ -3069,7 +3140,7 @@ def test_backend_action_progress_and_errors_survive_live_refresh(
     )
     state.config.backends = replace(state.config.backends, backends=(backend,))
     browser_server.client.native = True
-    browser_page.goto("/chats?dialog=backends")
+    _open_utility_page(browser_page, "/backends")
     browser_page.get_by_role("button", name="Configure Browser test model", exact=True).click()
     dialog = browser_page.locator("dialog[data-model-dialog][open]")
     alias = dialog.locator('input[name="alias"]')
@@ -3084,7 +3155,7 @@ def test_backend_action_progress_and_errors_survive_live_refresh(
     dialog.get_by_role("button", name="Load", exact=True).click()
     expect(dialog.get_by_role("button", name="Loading…", exact=True)).to_be_disabled()
     expect(dialog.get_by_role("button", name="Unload", exact=True)).to_be_disabled()
-    browser_page.evaluate("window.originalBackends = document.getElementById('backends-dialog')")
+    browser_page.evaluate("window.originalBackends = document.getElementById('backends-settings')")
     token = browser_page.locator("[data-csrf-token]").get_attribute("data-csrf-token")
     assert token is not None
     assert browser_page.request.post(
@@ -3092,7 +3163,7 @@ def test_backend_action_progress_and_errors_survive_live_refresh(
         headers={"X-Jouzetsu-CSRF": token},
         form={"system_prompt": "Refresh during a model operation"},
     ).ok
-    browser_page.wait_for_function("() => document.getElementById('backends-dialog') !== window.originalBackends")
+    browser_page.wait_for_function("() => document.getElementById('backends-settings') !== window.originalBackends")
     expect(dialog.get_by_role("button", name="Loading…", exact=True)).to_be_disabled()
     expect(dialog.get_by_role("button", name="Unload", exact=True)).to_be_disabled()
     assert len(pending) == 1
@@ -3118,7 +3189,7 @@ def test_backend_action_progress_and_errors_survive_live_refresh(
 
 @pytest.mark.parametrize("viewport_width", [390, 1280])
 def test_backend_header_and_new_tab_remain_reachable(
-    browser_page: Page, browser_server: BrowserServer, viewport_width: int
+    browser_page: Page, browser_server: BrowserServer, viewport_width: int, tmp_path: Path
 ) -> None:
     backend = browser_server.state.config.backends.backends[0]
     _set_browser_models(
@@ -3129,9 +3200,9 @@ def test_backend_header_and_new_tab_remain_reachable(
         ),
     )
     browser_page.set_viewport_size({"width": viewport_width, "height": 600})
-    browser_page.goto("/chats?dialog=backends")
+    _open_utility_page(browser_page, "/backends")
     _add_browser_backends(browser_page, 5)
-    dialog = browser_page.locator("#backends-dialog")
+    dialog = browser_page.locator("#backends-settings")
     expect(dialog.get_by_role("tab")).to_have_count(7)
     new_tab = dialog.get_by_role("tab", name="+ New Backend", exact=True)
     assert new_tab.evaluate("""element => {
@@ -3139,18 +3210,31 @@ def test_backend_header_and_new_tab_remain_reachable(
         const list = element.closest('[role=tablist]').getBoundingClientRect();
         return tab.left >= list.left && tab.right <= list.right + 1;
     }""")
-    dialog.evaluate("element => { element.scrollTop = element.scrollHeight; }")
-    close = browser_page.get_by_test_id("backends-dialog-close-button")
-    expect(close).to_be_in_viewport()
+    browser_page.evaluate("() => document.fonts.ready")
+    for position in ("middle", "end"):
+        header_gap = browser_page.evaluate(
+            """position => {
+            const main = document.getElementById('utility-main');
+            main.scrollTop = position === 'middle' ? 120 : main.scrollHeight;
+            const header = document.querySelector('#backends-settings > .jouzetsu-modal-card > .jouzetsu-dialog-header');
+            return header.getBoundingClientRect().top - main.getBoundingClientRect().top - main.clientTop;
+        }""",
+            position,
+        )
+        _wait_for_animation_frames(browser_page)
+        browser_page.screenshot(path=str(tmp_path / f"backends-scrolled-{position}.png"), animations="disabled")
+        assert abs(header_gap) <= 1, f"Content can paint in the {header_gap}px gap above the sticky header"
+    home = browser_page.get_by_role("link", name="Jouzetsu home", exact=True)
+    expect(home).to_be_in_viewport()
     expect(new_tab).to_be_in_viewport()
-    assert close.evaluate("""element => {
+    assert home.evaluate("""element => {
         const bounds = element.getBoundingClientRect();
         return element.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
     }""")
     new_tab.click()
     expect(browser_page.get_by_test_id("add-backend-form")).to_be_visible()
-    close.click()
-    expect(dialog).to_be_hidden()
+    home.click()
+    expect(browser_page.get_by_test_id("launch-chats-link")).to_be_visible()
 
 
 @pytest.mark.parametrize(
@@ -3164,7 +3248,7 @@ def test_backend_header_and_new_tab_remain_reachable(
 def test_backend_type_updates_hints_without_overwriting_entered_values(
     browser_page: Page, kind: str, example: str
 ) -> None:
-    browser_page.goto("/chats?dialog=backends&tab=new")
+    _open_utility_page(browser_page, "/backends?tab=new")
     form = browser_page.get_by_test_id("add-backend-form")
     name = form.get_by_role("textbox", name="Name", exact=True)
     url = form.get_by_role("textbox", name="API base URL", exact=True)
@@ -3182,7 +3266,7 @@ def test_default_backend_can_be_saved_repeatedly_without_background_events(
     browser_page: Page, browser_server: BrowserServer
 ) -> None:
     browser_page.add_init_script("delete window.EventSource;")
-    browser_page.goto("/chats?dialog=backends")
+    _open_utility_page(browser_page, "/backends")
     form = browser_page.locator(".jouzetsu-backend-default-form")
     selection = form.get_by_role("combobox")
     for backend_id in ("", browser_server.state.config.backends.backends[0].id):
@@ -3198,7 +3282,7 @@ def test_model_default_action_cannot_silently_overwrite_dirty_backend_defaults(
     browser_page: Page, browser_server: BrowserServer
 ) -> None:
     backend = browser_server.state.config.backends.backends[0]
-    browser_page.goto("/chats?dialog=backends")
+    _open_utility_page(browser_page, "/backends")
     settings = browser_page.locator(f"#backend-settings-{backend.id}")
     settings.get_by_text("Backend settings", exact=True).click()
     settings.get_by_role("textbox", name="Name", exact=True).fill("Unsaved name")
@@ -3218,13 +3302,13 @@ def test_backend_tab_scroll_survives_live_refresh(
     browser_page: Page,
 ) -> None:
     browser_page.set_viewport_size({"width": 390, "height": 844})
-    browser_page.goto("/chats?dialog=backends")
+    _open_utility_page(browser_page, "/backends")
     _add_browser_backends(browser_page, 8)
-    expect(browser_page.locator("#backends-dialog [role=tab]")).to_have_count(10)
-    tabs = browser_page.locator("#backends-dialog [role=tablist]")
+    expect(browser_page.locator("#backends-settings [role=tab]")).to_have_count(10)
+    tabs = browser_page.locator("#backends-settings [role=tablist]")
     expected_scroll: float = tabs.evaluate("element => { element.scrollLeft = 120; return element.scrollLeft; }")
     assert expected_scroll > 0
-    browser_page.evaluate("window.originalBackends = document.getElementById('backends-dialog')")
+    browser_page.evaluate("window.originalBackends = document.getElementById('backends-settings')")
     token = browser_page.locator("[data-csrf-token]").get_attribute("data-csrf-token")
     assert token is not None
     assert browser_page.request.post(
@@ -3232,20 +3316,20 @@ def test_backend_tab_scroll_survives_live_refresh(
         headers={"X-Jouzetsu-CSRF": token},
         form={"system_prompt": "Refresh while browsing backend tabs"},
     ).ok
-    browser_page.wait_for_function("() => document.getElementById('backends-dialog') !== window.originalBackends")
+    browser_page.wait_for_function("() => document.getElementById('backends-settings') !== window.originalBackends")
     assert abs(tabs.evaluate("element => element.scrollLeft") - expected_scroll) <= 1
 
 
 def test_removing_backend_discards_only_its_own_unsaved_edits(
     browser_page: Page, browser_server: BrowserServer
 ) -> None:
-    browser_page.goto("/chats?dialog=backends")
+    _open_utility_page(browser_page, "/backends")
     _add_browser_backends(browser_page, 1)
-    dialog = browser_page.locator("#backends-dialog")
+    dialog = browser_page.locator("#backends-settings")
     expect(dialog.get_by_role("tab")).to_have_count(3)
     retained, target = browser_server.state.config.backends.backends
     for backend in (retained, target):
-        dialog.get_by_test_id(f"backends-dialog-{backend.id}-tab").click()
+        dialog.get_by_test_id(f"backends-settings-{backend.id}-tab").click()
         settings = browser_page.locator(f"#backend-settings-{backend.id}")
         settings.get_by_text("Backend settings", exact=True).click()
         settings.get_by_role("textbox", name="Name", exact=True).fill(f"Unsaved {backend.name}")
@@ -3255,8 +3339,9 @@ def test_removing_backend_discards_only_its_own_unsaved_edits(
             "button", name="Remove backend", exact=True
         ).click()
     assert removed.value.ok, removed.value.text()
-    expect(dialog.get_by_test_id(f"backends-dialog-{target.id}-tab")).to_have_count(0)
+    expect(dialog.get_by_test_id(f"backends-settings-{target.id}-tab")).to_have_count(0)
     expect(dialog.get_by_role("tab")).to_have_count(2)
+    expect(browser_page).to_have_url(f"{browser_server.base_url}/backends?tab={retained.id}")
     expect(browser_page.locator(f'#backend-settings-{retained.id} input[name="name"]')).to_have_value(
         f"Unsaved {retained.name}"
     )
@@ -3315,6 +3400,11 @@ def test_rejected_attachment_stays_available_for_explicit_retry(
     retained = browser_page.locator('[data-failed-attachments="true"]')
     expect(retained.get_by_role("link", name="keep-this.png")).to_be_visible()
     assert not browser_server.state.chats[0].draft_images
+    browser_page.get_by_test_id("open-nav-button").click()
+    browser_page.get_by_role("link", name="Jouzetsu home", exact=True).click()
+    expect(browser_page).to_have_url(f"{browser_server.base_url}/chats/{browser_server.state.chats[0].id}")
+    expect(browser_page.locator("#notice-area")).to_contain_text("Retry or discard unsaved attachments")
+    expect(retained.get_by_role("link", name="keep-this.png")).to_be_visible()
     browser_page.unroute("**/chats/*/images")
     retained.get_by_role("button", name="Retry attachments", exact=True).click()
     expect(browser_page.get_by_test_id("remove-draft-image")).to_have_count(1)
@@ -3325,9 +3415,10 @@ def test_rejected_attachment_stays_available_for_explicit_retry(
 def test_incoming_settings_preserve_focused_unsaved_form(
     browser_page: Page, browser_server: BrowserServer, chromium_browser: Browser
 ) -> None:
-    browser_page.goto("/chats?dialog=global")
-    prompt = browser_page.locator('#global-settings-dialog textarea[name="system_prompt"]')
+    _open_utility_page(browser_page, "/settings")
+    prompt = browser_page.locator('#global-settings textarea[name="system_prompt"]')
     prompt.fill("Keep this unsaved prompt")
+    browser_page.evaluate("window.originalSettings = document.getElementById('global-settings')")
     context = chromium_browser.new_context(base_url=browser_server.base_url)
     other = context.new_page()
     try:
@@ -3338,7 +3429,7 @@ def test_incoming_settings_preserve_focused_unsaved_form(
             return response.status;
         }""")
         assert status == 200
-        browser_page.wait_for_function("() => document.querySelector('#global-settings-dialog').open")
+        browser_page.wait_for_function("() => document.getElementById('global-settings') !== window.originalSettings")
         expect(prompt).to_have_value("Keep this unsaved prompt")
         expect(prompt).to_be_focused()
         assert browser_server.state.config.generation.system_prompt == "Other saved prompt"
@@ -3763,12 +3854,11 @@ def test_delayed_send_acknowledgement_does_not_reverse_chat_navigation(
     assert not second.messages
 
 
-def test_refreshed_dialog_retains_backdrop_dismissal(browser_page: Page) -> None:
-    browser_page.goto("/chats?dialog=global")
-    browser_page.wait_for_function("() => document.getElementById('global-settings-dialog').open")
+def test_refreshed_settings_page_retains_home_navigation(browser_page: Page) -> None:
+    _open_utility_page(browser_page, "/settings")
     assert (
         browser_page.evaluate("""async () => {
-        window.originalDialog = document.getElementById('global-settings-dialog');
+        window.originalDialog = document.getElementById('global-settings');
         const token = document.querySelector('[data-csrf-token]').dataset.csrfToken;
         const response = await fetch('/settings/global/prompt', {method: 'POST',
             headers: {'X-Jouzetsu-CSRF': token, 'Content-Type': 'application/x-www-form-urlencoded'},
@@ -3777,12 +3867,278 @@ def test_refreshed_dialog_retains_backdrop_dismissal(browser_page: Page) -> None
     }""")
         == 200
     )
-    browser_page.wait_for_function("() => document.getElementById('global-settings-dialog') !== window.originalDialog")
-    expect(browser_page.locator('#global-settings-dialog textarea[name="system_prompt"]')).to_have_value(
-        "Refresh the dialog"
+    browser_page.wait_for_function("() => document.getElementById('global-settings') !== window.originalDialog")
+    expect(browser_page.locator('#global-settings textarea[name="system_prompt"]')).to_have_value("Refresh the dialog")
+    browser_page.get_by_role("link", name="Jouzetsu home", exact=True).click()
+    expect(browser_page.get_by_test_id("launch-chats-link")).to_be_visible()
+
+
+@pytest.mark.parametrize("pending", ["draft", "images"])
+def test_chat_home_navigation_waits_for_pending_changes(
+    browser_page: Page, browser_server: BrowserServer, pending: Literal["draft", "images"]
+) -> None:
+    _open_chat_page(browser_page)
+    chat = browser_server.state.chats[0]
+    browser_page.evaluate(
+        """pending => {
+            const original = window.fetch.bind(window);
+            const blocked = new Promise(resolve => { window.releasePendingChange = resolve; });
+            window.fetch = async (url, options) => {
+                if (new URL(url, location.href).pathname.endsWith(`/${pending}`)) {
+                    window.pendingChangeStarted = true;
+                    await blocked;
+                }
+                return original(url, options);
+            };
+        }""",
+        pending,
     )
-    browser_page.mouse.click(1, 1)
-    expect(browser_page.locator("#global-settings-dialog")).not_to_be_visible()
+    browser_page.get_by_test_id("message-input").fill("Keep my unsent draft")
+    if pending == "images":
+        browser_page.get_by_test_id("image-upload-input").set_input_files(
+            {"name": "pending.png", "mimeType": "image/png", "buffer": image_bytes()}
+        )
+    browser_page.wait_for_function("() => window.pendingChangeStarted === true")
+    browser_page.get_by_test_id("open-nav-button").click()
+    browser_page.get_by_role("link", name="Jouzetsu home", exact=True).click(no_wait_after=True)
+    _wait_for_animation_frames(browser_page)
+    expect(browser_page).to_have_url(f"{browser_server.base_url}/chats/{chat.id}")
+    with browser_page.expect_navigation(wait_until="load"):
+        browser_page.evaluate("window.releasePendingChange()")
+    expect(browser_page.get_by_test_id("launch-chats-link")).to_be_visible()
+    browser_page.goto(f"/chats/{chat.id}")
+    expect(browser_page.get_by_test_id("message-input")).to_have_value("Keep my unsent draft")
+    expect(browser_page.get_by_test_id("remove-draft-image")).to_have_count(int(pending == "images"))
+
+
+@pytest.mark.parametrize("with_image", [False, True])
+def test_home_navigation_saves_changes_added_while_waiting(
+    browser_page: Page, browser_server: BrowserServer, with_image: bool
+) -> None:
+    _open_chat_page(browser_page)
+    chat = browser_server.state.chats[0]
+    browser_page.evaluate("""() => {
+        const original = window.fetch.bind(window);
+        const initial = new Promise(resolve => { window.releaseInitialSave = resolve; });
+        const latest = new Promise(resolve => { window.releaseLatestChanges = resolve; });
+        window.fetch = async (url, options) => {
+            const path = new URL(url, location.href).pathname;
+            if (path === '/chat/draft') {
+                const first = new URLSearchParams(options.body).get('draft') === 'Initial draft';
+                if (first) { window.initialSaveStarted = true; await initial; }
+                else { window.latestSaveStarted = true; await latest; }
+            } else if (path.endsWith('/images')) await latest;
+            return original(url, options);
+        };
+    }""")
+    browser_page.get_by_test_id("message-input").fill("Initial draft")
+    browser_page.get_by_test_id("open-nav-button").click()
+    browser_page.get_by_role("link", name="Jouzetsu home", exact=True).click()
+    browser_page.wait_for_function("() => window.initialSaveStarted === true")
+    browser_page.get_by_role("button", name="Close chats", exact=True).click()
+    browser_page.get_by_test_id("message-input").fill("Latest draft")
+    if with_image:
+        browser_page.get_by_test_id("image-upload-input").set_input_files(
+            {"name": "latest.png", "mimeType": "image/png", "buffer": image_bytes()}
+        )
+    browser_page.evaluate("window.releaseInitialSave()")
+    browser_page.wait_for_function("() => window.latestSaveStarted === true")
+    _wait_for_animation_frames(browser_page)
+    expect(browser_page).to_have_url(f"{browser_server.base_url}/chats/{chat.id}")
+    with browser_page.expect_navigation(wait_until="load"):
+        browser_page.evaluate("window.releaseLatestChanges()")
+    expect(browser_page.get_by_test_id("launch-chats-link")).to_be_visible()
+    browser_page.goto(f"/chats/{chat.id}")
+    expect(browser_page.get_by_test_id("message-input")).to_have_value("Latest draft")
+    expect(browser_page.get_by_test_id("remove-draft-image")).to_have_count(int(with_image))
+
+
+def test_draft_preservation_rejects_a_missing_composer(browser_page: Page) -> None:
+    _open_chat_page(browser_page)
+    result = browser_page.evaluate("""async () => {
+        const { DraftController } = await import('/static/app/drafts.js');
+        let draft = {chatId: 'missing-composer', value: 'Unsaved text', revision: 0};
+        let error = '';
+        const drafts = new DraftController(() => draft, message => { error = message; });
+        drafts.handleInput();
+        draft = null;
+        return {preserved: await drafts.preserve(), dirty: drafts.isDirty, error};
+    }""")
+    assert result == {"preserved": False, "dirty": True, "error": "Could not save the current draft"}
+
+
+def test_chat_home_navigation_retains_a_rejected_draft(browser_page: Page, browser_server: BrowserServer) -> None:
+    _open_chat_page(browser_page)
+    browser_page.route("**/chat/draft", lambda route: route.fulfill(status=409, body="Draft changed elsewhere"))
+    browser_page.get_by_test_id("message-input").fill("Keep my conflicting draft")
+    browser_page.get_by_test_id("open-nav-button").click()
+    browser_page.get_by_role("link", name="Jouzetsu home", exact=True).click()
+    expect(browser_page.locator("#notice-area")).to_contain_text("Draft changed elsewhere")
+    expect(browser_page).to_have_url(f"{browser_server.base_url}/chats/{browser_server.state.chats[0].id}")
+    browser_page.get_by_role("button", name="Close chats", exact=True).click()
+    expect(browser_page.get_by_test_id("message-input")).to_have_value("Keep my conflicting draft")
+
+
+def test_chat_home_link_supports_opening_a_new_tab(browser_page: Page, browser_server: BrowserServer) -> None:
+    _open_chat_page(browser_page)
+    browser_page.get_by_test_id("open-nav-button").click()
+    with browser_page.context.expect_page() as opened:
+        browser_page.get_by_role("link", name="Jouzetsu home", exact=True).click(modifiers=["ControlOrMeta"])
+    popup = opened.value
+    try:
+        expect(popup.get_by_test_id("launch-chats-link")).to_be_visible()
+        expect(browser_page).to_have_url(f"{browser_server.base_url}/chats/{browser_server.state.chats[0].id}")
+    finally:
+        popup.close()
+
+
+def test_access_refresh_preserves_selected_log_and_scroll(browser_page: Page, browser_server: BrowserServer) -> None:
+    log_directory = browser_server.state.config.log_directory
+    log_directory.mkdir(parents=True, exist_ok=True)
+    (log_directory / "middle.log").write_text("First log\n", encoding="utf-8")
+    (log_directory / "z-last.log").write_text("Line in selected log\n" * 2_000, encoding="utf-8")
+    _open_utility_page(browser_page, "/access?tab=logs")
+    selected = browser_page.get_by_role("tab", name="z-last.log", exact=True)
+    selected.click()
+    expect(selected).to_have_attribute("aria-selected", "true")
+    output = browser_page.get_by_role("tabpanel", name="z-last.log", exact=True).locator("pre")
+    output_id = output.get_attribute("id")
+    assert output_id
+    # A live update can replace the element between resolving a locator and running its callback.
+    assert (
+        browser_page.evaluate(
+            """id => {
+        const output = document.getElementById(id);
+        output.scrollTop = 123;
+        return output.scrollTop;
+    }""",
+            output_id,
+        )
+        == 123
+    )
+    # A newly discovered file changes the ordering without changing the selected file.
+    (log_directory / "a-new.log").write_text("New log\n", encoding="utf-8")
+    _refresh_utility_in_background(browser_page)
+    expect(selected).to_have_attribute("aria-selected", "true")
+    expect(output).to_be_visible()
+    assert browser_page.evaluate("id => document.getElementById(id).scrollTop", output_id) == 123
+    expect(browser_page).to_have_url(f"{browser_server.base_url}/access?tab=logs")
+
+
+def test_access_refresh_keeps_expansion_with_its_device(browser_page: Page, browser_server: BrowserServer) -> None:
+    devices = browser_server.state.config.access.devices
+    first, second = "dvc_expansionfirst", "dvc_expansionsecond"
+    devices[first] = DeviceAccessSettings(
+        access_allowed=True, label="First device", last_seen_at="2026-12-12T12:00:00Z"
+    )
+    devices[second] = DeviceAccessSettings(
+        access_allowed=True, label="Second device", last_seen_at="2026-12-11T12:00:00Z"
+    )
+    _open_utility_page(browser_page, "/access")
+    expanded = browser_page.get_by_test_id(f"device-card-toggle-{first}")
+    expanded.click()
+    devices[second].last_seen_at = "2026-12-13T12:00:00Z"
+    _refresh_utility_in_background(browser_page)
+    expect(expanded.locator("..")).to_have_js_property("open", True)
+    expect(browser_page.get_by_test_id(f"device-card-toggle-{second}").locator("..")).to_have_js_property("open", False)
+
+
+def test_utility_refresh_coalesces_overlapping_updates(browser_page: Page) -> None:
+    browser_page.add_init_script("delete window.EventSource;")
+    _open_utility_page(browser_page, "/settings")
+    expect(browser_page.locator("#global-settings")).to_be_visible()
+    result = browser_page.evaluate("""async () => {
+        const { ChatController } = await import('/static/app/chat.js');
+        const { PanelController } = await import('/static/app/panels.js');
+        const { NoticeController } = await import('/static/app/notices.js');
+        const controller = new ChatController({panels: new PanelController(), notices: new NoticeController()});
+        const original = window.fetch.bind(window);
+        let release;
+        const blocked = new Promise(resolve => { release = resolve; });
+        let requests = 0;
+        let inFlight = 0;
+        let maximumInFlight = 0;
+        window.fetch = async (url, options) => {
+            if (new URL(url, location.href).pathname !== '/fragments/global') return original(url, options);
+            const request = ++requests;
+            maximumInFlight = Math.max(maximumInFlight, ++inFlight);
+            try {
+                const response = await original(url, options);
+                if (request === 1) await blocked;
+                return response;
+            } finally { inFlight -= 1; }
+        };
+        try {
+            const first = controller.refreshSettings();
+            const burst = Array.from({length: 10}, () => controller.refreshSettings());
+            release();
+            await Promise.all([first, ...burst]);
+            return {requests, maximumInFlight, inFlight};
+        } finally { window.fetch = original; }
+    }""")
+    assert result == {"requests": 2, "maximumInFlight": 1, "inFlight": 0}
+
+
+@pytest.mark.parametrize("invalidate_pending", [False, True])
+def test_utility_refresh_updates_while_queued_and_discards_invalidated_snapshots(
+    browser_page: Page, invalidate_pending: bool
+) -> None:
+    browser_page.add_init_script("delete window.EventSource;")
+    _open_utility_page(browser_page, "/settings")
+    result = browser_page.evaluate(
+        """async invalidatePending => {
+        const { ChatController } = await import('/static/app/chat.js');
+        const { PanelController } = await import('/static/app/panels.js');
+        const { NoticeController } = await import('/static/app/notices.js');
+        const controller = new ChatController({panels: new PanelController(), notices: new NoticeController()});
+        const original = window.fetch.bind(window);
+        let releaseFirst;
+        let releaseSecond;
+        let releaseThird;
+        let secondStarted;
+        let thirdStarted;
+        const firstBlocked = new Promise(resolve => { releaseFirst = resolve; });
+        const secondBlocked = new Promise(resolve => { releaseSecond = resolve; });
+        const thirdBlocked = new Promise(resolve => { releaseThird = resolve; });
+        const nextStarted = new Promise(resolve => { secondStarted = resolve; });
+        const latestStarted = new Promise(resolve => { thirdStarted = resolve; });
+        let requests = 0;
+        window.fetch = async (url, options) => {
+            if (new URL(url, location.href).pathname !== '/fragments/global') return original(url, options);
+            const request = ++requests;
+            const response = await original(url, options);
+            const markup = await response.text();
+            if (request === 1) await firstBlocked;
+            else if (request === 2) { secondStarted(); await secondBlocked; }
+            else { thirdStarted(); await thirdBlocked; }
+            return new Response(markup.replace('id="global-settings"',
+                `id="global-settings" data-refresh-sequence="${request}"`));
+        };
+        try {
+            let pendingCompleted = false;
+            let queuedCompleted = false;
+            const pending = controller.refreshSettings().then(() => { pendingCompleted = true; });
+            const queued = controller.refreshSettings(invalidatePending).then(() => { queuedCompleted = true; });
+            releaseFirst();
+            await nextStarted;
+            const intermediate = document.getElementById('global-settings').dataset.refreshSequence || null;
+            const latest = controller.refreshSettings();
+            releaseSecond();
+            await latestStarted;
+            const completedBeforeLatest = pendingCompleted && queuedCompleted;
+            releaseThird();
+            await Promise.all([pending, queued, latest]);
+            return {intermediate, completedBeforeLatest,
+                final: document.getElementById('global-settings').dataset.refreshSequence};
+        } finally { window.fetch = original; }
+    }""",
+        invalidate_pending,
+    )
+    assert result == {
+        "intermediate": None if invalidate_pending else "1",
+        "completedBeforeLatest": True,
+        "final": "3",
+    }
 
 
 def test_storage_warning_survives_transient_notice_updates(browser_page: Page, browser_server: BrowserServer) -> None:
@@ -3877,7 +4233,7 @@ def test_appearance_changes_refresh_another_browsers_styles(
     other = context.new_page()
     other.set_default_timeout(_BROWSER_ACTION_TIMEOUT_MS)
     try:
-        other.goto("/chats?dialog=global&tab=appearance")
+        _open_utility_page(other, "/settings?tab=appearance")
         other.get_by_test_id("theme-user-accent-color").fill("#22bbdd")
         other.get_by_test_id("appearance-dark-mode").uncheck()
         with other.expect_navigation():
@@ -3898,7 +4254,7 @@ def test_two_browsers_reject_stale_backend_settings_without_losing_edits(
     other.set_default_timeout(_BROWSER_ACTION_TIMEOUT_MS)
     try:
         for page in (browser_page, other):
-            page.goto("/chats?dialog=backends")
+            page.goto("/backends")
             page.locator(f"#backend-settings-{configured.id} > summary").click()
         form_a = browser_page.locator(f'form[action="{path}"]')
         form_b = other.locator(f'form[action="{path}"]')
@@ -3908,12 +4264,12 @@ def test_two_browsers_reject_stale_backend_settings_without_losing_edits(
         with browser_page.expect_response(lambda response: response.url.endswith(path)) as accepted:
             form_a.get_by_role("button", name="Save backend", exact=True).click()
         assert accepted.value.status == 200
-        expect(other.get_by_test_id(f"backends-dialog-{configured.id}-tab")).to_contain_text("First browser saved")
+        expect(other.get_by_test_id(f"backends-settings-{configured.id}-tab")).to_contain_text("First browser saved")
         expect(form_b.locator('[name="backend_fingerprint"]')).to_have_value(token)
         with other.expect_response(lambda response: response.url.endswith(path)) as rejected:
             form_b.get_by_role("button", name="Save backend", exact=True).click()
         assert rejected.value.status == 409
-        expect(other.locator("#backends-dialog [data-dialog-feedback]").first).to_contain_text("changed elsewhere")
+        expect(other.locator("#backends-settings [data-dialog-feedback]").first).to_contain_text("changed elsewhere")
         expect(form_b.locator('[name="name"]')).to_have_value("Second browser unsaved")
         assert browser_server.state.config.backends.backend(configured.id).name == "First browser saved"
         loaded = ConfigStore.for_paths(browser_server.state.config.paths).load()

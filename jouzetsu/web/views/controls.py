@@ -4,8 +4,20 @@ from __future__ import annotations
 
 from typing import Literal
 
-from ..html import HTML, Button, Div, Form, Input, Label, Span
+from ..html import HTML, A, Button, Div, Form, Img, Input, Label, Span
 from .context import PageContext
+
+
+def render_workspace_brand(icon_url: str, *, home_link: bool = True) -> HTML:
+    """Render the shared workspace heading and optional homepage link."""
+
+    return (A if home_link else Div)(
+        Img(src=icon_url, alt="", cls="jouzetsu-workspace-brand-icon"),
+        Span("Jouzetsu", cls="jouzetsu-workspace-brand"),
+        href="/" if home_link else None,
+        aria_label="Jouzetsu home" if home_link else None,
+        cls="jouzetsu-workspace-brand-lockup",
+    )
 
 
 def count_label(count: int, noun: str) -> str:

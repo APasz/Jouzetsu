@@ -115,7 +115,5 @@ def navigation_view(state: AppState, context: PageContext, chat_id: str = "") ->
         selected_chat_id=chat_id,
         generating_chat_ids=frozenset(chat.id for chat in chats if state.is_generating(chat.id)),
         app_icon_url=app_icon_url(state.config.ui.icon_colors),
-        can_use_global_settings=context.decision.can_use_global_settings,
-        can_manage_access=context.decision.can_manage_access,
         current_device_label=(device.label or context.client_label) if device else None,
     )

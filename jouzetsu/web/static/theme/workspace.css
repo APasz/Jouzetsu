@@ -12,6 +12,7 @@
 }
 
 .jouzetsu-character-app,
+.jouzetsu-utility-app,
 .jouzetsu-launch-app {
     display: grid;
     grid-template-rows: auto minmax(0, 1fr);
@@ -29,7 +30,6 @@
 }
 
 .jouzetsu-workspace-brand-lockup,
-.jouzetsu-workspace-nav,
 .jouzetsu-character-editor-heading,
 .jouzetsu-character-editor-actions,
 .jouzetsu-character-library-header {
@@ -58,32 +58,37 @@
     text-transform: uppercase;
 }
 
-.jouzetsu-workspace-nav {
-    gap: 4px;
-}
-
-.jouzetsu-workspace-link {
-    min-height: 32px;
-    padding: 7px 10px;
-    color: var(--jouzetsu-app-text-muted);
-    font-size: 12px;
-    text-decoration: none;
-}
-
-.jouzetsu-workspace-link:hover,
-.jouzetsu-workspace-link:focus-visible,
-.jouzetsu-workspace-link.is-active {
-    background: var(--jouzetsu-app-surface-raised);
-    color: var(--jouzetsu-app-foreground);
-    outline: none;
-}
-
 .jouzetsu-launch-main {
     display: grid;
     min-height: 0;
     overflow-y: auto;
     padding: clamp(24px, 8vw, 96px) max(18px, env(safe-area-inset-right)) calc(30px + env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
     place-items: start center;
+}
+
+.jouzetsu-utility-main {
+    min-height: 0;
+    overflow: auto;
+    padding: 0 max(12px, env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+    scrollbar-gutter: stable;
+}
+
+.jouzetsu-utility-content {
+    width: min(100%, 1100px);
+    margin: 0 auto;
+    padding-top: 20px;
+}
+
+.jouzetsu-utility-content > .jouzetsu-modal-card {
+    padding: 0;
+}
+
+.jouzetsu-utility-title {
+    margin: 0;
+    color: var(--jouzetsu-app-foreground);
+    font-family: var(--jouzetsu-font-display);
+    font-size: clamp(26px, 4vw, 34px);
+    letter-spacing: 0.04em;
 }
 
 .jouzetsu-launch-content {
@@ -105,6 +110,21 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
+}
+
+.jouzetsu-launch-utilities {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin-top: 12px;
+}
+
+.jouzetsu-launch-utilities > .jouzetsu-section-title {
+    margin: 0;
+}
+
+.jouzetsu-launch-utility-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
 }
 
 .jouzetsu-launch-card {
@@ -132,6 +152,16 @@
     font-family: var(--jouzetsu-font-display);
     font-size: 22px;
     letter-spacing: 0.04em;
+}
+
+.jouzetsu-launch-card.is-utility {
+    min-height: 112px;
+    gap: 8px;
+    padding: 16px;
+}
+
+.jouzetsu-launch-card.is-utility .jouzetsu-launch-card-title {
+    font-size: 18px;
 }
 
 .jouzetsu-launch-card-copy {

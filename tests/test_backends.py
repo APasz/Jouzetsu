@@ -250,7 +250,7 @@ def test_ollama_version_is_checked_on_startup_and_connection_test(
                 async with httpx.AsyncClient(
                     transport=transport(app, client_ip="127.0.0.1"), base_url="http://testserver"
                 ) as browser:
-                    page = await browser.get("/chats?dialog=backends")
+                    page = await browser.get("/backends")
                     if not compatible:
                         assert "Ollama 0.14.0 or later is required" in page.text
                     result = await browser.post(

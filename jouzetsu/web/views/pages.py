@@ -6,22 +6,21 @@ from ...state import AppState
 from ..html import (
     H1,
     H2,
+    H3,
     HTML,
     A,
     Button,
     Div,
     Form,
     Header,
-    Img,
     Main,
     P,
     Section,
-    Span,
 )
 from ..icon import app_icon_url
-from ..navigation import LAST_CHAT_COOKIE_MAX_AGE, LAST_CHAT_COOKIE_NAME
-from .access import render_access_dialog
-from .backends import render_backends_dialog
+from ..navigation import LAST_CHAT_COOKIE_MAX_AGE, LAST_CHAT_COOKIE_NAME, UTILITY_PATHS, UtilityName
+from .access import access_settings_tab_from_text, render_access_settings
+from .backends import render_backends_settings
 from .chat import (
     ChatSettingsView,
     ChatView,
@@ -31,7 +30,7 @@ from .chat import (
     render_settings_panel,
 )
 from .context import PageContext
-from .controls import csrf_context
+from .controls import csrf_context, render_workspace_brand
 from .dialogs import (
     render_message_context_menu,
     render_message_details_dialog,
@@ -39,15 +38,9 @@ from .dialogs import (
 from .feedback import render_notice_area, storage_warning
 from .global_settings import (
     global_settings_tab_from_text,
-    render_global_settings_dialog,
+    render_global_settings,
 )
 from .icons import render_icon
-
-_DIALOG_ELEMENT_ID_BY_NAME: dict[str, str] = {
-    "global": "global-settings-dialog",
-    "backends": "backends-dialog",
-    "access": "access-dialog",
-}
 
 
 def render_main_page(
@@ -58,27 +51,16 @@ def render_main_page(
     context: PageContext,
     *,
     edit_message_id: str = "",
-    active_dialog: str = "",
-    active_dialog_tab: str = "",
     notice: str = "",
     error: str = "",
 ) -> HTML:
     """Compose the chat workspace around independently refreshable fragments."""
 
-    dialogs: tuple[HTML, ...] = _workspace_dialogs(
-        state,
-        context,
-        active_dialog=active_dialog,
-        active_dialog_tab=active_dialog_tab,
-        notice=notice,
-        error=error,
-    )
-    open_dialog: str = _DIALOG_ELEMENT_ID_BY_NAME.get(active_dialog, "")
     return Div(
         csrf_context(context),
         render_notice_area(
-            notice="" if active_dialog else notice,
-            error="" if active_dialog else error,
+            notice=notice,
+            error=error,
             warning=storage_warning(state),
         ),
         render_navigation_panel(navigation_view),
@@ -87,52 +69,44 @@ def render_main_page(
         render_chat_fragment(chat_view, edit_message_id=edit_message_id),
         render_message_context_menu(),
         render_message_details_dialog(),
-        *dialogs,
         cls="jouzetsu-app",
-        data_open_dialog=open_dialog,
         data_last_chat_cookie=LAST_CHAT_COOKIE_NAME,
         data_last_chat_cookie_max_age=LAST_CHAT_COOKIE_MAX_AGE,
     )
 
 
-def _workspace_dialogs(
+def render_utility_page(
     state: AppState,
     context: PageContext,
+    utility: UtilityName,
     *,
-    active_dialog: str,
-    active_dialog_tab: str,
-    notice: str,
-    error: str,
-) -> tuple[HTML, ...]:
-    dialogs: list[HTML] = []
-    if context.decision.can_use_global_settings:
-        dialogs.append(
-            render_backends_dialog(
-                state,
-                active_tab=active_dialog_tab if active_dialog == "backends" else "",
-                notice=notice if active_dialog == "backends" else "",
-                error=error if active_dialog == "backends" else "",
+    active_tab: str = "",
+    notice: str = "",
+    error: str = "",
+) -> HTML:
+    """Wrap one application utility in a navigable page with a home link."""
+
+    match utility:
+        case "backends":
+            content = render_backends_settings(state, active_tab=active_tab, notice=notice, error=error)
+        case "global":
+            content = render_global_settings(
+                state, active_tab=global_settings_tab_from_text(active_tab), notice=notice, error=error
             )
-        )
-        dialogs.append(
-            render_global_settings_dialog(
-                state,
-                context,
-                active_tab=global_settings_tab_from_text(active_dialog_tab),
-                notice=notice if active_dialog == "global" else "",
-                error=error if active_dialog == "global" else "",
+        case "access":
+            content = render_access_settings(
+                state, context, active_tab=access_settings_tab_from_text(active_tab), notice=notice, error=error
             )
-        )
-    if context.decision.can_manage_access:
-        dialogs.append(
-            render_access_dialog(
-                state,
-                context,
-                notice=notice if active_dialog == "access" else "",
-                error=error if active_dialog == "access" else "",
-            )
-        )
-    return tuple(dialogs)
+    return Div(
+        csrf_context(context),
+        render_notice_area(notice="", error="", warning=storage_warning(state)),
+        Header(
+            render_workspace_brand(app_icon_url(state.config.ui.icon_colors)),
+            cls="jouzetsu-workspace-topbar",
+        ),
+        Main(content, id="utility-main", cls="jouzetsu-utility-main"),
+        cls="jouzetsu-app jouzetsu-utility-app",
+    )
 
 
 def render_empty_chat_page(
@@ -140,8 +114,6 @@ def render_empty_chat_page(
     navigation: NavigationView,
     context: PageContext,
     *,
-    active_dialog: str = "",
-    active_dialog_tab: str = "",
     notice: str = "",
     error: str = "",
 ) -> HTML:
@@ -162,13 +134,6 @@ def render_empty_chat_page(
                     aria_label="Open chats",
                 ),
                 H1("Chats", cls="jouzetsu-title"),
-                Button(
-                    render_icon("settings"),
-                    type="button",
-                    cls="jouzetsu-icon-button",
-                    data_dialog_open="global-settings-dialog",
-                    aria_label="Global settings",
-                ),
                 cls="jouzetsu-topbar",
             ),
             Main(
@@ -190,16 +155,7 @@ def render_empty_chat_page(
             ),
             cls="jouzetsu-chat-shell",
         ),
-        *_workspace_dialogs(
-            state,
-            context,
-            active_dialog=active_dialog,
-            active_dialog_tab=active_dialog_tab,
-            notice=notice,
-            error=error,
-        ),
         cls="jouzetsu-app",
-        data_open_dialog=_DIALOG_ELEMENT_ID_BY_NAME.get(active_dialog, ""),
     )
 
 
@@ -214,37 +170,34 @@ def render_launch_page(
 
     return Div(
         csrf_context(context),
-        render_notice_area(notice=notice, error=error, warning=storage_warning(state)),
+        render_notice_area(
+            notice=notice,
+            error=error,
+            warning=storage_warning(state),
+        ),
         Header(
-            Div(
-                Img(
-                    src=app_icon_url(state.config.ui.icon_colors),
-                    alt="",
-                    cls="jouzetsu-workspace-brand-icon",
-                ),
-                Span("Jouzetsu", cls="jouzetsu-workspace-brand"),
-                cls="jouzetsu-workspace-brand-lockup",
-            ),
+            render_workspace_brand(app_icon_url(state.config.ui.icon_colors), home_link=False),
             cls="jouzetsu-workspace-topbar",
         ),
         Main(
             Section(
                 H1("Choose a workspace", cls="jouzetsu-launch-title"),
                 Div(
-                    _workspace_link(
+                    _launch_card(
                         "Chats",
                         "Conversations with your local models.",
-                        "/chats",
                         "launch-chats-link",
+                        href="/chats",
                     ),
-                    _workspace_link(
+                    _launch_card(
                         "Characters",
                         "Reusable profiles for character chats.",
-                        "/characters",
                         "launch-characters-link",
+                        href="/characters",
                     ),
                     cls="jouzetsu-launch-card-grid",
                 ),
+                _launch_utilities(context),
                 cls="jouzetsu-launch-content",
             ),
             cls="jouzetsu-launch-main",
@@ -253,11 +206,59 @@ def render_launch_page(
     )
 
 
-def _workspace_link(title: str, description: str, href: str, marker: str) -> HTML:
+def _launch_card(
+    title: str,
+    description: str,
+    marker: str,
+    *,
+    href: str,
+    utility: bool = False,
+) -> HTML:
     return A(
-        H2(title, cls="jouzetsu-launch-card-title"),
+        (H3 if utility else H2)(title, cls="jouzetsu-launch-card-title"),
         P(description, cls="jouzetsu-launch-card-copy"),
         href=href,
-        cls="jouzetsu-launch-card",
+        cls="jouzetsu-launch-card is-utility" if utility else "jouzetsu-launch-card",
         data_testid=marker,
+    )
+
+
+def _launch_utilities(context: PageContext) -> HTML | None:
+    cards: list[HTML] = []
+    if context.decision.can_use_global_settings:
+        cards.extend(
+            (
+                _launch_card(
+                    "Backends",
+                    "Connections and models.",
+                    "backends-button",
+                    href=UTILITY_PATHS["backends"],
+                    utility=True,
+                ),
+                _launch_card(
+                    "Global settings",
+                    "Appearance and app defaults.",
+                    "global-settings-button",
+                    href=UTILITY_PATHS["global"],
+                    utility=True,
+                ),
+            )
+        )
+    if context.decision.can_manage_access:
+        cards.append(
+            _launch_card(
+                "Access & Logs",
+                "Browser access and logs.",
+                "access-settings-button",
+                href=UTILITY_PATHS["access"],
+                utility=True,
+            )
+        )
+    if not cards:
+        return None
+    return Section(
+        H2("Utilities", cls="jouzetsu-section-title"),
+        Div(*cards, cls="jouzetsu-launch-card-grid jouzetsu-launch-utility-grid"),
+        cls="jouzetsu-launch-utilities",
+        aria_label="Utilities",
     )

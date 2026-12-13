@@ -551,7 +551,6 @@ def test_chat_client_preserves_drafts_and_focuses_the_edit_composer() -> None:
     script: str = _chat_client_source()
 
     assert "async preserve()" in script
-    assert "if (!await this.#drafts.preserve()) return;" in script
     assert "const enteringEditMode" in script
     assert "this.#composer.focusInput(renderedInput);" in script
     assert "#syncEditValidation(form, input)" in script
@@ -623,6 +622,14 @@ def test_root_renders_the_workspace_launch_page() -> None:
                 assert page.status_code == 200
                 assert 'data-testid="launch-chats-link"' in page.text
                 assert 'data-testid="launch-characters-link"' in page.text
+                chats = await client.get("/chats", follow_redirects=True)
+                for marker in ("backends-button", "global-settings-button", "access-settings-button"):
+                    assert f'data-testid="{marker}"' in page.text
+                    assert f'data-testid="{marker}"' not in chats.text
+                assert 'id="global-settings"' not in page.text
+                settings = await client.get("/settings")
+                assert 'data-utility-page="global"' in settings.text
+                assert "<dialog" not in settings.text
                 assert 'data-testid="active-chat-title"' not in page.text
         finally:
             await _close_web_application(web, state)

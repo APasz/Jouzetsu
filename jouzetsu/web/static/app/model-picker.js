@@ -41,7 +41,7 @@ const isOpen = (control) => control.toggle.getAttribute('aria-expanded') === 'tr
 /** @param {ModelPickerControl} control */
 const positionList = (control) => {
     if (!control.picker.isConnected) return;
-    const container = control.picker.closest('.jouzetsu-panel-content, dialog');
+    const container = control.picker.closest('.jouzetsu-panel-content, dialog, .jouzetsu-utility-main');
     if (!(container instanceof HTMLElement)) throw new Error('The model picker has no scroll container.');
     control.list.classList.remove('opens-upward');
     control.list.style.removeProperty('max-height');

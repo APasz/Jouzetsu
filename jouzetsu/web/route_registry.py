@@ -72,11 +72,8 @@ from .form_data import (
     updated_theme_settings as _updated_theme_settings,
 )
 from .icon import configured_icon_svg, icon_artwork_path
-from .mutations import (
-    DialogName as _DialogName,
-    Mutations,
-)
-from .navigation import LAST_CHAT_COOKIE_NAME
+from .mutations import Mutations
+from .navigation import LAST_CHAT_COOKIE_NAME, UTILITY_PATHS, UtilityName
 from .request_access import (
     RequestAccess,
     RequestContext as _RequestContext,
@@ -106,12 +103,12 @@ from .views.pages import (
     render_empty_chat_page,
     render_launch_page,
     render_main_page,
+    render_utility_page,
 )
 
 log: logging.Logger = logging.getLogger(__name__)
 _NOTICE_MAXIMUM_LENGTH: Final[int] = 240
 _ASSET_DIRECTORY: Path = Path(__file__).resolve().parent / "static"
-_DIALOG_NAMES: Final[frozenset[str]] = frozenset({"global", "access", "backends"})
 
 type HttpMethod = Literal["GET", "POST"]
 type RouteResult = FT | Response
@@ -200,29 +197,8 @@ def _register_page_routes(context: RouteContext) -> None:
             headers={"Cache-Control": "no-store"},
         )
 
-    async def render_chat_page(request: Request) -> FT:
-        request_context: _RequestContext = await context.access.context(request, register_device=True)
-        if not request_context.page.decision.access_allowed:
-            return render_locked_access_page(
-                request_context.page,
-                bootstrap_device=request_context.page.decision.reason == "missing_device_id",
-                approval_phrase_enabled=bool(context.config.access.approval_phrase),
-            )
-        return render_main_page(
-            context.state,
-            context.chat_view(_existing_chat_id(context.state, request)),
-            context.chat_settings_view(_existing_chat_id(context.state, request)),
-            context.navigation_view(request_context.page, _chat_id(request)),
-            request_context.page,
-            edit_message_id=_query_text(request, "edit"),
-            active_dialog=_query_dialog_name(request),
-            active_dialog_tab=_query_text(request, "tab"),
-            notice=_query_text(request, "notice"),
-            error=_query_text(request, "error"),
-        )
-
     @context.route("GET", "/", "index")
-    async def index(request: Request) -> FT:
+    async def index(request: Request) -> FT | Response:
         request_context: _RequestContext = await context.access.context(request, register_device=True)
         if not request_context.page.decision.access_allowed:
             return render_locked_access_page(
@@ -230,6 +206,8 @@ def _register_page_routes(context: RouteContext) -> None:
                 bootstrap_device=request_context.page.decision.reason == "missing_device_id",
                 approval_phrase_enabled=bool(context.config.access.approval_phrase),
             )
+        if redirect := _legacy_utility_redirect(request):
+            return redirect
         return render_launch_page(
             context.state,
             request_context.page,
@@ -258,6 +236,8 @@ def _register_page_routes(context: RouteContext) -> None:
                 bootstrap_device=request_context.page.decision.reason == "missing_device_id",
                 approval_phrase_enabled=bool(context.config.access.approval_phrase),
             )
+        if redirect := _legacy_utility_redirect(request):
+            return redirect
         if context.state.chats:
             remembered = request.cookies.get(LAST_CHAT_COOKIE_NAME, "")
             chat_id = remembered if remembered in context.state.registry else context.state.chats[0].id
@@ -269,14 +249,12 @@ def _register_page_routes(context: RouteContext) -> None:
             context.state,
             context.navigation_view(request_context.page, ""),
             request_context.page,
-            active_dialog=_query_dialog_name(request),
-            active_dialog_tab=_query_text(request, "tab"),
             notice=_query_text(request, "notice"),
             error=_query_text(request, "error"),
         )
 
     @context.route("GET", "/chats/{chat_id}", "chat_page")
-    async def chat_page(request: Request) -> FT:
+    async def chat_page(request: Request) -> FT | Response:
         request_context = await context.access.context(request, register_device=True)
         if not request_context.page.decision.access_allowed:
             return render_locked_access_page(
@@ -284,11 +262,57 @@ def _register_page_routes(context: RouteContext) -> None:
                 bootstrap_device=request_context.page.decision.reason == "missing_device_id",
                 approval_phrase_enabled=bool(context.config.access.approval_phrase),
             )
+        chat_id = _chat_id(request)
         try:
-            _ = context.state.session(_chat_id(request))
+            _ = context.state.session(chat_id)
         except KeyError as exc:
             raise HTTPException(404, "chat no longer exists") from exc
-        return await render_chat_page(request)
+        if redirect := _legacy_utility_redirect(request):
+            return redirect
+        return render_main_page(
+            context.state,
+            context.chat_view(chat_id),
+            context.chat_settings_view(chat_id),
+            context.navigation_view(request_context.page, chat_id),
+            request_context.page,
+            edit_message_id=_query_text(request, "edit"),
+            notice=_query_text(request, "notice"),
+            error=_query_text(request, "error"),
+        )
+
+    async def utility_page(request: Request, utility: UtilityName) -> FT:
+        request_context = await context.access.context(request, register_device=True)
+        decision = request_context.page.decision
+        if not decision.access_allowed:
+            return render_locked_access_page(
+                request_context.page,
+                bootstrap_device=decision.reason == "missing_device_id",
+                approval_phrase_enabled=bool(context.config.access.approval_phrase),
+            )
+        if utility == "access" and not decision.can_manage_access:
+            raise HTTPException(403, "access management requires localhost")
+        if utility != "access" and not decision.can_use_global_settings:
+            raise HTTPException(403, "global settings are unavailable")
+        return render_utility_page(
+            context.state,
+            request_context.page,
+            utility,
+            active_tab=_query_text(request, "tab"),
+            notice=_query_text(request, "notice"),
+            error=_query_text(request, "error"),
+        )
+
+    @context.route("GET", UTILITY_PATHS["backends"], "backends_page")
+    async def backends_page(request: Request) -> FT:
+        return await utility_page(request, "backends")
+
+    @context.route("GET", UTILITY_PATHS["global"], "global_settings_page")
+    async def global_settings_page(request: Request) -> FT:
+        return await utility_page(request, "global")
+
+    @context.route("GET", UTILITY_PATHS["access"], "access_settings_page")
+    async def access_settings_page(request: Request) -> FT:
+        return await utility_page(request, "access")
 
     @context.route("GET", "/characters", "characters")
     async def characters(request: Request) -> FT:
@@ -380,29 +404,30 @@ def _register_page_routes(context: RouteContext) -> None:
     async def global_fragment(request: Request) -> FT:
         from .views.global_settings import (
             global_settings_tab_from_text,
-            render_global_settings_dialog,
+            render_global_settings,
         )
 
-        request_context = await context.access.require(request, require_global_settings=True)
-        return render_global_settings_dialog(
+        _ = await context.access.require(request, require_global_settings=True)
+        return render_global_settings(
             context.state,
-            request_context.page,
             active_tab=global_settings_tab_from_text(_query_text(request, "tab")),
         )
 
     @context.route("GET", "/fragments/access", "access_fragment")
     async def access_fragment(request: Request) -> FT:
-        from .views.access import render_access_dialog
+        from .views.access import access_settings_tab_from_text, render_access_settings
 
         request_context = await context.access.require(request, require_access_management=True)
-        return render_access_dialog(context.state, request_context.page)
+        return render_access_settings(
+            context.state, request_context.page, active_tab=access_settings_tab_from_text(_query_text(request, "tab"))
+        )
 
     @context.route("GET", "/fragments/backends", "backends_fragment")
     async def backends_fragment(request: Request) -> FT:
-        from .views.backends import render_backends_dialog
+        from .views.backends import render_backends_settings
 
         _ = await context.access.require(request, require_global_settings=True)
-        return render_backends_dialog(context.state, active_tab=_query_text(request, "tab"))
+        return render_backends_settings(context.state, active_tab=_query_text(request, "tab"))
 
     @context.route("GET", "/events", "events")
     async def events(request: Request) -> Response:
@@ -835,8 +860,8 @@ def _register_settings_routes(context: RouteContext) -> None:
             lambda: context.state.set_global_system_prompt(form.text("system_prompt")),
             notice="Global system prompt saved",
             require_global_settings=True,
-            dialog="global",
-            dialog_tab="behaviour",
+            utility="global",
+            utility_tab="behaviour",
         )
 
     @context.route("POST", "/settings/global/prompt/reset", "reset_global_prompt")
@@ -846,8 +871,8 @@ def _register_settings_routes(context: RouteContext) -> None:
             context.state.reset_global_system_prompt,
             notice="Global system prompt reset",
             require_global_settings=True,
-            dialog="global",
-            dialog_tab="behaviour",
+            utility="global",
+            utility_tab="behaviour",
         )
 
     @context.route("POST", "/settings/global/appearance", "save_global_appearance")
@@ -870,8 +895,8 @@ def _register_settings_routes(context: RouteContext) -> None:
             operation,
             notice="Appearance settings saved",
             require_global_settings=True,
-            dialog="global",
-            dialog_tab="appearance",
+            utility="global",
+            utility_tab="appearance",
         )
 
     @context.route("POST", "/settings/global/appearance/reset", "reset_global_appearance")
@@ -881,8 +906,8 @@ def _register_settings_routes(context: RouteContext) -> None:
             context.state.reset_appearance_settings,
             notice="Appearance settings reset",
             require_global_settings=True,
-            dialog="global",
-            dialog_tab="appearance",
+            utility="global",
+            utility_tab="appearance",
         )
 
     @context.route(
@@ -897,8 +922,8 @@ def _register_settings_routes(context: RouteContext) -> None:
             lambda: context.state.reset_theme_colorway(colorway),
             notice=f"{colorway.label} colourway reset",
             require_global_settings=True,
-            dialog="global",
-            dialog_tab="appearance",
+            utility="global",
+            utility_tab="appearance",
         )
 
     @context.route("POST", "/settings/global/generation", "save_global_generation")
@@ -918,8 +943,8 @@ def _register_settings_routes(context: RouteContext) -> None:
             operation,
             notice="Generation defaults saved",
             require_global_settings=True,
-            dialog="global",
-            dialog_tab="behaviour",
+            utility="global",
+            utility_tab="behaviour",
         )
 
     @context.route("POST", "/settings/global/generation/reset", "reset_global_generation")
@@ -929,8 +954,8 @@ def _register_settings_routes(context: RouteContext) -> None:
             context.state.reset_generation_defaults,
             notice="Generation defaults reset",
             require_global_settings=True,
-            dialog="global",
-            dialog_tab="behaviour",
+            utility="global",
+            utility_tab="behaviour",
         )
 
 
@@ -973,7 +998,7 @@ def _register_access_routes(context: RouteContext) -> None:
             lambda: context.state.set_approval_phrase(form.text("approval_phrase")),
             notice="Approval phrase saved",
             require_access_management=True,
-            dialog="access",
+            utility="access",
         )
 
     @context.route("POST", "/access/devices/{device_id}", "save_device_access")
@@ -987,7 +1012,7 @@ def _register_access_routes(context: RouteContext) -> None:
             lambda: context.state.set_device_access_allowed(device_id, False),
             notice="Device access saved",
             require_access_management=True,
-            dialog="access",
+            utility="access",
         )
 
     @context.route("POST", "/access/devices/{device_id}/forget", "forget_pending_device")
@@ -1005,7 +1030,7 @@ def _register_access_routes(context: RouteContext) -> None:
             operation,
             notice="Pending device forgotten",
             require_access_management=True,
-            dialog="access",
+            utility="access",
         )
 
     @context.route("POST", "/access/devices/{device_id}/label", "save_device_label")
@@ -1017,7 +1042,7 @@ def _register_access_routes(context: RouteContext) -> None:
             lambda: context.state.set_access_device_label(device_id, form.text("label")),
             notice="Device label saved",
             require_access_management=True,
-            dialog="access",
+            utility="access",
         )
 
 
@@ -1047,11 +1072,15 @@ def _query_text(request: Request, name: str) -> str:
     return request.query_params.get(name, "")
 
 
-def _query_dialog_name(request: Request) -> _DialogName:
-    """Return a known dialog name, treating arbitrary query values as absent."""
+def _legacy_utility_redirect(request: Request) -> RedirectResponse | None:
+    """Keep saved dialog links usable after utilities became pages."""
 
-    value: str = _query_text(request, "dialog")
-    return cast(_DialogName, value) if value in _DIALOG_NAMES else ""
+    utility = _query_text(request, "dialog")
+    if utility not in UTILITY_PATHS:
+        return None
+    values = {key: value for key in ("tab", "notice", "error") if (value := _query_text(request, key))}
+    path = UTILITY_PATHS[utility]
+    return RedirectResponse(path + (f"?{urlencode(values)}" if values else ""), status_code=303)
 
 
 def _chat_id(request: Request) -> str:
@@ -1080,7 +1109,7 @@ def _register_backend_routes(context: RouteContext) -> None:
             operation,
             notice="Backend added",
             require_global_settings=True,
-            dialog="backends",
+            utility="backends",
         )
 
     @context.route("POST", "/settings/backends/default", "default_backend")
@@ -1094,7 +1123,7 @@ def _register_backend_routes(context: RouteContext) -> None:
             ),
             notice="Default backend saved",
             require_global_settings=True,
-            dialog="backends",
+            utility="backends",
         )
 
     @context.route("POST", "/settings/backends/{backend_id}/{action}", "backend_command")
@@ -1248,8 +1277,8 @@ def _register_backend_routes(context: RouteContext) -> None:
             if _path_text(request, "action") == "delete-model"
             else "Backend updated",
             require_global_settings=True,
-            dialog="backends",
-            dialog_tab=BackendId(_path_text(request, "backend_id")),
+            utility="backends",
+            utility_tab=BackendId(_path_text(request, "backend_id")),
         )
 
 

@@ -44,7 +44,8 @@ export class PanelController {
 
     removeTransientParameters() {
         const url = new URL(window.location.href);
-        const names = ['dialog', 'tab', 'notice', 'error'];
+        const names = ['dialog', 'notice', 'error'];
+        if (!document.querySelector('[data-utility-page]')) names.push('tab');
         if (!names.some((name) => url.searchParams.has(name))) return;
         names.forEach((name) => url.searchParams.delete(name));
         window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
@@ -55,7 +56,7 @@ export class PanelController {
         else this.removeTransientParameters();
     }
 
-    activateTab(tab, focus = false) {
+    activateTab(tab, focus = false, updateHistory = true) {
         if (!(tab instanceof HTMLButtonElement)) return;
         const tabList = tab.closest('[data-tab-list]');
         if (!(tabList instanceof HTMLElement)) return;
@@ -68,10 +69,24 @@ export class PanelController {
             const panel = byId(candidate.dataset.tabTarget || '');
             if (panel instanceof HTMLElement) panel.hidden = !selected;
         });
-        tabList.closest('dialog')?.querySelectorAll('[data-dialog-active-tab]').forEach((input) => {
-            if (input instanceof HTMLInputElement) input.value = tab.dataset.tabName || '';
-        });
         if (focus) tab.focus();
+        if (updateHistory) this.#updateUtilityTabUrl(tab, false);
+    }
+
+    synchronizeUtilityTabUrl() {
+        const tab = document.querySelector('[data-utility-page] [role="tab"][data-tab-name][aria-selected="true"]');
+        if (tab instanceof HTMLButtonElement) this.#updateUtilityTabUrl(tab, true);
+    }
+
+    #updateUtilityTabUrl(tab, replace) {
+        if (!tab.dataset.tabName || !tab.closest('[data-utility-page]')) return;
+        const url = new URL(location.href);
+        const requested = url.searchParams.get('tab');
+        if (requested === tab.dataset.tabName || (replace && requested === null)) return;
+        url.searchParams.set('tab', tab.dataset.tabName);
+        const href = `${url.pathname}${url.search}${url.hash}`;
+        if (replace) history.replaceState(history.state, '', href);
+        else history.pushState({}, '', href);
     }
 
     handleTabKeyDown(event) {

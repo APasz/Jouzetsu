@@ -15,6 +15,7 @@ import { PanelController } from './panels.js';
 const DRAFT_FLUSH_TIMEOUT_MS = 650;
 const DEVICE_COOKIE_NAME = 'jouzetsu_device_id';
 const DEVICE_ID_PATTERN = /^dvc_[A-Za-z0-9_-]{8,160}$/;
+const EDITABLE_SURFACE_SELECTOR = '.jouzetsu-panel, dialog, [data-utility-page]';
 
 const bootstrapDeviceCookie = () => {
     const bootstrap = document.querySelector('[data-device-cookie-bootstrap="true"]');
@@ -175,11 +176,11 @@ export const startApplication = () => {
         }
         const dialogTarget = target.closest('[data-dialog-open]');
         if (dialogTarget instanceof HTMLElement) {
+            event.preventDefault();
             const dialog = byId(dialogTarget.dataset.dialogOpen || '');
             if (dialog instanceof HTMLDialogElement && !dialog.open) {
                 panels.close({ restoreFocus: false, refresh: false });
                 dialog.showModal();
-                if (dialog.id === 'backends-dialog') void chat.refreshBackends();
             }
             return;
         }
@@ -214,7 +215,8 @@ export const startApplication = () => {
             return;
         }
         const link = target.closest('a[href]');
-        if (link instanceof HTMLAnchorElement && link.dataset.chatNavigation === 'true') {
+        if (link instanceof HTMLAnchorElement && link.dataset.chatNavigation === 'true'
+            && event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
             event.preventDefault();
             void chat.navigate(link.href);
             return;
@@ -283,7 +285,7 @@ export const startApplication = () => {
     document.addEventListener('input', (event) => {
         const input = event.target;
         if (!(input instanceof Element)) return;
-        if (input.closest('.jouzetsu-panel, dialog')) input.closest('form')?.setAttribute('data-local-dirty', 'true');
+        if (input.closest(EDITABLE_SURFACE_SELECTOR)) input.closest('form')?.setAttribute('data-local-dirty', 'true');
         characters.handleInput(input);
         if (
             input instanceof HTMLInputElement
@@ -298,7 +300,7 @@ export const startApplication = () => {
     document.addEventListener('change', (event) => {
         const control = event.target;
         if (!(control instanceof Element)) return;
-        if (control.closest('.jouzetsu-panel, dialog')) control.closest('form')?.setAttribute('data-local-dirty', 'true');
+        if (control.closest(EDITABLE_SURFACE_SELECTOR)) control.closest('form')?.setAttribute('data-local-dirty', 'true');
         images.handleChange(control);
         characters.handleChange(control);
         handleBackendControlChange(control);
@@ -465,13 +467,9 @@ export const startApplication = () => {
 
     bootstrapDeviceCookie();
     deviceActivity.start();
-    const requestedDialogId = document.querySelector('[data-open-dialog]')?.getAttribute('data-open-dialog');
-    if (requestedDialogId) {
-        const dialog = byId(requestedDialogId);
-        if (dialog instanceof HTMLDialogElement && !dialog.open) dialog.showModal();
-    }
     notices.scheduleInitialDismissal();
     panels.removeTransientParameters();
+    panels.synchronizeUtilityTabUrl();
 
     if ('EventSource' in window && !document.querySelector('[data-testid="access-locked-page"]')) {
         const source = new EventSource('/events');
@@ -486,8 +484,8 @@ export const startApplication = () => {
                 if (payload?.configuration_changed === true) {
                     const theme = document.querySelector('link[data-live-theme]');
                     if (theme instanceof HTMLLinkElement) theme.href = `/theme.css?revision=${encodeURIComponent(payload.revision)}`;
-                    void chat.refreshDialogs();
-                } else if ((payload?.kind === 'full' || payload?.kind === 'status' || payload?.backends_changed === true) && byId('backends-dialog')?.open) {
+                    void chat.refreshSettings(true);
+                } else if ((payload?.kind === 'full' || payload?.kind === 'status' || payload?.backends_changed === true) && byId('backends-settings')) {
                     void chat.refreshBackends();
                 }
                 if (payload?.characters_changed === true && characters.refreshIfNeeded(notices.announce.bind(notices))) return;

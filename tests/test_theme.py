@@ -11,7 +11,6 @@ from typing import cast
 import pytest
 from starlette.datastructures import FormData
 
-from jouzetsu.access import AccessDecision
 from jouzetsu.colors import contrast_ratio, mix_colors, readable_accent
 from jouzetsu.config import (
     AppColorwaySettings,
@@ -28,8 +27,7 @@ from jouzetsu.web.form_data import (
     updated_theme_settings,
 )
 from jouzetsu.web.theme import render_theme_css, resolved_theme_colours
-from jouzetsu.web.views.context import PageContext
-from jouzetsu.web.views.global_settings import render_global_settings_dialog
+from jouzetsu.web.views.global_settings import render_global_settings
 
 
 def _root_colors(config: AppConfig) -> dict[str, str]:
@@ -418,20 +416,7 @@ def test_colour_overrides_render_as_compact_pickers_with_auto_controls(
 ) -> None:
     config = default_config(AppPaths.for_home(tmp_path))
     state = cast(AppState, SimpleNamespace(config=config))
-    context = PageContext(
-        decision=AccessDecision(
-            access_allowed=True,
-            can_use_global_settings=True,
-            can_manage_access=False,
-            is_localhost=True,
-            device_id="",
-            reason="localhost",
-        ),
-        client_label="Local browser",
-        csrf_token="test-token",
-    )
-
-    markup = repr(render_global_settings_dialog(state, context, active_tab="appearance"))
+    markup = repr(render_global_settings(state, active_tab="appearance"))
     picker = re.search(
         r'<input(?=[^>]*data-testid="theme-assistant-muted-override")[^>]*>',
         markup,

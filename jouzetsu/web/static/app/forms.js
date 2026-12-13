@@ -55,14 +55,27 @@ export const synchronizeLiveFormProgress = () => {
     }
 };
 
-export const togglePasswordVisibility = (button) => {
-    const input = document.getElementById(button.dataset.passwordToggle);
-    if (!(input instanceof HTMLInputElement)) return;
-    const show = input.type === 'password';
+const setPasswordVisibility = (button, input, show) => {
     input.type = show ? 'text' : 'password';
     const action = show ? 'Hide' : 'Show';
     button.textContent = action;
     button.setAttribute('aria-label', `${action} ${button.dataset.passwordLabel}`);
+};
+
+export const togglePasswordVisibility = (button) => {
+    const input = document.getElementById(button.dataset.passwordToggle);
+    if (input instanceof HTMLInputElement) setPasswordVisibility(button, input, input.type === 'password');
+};
+
+export const preservePasswordVisibility = (current, next) => {
+    for (const toggle of current.querySelectorAll('[data-password-toggle]')) {
+        const input = current.querySelector(`#${CSS.escape(toggle.dataset.passwordToggle)}`);
+        const replacement = next.querySelector(`#${CSS.escape(toggle.dataset.passwordToggle)}`);
+        const nextToggle = next.querySelector(`[data-password-toggle="${CSS.escape(toggle.dataset.passwordToggle)}"]`);
+        if (input?.type === 'text' && replacement?.type === 'password' && nextToggle) {
+            setPasswordVisibility(nextToggle, replacement, true);
+        }
+    }
 };
 
 export { CSRF_FORM_FIELD };

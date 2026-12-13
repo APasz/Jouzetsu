@@ -108,8 +108,6 @@ class NavigationView:
     selected_chat_id: str
     generating_chat_ids: frozenset[str]
     app_icon_url: str
-    can_use_global_settings: bool
-    can_manage_access: bool
     current_device_label: str | None
 
 
@@ -273,7 +271,7 @@ def _composer_status_elapsed_attribute(elapsed_seconds: float | None) -> str | N
 
 
 def render_navigation_panel(view: NavigationView) -> HTML:
-    """Render the chat list and application utility launchers."""
+    """Render the chat list and current browser's device label."""
 
     chat_items: list[HTML] = []
     for chat in view.chats:
@@ -291,39 +289,6 @@ def render_navigation_panel(view: NavigationView) -> HTML:
             )
         )
 
-    utility_links: list[HTML] = []
-    if view.can_use_global_settings:
-        utility_links.append(
-            Button(
-                _icon("box", classes="jouzetsu-svg-icon jouzetsu-utility-icon"),
-                Span("Backends", cls="jouzetsu-utility-label"),
-                type="button",
-                cls="jouzetsu-utility-link",
-                data_dialog_open="backends-dialog",
-                data_testid="backends-button",
-            )
-        )
-        utility_links.append(
-            Button(
-                _icon("settings", classes="jouzetsu-svg-icon jouzetsu-utility-icon"),
-                Span("Global settings", cls="jouzetsu-utility-label"),
-                type="button",
-                cls="jouzetsu-utility-link",
-                data_dialog_open="global-settings-dialog",
-                data_testid="global-settings-button",
-            )
-        )
-    if view.can_manage_access:
-        utility_links.append(
-            Button(
-                _icon("shield", classes="jouzetsu-svg-icon jouzetsu-utility-icon"),
-                Span("Access & Logs", cls="jouzetsu-utility-label"),
-                type="button",
-                cls="jouzetsu-utility-link",
-                data_dialog_open="access-dialog",
-                data_testid="access-settings-button",
-            )
-        )
     device_form: HTML | None = None
     if view.current_device_label is not None:
         device_form = Form(
@@ -347,7 +312,7 @@ def render_navigation_panel(view: NavigationView) -> HTML:
     return Aside(
         Div(
             Div(
-                Div(
+                A(
                     Img(
                         src=view.app_icon_url,
                         alt="",
@@ -355,7 +320,10 @@ def render_navigation_panel(view: NavigationView) -> HTML:
                         data_testid="navigation-brand-icon",
                     ),
                     Span("Jouzetsu", cls="jouzetsu-sheet-brand"),
+                    href="/",
+                    data_chat_navigation="true",
                     cls="jouzetsu-sheet-brand-lockup",
+                    aria_label="Jouzetsu home",
                 ),
                 Button(
                     _icon("close"),
@@ -387,23 +355,7 @@ def render_navigation_panel(view: NavigationView) -> HTML:
                 Div(*chat_items, cls="jouzetsu-chat-list", data_testid="chat-list"),
                 cls="jouzetsu-chats-section",
             ),
-            Div(
-                H3("Workspace", cls="jouzetsu-section-title"),
-                A(
-                    _icon("box", classes="jouzetsu-svg-icon jouzetsu-utility-icon"),
-                    Span("Characters", cls="jouzetsu-utility-label"),
-                    href="/characters",
-                    cls="jouzetsu-utility-link",
-                    data_testid="characters-workspace-link",
-                ),
-                cls="jouzetsu-utilities",
-            ),
             Div(cls="jouzetsu-panel-divider"),
-            Div(
-                H3("Utilities", cls="jouzetsu-section-title"),
-                *utility_links,
-                cls="jouzetsu-utilities",
-            ),
             Div(
                 Span(
                     count_label(len(view.chats), "chat"),

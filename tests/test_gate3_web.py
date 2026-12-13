@@ -47,7 +47,9 @@ def test_fresh_install_has_no_backend_or_persisted_navigation(tmp_path: Path) ->
             chats = await c.get("/chats")
             assert root.status_code == chats.status_code == 200
             assert 'data-testid="new-chat-button"' in chats.text
-            assert 'data-testid="add-backend-form"' in chats.text
+            backends = await c.get("/backends")
+            assert 'data-testid="add-backend-form"' in backends.text
+            assert 'data-testid="add-backend-form"' not in chats.text
             assert not h.state.chats
             config = encode_config(h.state.config)
             assert not {"server", "host_stats"} & config.keys()
@@ -290,27 +292,44 @@ def test_remote_approved_browser_has_settings_but_cannot_administer_access(
     async def exercise() -> None:
         h = WebHarness(tmp_path)
         device = "dvc_approvedbrowser"
-        h.state.config.access.devices[device] = DeviceAccessSettings(access_allowed=True)
+        h.state.config.access.devices[device] = DeviceAccessSettings(access_allowed=True, last_ip="192.0.2.20")
         phrase = "Keep this saved phrase local"
         await h.state.set_approval_phrase(phrase)
         async with client(h) as local, client(h, "192.0.2.20") as remote:
+            homepage = await local.get("/")
+            assert 'data-testid="access-settings-button"' in homepage.text
             settings = await local.get("/fragments/access")
             assert settings.status_code == 200 and phrase in settings.text
+            for path in ("/settings", "/backends", "/access"):
+                locked = await remote.get(path)
+                assert 'data-testid="access-locked-page"' in locked.text
+                assert phrase not in locked.text
             remote.cookies.set(DEVICE_ID_COOKIE_NAME, device)
-            page = await remote.get("/chats")
-            assert 'data-testid="add-backend-form"' in page.text
+            page = await remote.get("/")
+            assert 'data-testid="add-backend-form"' not in page.text
+            assert 'data-testid="add-backend-form"' in (await remote.get("/backends")).text
+            assert 'data-testid="backends-button"' in page.text
+            assert 'data-testid="global-settings-button"' in page.text
+            assert 'data-testid="access-settings-button"' not in page.text
+            assert 'id="access-settings"' not in page.text
             assert (await remote.get("/fragments/backends")).status_code == 200
             assert phrase not in page.text
+            denied_page = await remote.get("/access", headers={"X-Forwarded-For": "127.0.0.1"})
+            assert denied_page.status_code == 403 and phrase not in denied_page.text
             settings = await remote.get("/fragments/access", headers={"X-Forwarded-For": "127.0.0.1"})
             assert settings.status_code == 403 and phrase not in settings.text
             headers = csrf_headers(page)
-            assert (
-                await remote.post(
-                    "/settings/global/prompt",
-                    data={"system_prompt": "Approved edit"},
-                    headers=headers,
-                )
-            ).status_code == 303
+            saved = await remote.post(
+                "/settings/global/prompt",
+                data={"system_prompt": "Approved edit"},
+                headers=headers,
+            )
+            assert saved.status_code == 303
+            assert saved.headers["location"].startswith("/settings?")
+            reopened = await remote.get(saved.headers["location"])
+            assert 'data-utility-page="global"' in reopened.text
+            assert "Global system prompt saved" in reopened.text
+            assert "Approved edit" in reopened.text
             for path in ("/access/phrase", f"/access/devices/{device}"):
                 result = await remote.post(
                     path,
@@ -320,6 +339,28 @@ def test_remote_approved_browser_has_settings_but_cannot_administer_access(
                 assert result.status_code == 403
             assert h.state.config.generation.system_prompt == "Approved edit"
         await h.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("utility, path", [("global", "/settings"), ("backends", "/backends"), ("access", "/access")])
+def test_old_utility_links_redirect_to_full_pages(tmp_path: Path, utility: str, path: str) -> None:
+    async def exercise() -> None:
+        h = WebHarness(tmp_path)
+        try:
+            chat = await h.state.new_chat()
+            async with client(h) as browser:
+                for source in ("/", "/chats", f"/chats/{chat.id}"):
+                    response = await browser.get(f"{source}?dialog={utility}&tab=new&notice=Saved")
+                    assert response.status_code == 303
+                    assert response.headers["location"] == f"{path}?tab=new&notice=Saved"
+                page = await browser.get(path)
+                assert page.status_code == 200
+                assert f'data-utility-page="{utility}"' in page.text
+                assert "<h1" in page.text
+                assert "<dialog" not in page.text
+        finally:
+            await h.close()
 
     asyncio.run(exercise())
 
@@ -618,7 +659,7 @@ def test_backend_forms_reject_stale_rendered_fingerprints(tmp_path: Path, action
         h = WebHarness(tmp_path, (configured,))
         token = backend_fingerprint(h.state.config.backends if action == "default" else configured)
         async with client(h) as c:
-            page = await c.get("/chats?dialog=backends")
+            page = await c.get("/backends")
             assert token in page.text
             await h.state.inference.update_backend(replace(configured, name="Newer configuration"))
             saved = h.state.config.config_file.read_bytes()
@@ -692,7 +733,7 @@ def test_model_management_rejects_stale_forms(
         configured = h.state.config.backends.backend(configured.id)
         token = backend_fingerprint(configured)
         async with client(h) as c:
-            page = await c.get("/chats?dialog=backends")
+            page = await c.get("/backends")
             assert token in page.text
             changed = (
                 replace(configured, base_url="http://other.example/v1")

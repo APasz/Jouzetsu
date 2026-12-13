@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
+from urllib.parse import quote
 
 from ...access import DEVICE_ID_MAX_AGE_SECONDS, AccessDecision
 from ...config import DeviceAccessSettings
@@ -11,27 +12,26 @@ from ...log_files import discover_log_files, read_log_tail
 from ...state import AppState
 from ..html import (
     H1,
-    H2,
     H3,
     HTML,
     A,
     Button,
     Details,
-    Dialog,
     Div,
     Form,
     Input,
     P,
     Pre,
+    Section,
     Small,
     Span,
     Summary,
 )
 from .context import PageContext
 from .controls import (
-    close_dialog_button,
     csrf_context,
     field,
+    form_submit_actions,
     password_field,
 )
 from .feedback import dialog_feedback
@@ -40,7 +40,8 @@ from .tabs import DialogTab, render_dialog_tab_list, render_dialog_tab_panel
 
 _ACCESS_TAB: Final[DialogTab] = DialogTab("access", "Access")
 _LOGS_TAB: Final[DialogTab] = DialogTab("logs", "Logs")
-_ACCESS_DIALOG_TABS: Final[tuple[DialogTab, ...]] = (_ACCESS_TAB, _LOGS_TAB)
+_ACCESS_TABS: Final[tuple[DialogTab, ...]] = (_ACCESS_TAB, _LOGS_TAB)
+type AccessSettingsTab = Literal["access", "logs"]
 
 
 def render_locked_access_page(
@@ -142,38 +143,39 @@ def _pending_device_form(context: PageContext, approval_phrase_enabled: bool) ->
     )
 
 
-def render_access_dialog(
+def render_access_settings(
     state: AppState,
     context: PageContext,
     *,
+    active_tab: AccessSettingsTab = "access",
     notice: str = "",
     error: str = "",
 ) -> HTML:
     """Render localhost-only device approval, policy, and log controls."""
 
-    return Dialog(
+    return Section(
         Div(
-            H2("Access & Logs", id="access-dialog-title", cls="jouzetsu-modal-title"),
+            H1("Access & Logs", id="access-settings-title", cls="jouzetsu-utility-title"),
             P(
                 "Manage browser access and view logs.",
-                id="access-dialog-description",
+                id="access-settings-description",
                 cls="jouzetsu-dialog-description",
             ),
             dialog_feedback(notice=notice, error=error),
-            _access_dialog_tabs(),
-            _access_panel(state, context),
-            _logs_panel(state),
+            _access_tabs(active_tab),
+            _access_panel(state, context, active_tab),
+            _logs_panel(state, active_tab),
             Div(
                 _access_denied_page_button() if context.decision.is_localhost else None,
-                close_dialog_button("access-dialog", marker="access-settings-close-button"),
                 cls="jouzetsu-dialog-actions",
             ),
             cls="jouzetsu-modal-card jouzetsu-global-settings-card",
         ),
-        id="access-dialog",
-        cls="jouzetsu-dialog",
-        aria_labelledby="access-dialog-title",
-        aria_describedby="access-dialog-description",
+        id="access-settings",
+        cls="jouzetsu-utility-content",
+        data_utility_page="access",
+        aria_labelledby="access-settings-title",
+        aria_describedby="access-settings-description",
     )
 
 
@@ -190,30 +192,40 @@ def _access_denied_page_button() -> HTML:
     )
 
 
-def _access_dialog_tabs() -> HTML:
+def access_settings_tab_from_text(value: str) -> AccessSettingsTab:
+    """Resolve a supported Access & Logs tab from a query parameter."""
+
+    return "logs" if value == "logs" else "access"
+
+
+def _access_tabs(active_tab: AccessSettingsTab) -> HTML:
     return render_dialog_tab_list(
-        "access-dialog",
-        _ACCESS_DIALOG_TABS,
-        _ACCESS_TAB.name,
+        "access-settings",
+        _ACCESS_TABS,
+        active_tab,
         label="Access and logs",
     )
 
 
-def _access_panel(state: AppState, context: PageContext) -> HTML:
+def _access_panel(state: AppState, context: PageContext, active_tab: AccessSettingsTab) -> HTML:
     return render_dialog_tab_panel(
-        "access-dialog",
+        "access-settings",
         _ACCESS_TAB,
-        _ACCESS_TAB.name,
+        active_tab,
         Form(
             password_field(
                 "Approval phrase",
                 "approval_phrase",
                 value=state.config.access.approval_phrase,
             ),
-            Small("Share this phrase with browsers you want to enroll. Blank disables enrollment."),
-            Button("Save phrase", type="submit", cls="jouzetsu-button"),
+            Small(
+                "Share this phrase with browsers you want to enroll. Blank disables enrollment.",
+                cls="jouzetsu-form-help",
+            ),
+            form_submit_actions("Save phrase", "save-approval-phrase-button"),
             action="/access/phrase",
             method="post",
+            cls="jouzetsu-global-settings-form",
         ),
         H3("Known devices", cls="jouzetsu-section-title"),
         Div(
@@ -360,6 +372,7 @@ def _device_row(
             device,
             is_current_browser=is_current_browser,
         ),
+        id=f"device-card-{device_id}",
         cls=card_classes,
     )
 
@@ -493,11 +506,11 @@ def _device_metadata_item(label: str, value: str, *, is_monospace: bool = False)
     )
 
 
-def _logs_panel(state: AppState) -> HTML:
+def _logs_panel(state: AppState, active_tab: AccessSettingsTab) -> HTML:
     return render_dialog_tab_panel(
-        "access-dialog",
+        "access-settings",
         _LOGS_TAB,
-        _ACCESS_TAB.name,
+        active_tab,
         _log_viewer(state),
     )
 
@@ -514,13 +527,15 @@ def _log_viewer(state: AppState) -> HTML:
     views: list[HTML] = []
     tabs: list[HTML] = []
     for index, path in enumerate(log_files):
-        tab_id: str = f"access-log-tab-{index}"
-        panel_id: str = f"access-log-panel-{index}"
+        file_key = quote(path.name, safe="")
+        tab_id = f"access-log-tab-{file_key}"
+        panel_id = f"access-log-panel-{file_key}"
         tabs.append(_log_tab(path, tab_id, panel_id, selected=index == 0))
         views.append(_log_panel(path, tab_id, panel_id, selected=index == 0))
     return Div(
         Div(
             *tabs,
+            id="access-log-tabs",
             role="tablist",
             aria_label="Log files",
             cls="jouzetsu-tab-list jouzetsu-log-tab-list",
@@ -553,7 +568,7 @@ def _log_panel(path: Path, tab_id: str, panel_id: str, *, selected: bool) -> HTM
     except OSError as exc:
         contents = f"Unable to read {path.name}: {exc}"
     return Div(
-        Pre(contents, cls="jouzetsu-log-output"),
+        Pre(contents, id=f"{panel_id}-output", cls="jouzetsu-log-output"),
         id=panel_id,
         role="tabpanel",
         aria_labelledby=tab_id,

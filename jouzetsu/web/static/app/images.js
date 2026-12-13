@@ -46,6 +46,10 @@ export class ImageController {
         return this.#pending > 0;
     }
 
+    get hasFailedAttachments() {
+        return this.#failed.length > 0;
+    }
+
     synchronize() {
         document.querySelectorAll('[data-image-upload-pending]').forEach((hint) => { hint.hidden = !this.isUploading; });
         this.#syncPrimary();

@@ -6,7 +6,7 @@ import {
     rememberChat,
     syncElementAttributes,
 } from './dom.js';
-import { addCsrfToken, liveFormBody, randomIdentifier, synchronizeLiveFormProgress } from './forms.js';
+import { addCsrfToken, liveFormBody, preservePasswordVisibility, randomIdentifier, synchronizeLiveFormProgress } from './forms.js';
 import { synchronizeBackendControls } from './backends.js';
 import { synchronizeModelPickers } from './model-picker.js';
 import { COMPOSER_MENU_SELECTOR } from './composer.js';
@@ -113,19 +113,23 @@ const matchesServerMessageMarkup = (current, next) => {
 const formKey = (form) => form.id || `${new URL(form.getAttribute('action') || location.href, location.origin).href}|${form.elements.namedItem('chat_id')?.value || ''}|${form.elements.namedItem('model_id')?.value || ''}`;
 
 const reconcileSurface = (current, next) => {
+    preservePasswordVisibility(current, next);
     const focus = current.contains(document.activeElement) ? document.activeElement : null;
     const focusName = focus?.name;
     const focusForm = focus?.form instanceof HTMLFormElement ? formKey(focus.form) : '';
     const selection = typeof focus?.selectionStart === 'number' ? [focus.selectionStart, focus.selectionEnd] : null;
-    const nextForms = Array.from(next.querySelectorAll('form'));
     const preserved = [];
-    for (const form of current.querySelectorAll('form[data-local-dirty], form[data-live-saving="true"]:not([data-live-committed])')) {
-        const target = nextForms.find((candidate) => formKey(candidate) === formKey(form));
-        if (!target) {
-            if (form.hasAttribute('data-local-dirty')) return false;
-            continue;
+    const localForms = current.querySelectorAll('form[data-local-dirty], form[data-live-saving="true"]:not([data-live-committed])');
+    if (localForms.length) {
+        const nextForms = new Map(Array.from(next.querySelectorAll('form'), form => [formKey(form), form]));
+        for (const form of localForms) {
+            const target = nextForms.get(formKey(form));
+            if (!target) {
+                if (form.hasAttribute('data-local-dirty')) return false;
+                continue;
+            }
+            preserved.push([target, form]);
         }
-        preserved.push([target, form]);
     }
     preserved.forEach(([target, form]) => target.replaceWith(form));
     const restoreModelPickers = synchronizeModelPickers(current, next);
@@ -156,7 +160,11 @@ export class ChatController {
     #panelRefreshesInFlight = new Set();
     #queuedPanelRefreshes = new Set();
     #submissions = new Map();
-    #dialogRequests = new Map();
+    /** @type {Promise<void> | null} */
+    #settingsRefresh = null;
+    /** @type {Promise<void> | null} */
+    #queuedSettingsRefresh = null;
+    #settingsInvalidation = 0;
 
     constructor({ composer, messages, drafts, notices, panels, images }) {
         this.#composer = composer;
@@ -239,57 +247,66 @@ export class ChatController {
         return Promise.all([this.replacePanelFragment('navigation'), this.replacePanelFragment('settings')]);
     }
 
-    refreshDialogs() {
-        return Promise.all([
-            this.#refreshDialog('global-settings-dialog', 'global'),
-            this.refreshBackends(),
-            this.#refreshDialog('access-dialog', 'access'),
-        ]);
+    /** @param {boolean} invalidatePending Whether older snapshots predate a configuration change. */
+    refreshSettings(invalidatePending = false) {
+        const current = document.querySelector('[data-utility-page]');
+        if (!(current instanceof HTMLElement)) return Promise.resolve();
+        if (invalidatePending) this.#settingsInvalidation += 1;
+        if (this.#settingsRefresh) {
+            // Await the requested snapshot without waiting indefinitely for later progress events.
+            this.#queuedSettingsRefresh ??= this.#settingsRefresh.then(() => {
+                this.#queuedSettingsRefresh = null;
+                return this.refreshSettings();
+            });
+            return this.#queuedSettingsRefresh;
+        }
+        this.#settingsRefresh = this.#refreshSettings(current.id, current.dataset.utilityPage)
+            .finally(() => { this.#settingsRefresh = null; });
+        return this.#settingsRefresh;
     }
 
-    refreshBackends() {
-        return this.#refreshDialog('backends-dialog', 'backends');
+    refreshBackends(invalidatePending = false) {
+        return byId('backends-settings') ? this.refreshSettings(invalidatePending) : Promise.resolve();
     }
 
-    async #refreshDialog(id, fragment) {
+    async #refreshSettings(id, fragment) {
         let current = byId(id);
-        if (!(current instanceof HTMLDialogElement)) return;
-        const request = (this.#dialogRequests.get(id) || 0) + 1;
-        this.#dialogRequests.set(id, request);
+        if (!(current instanceof HTMLElement)) return;
+        const invalidation = this.#settingsInvalidation;
         const tab = current.querySelector('[role="tab"][aria-selected="true"]')?.dataset.tabName || '';
         try {
             const response = await fetch(`/fragments/${fragment}?tab=${encodeURIComponent(tab)}`, {
                 headers: {'HX-Request': 'true'}, cache: 'no-store',
             });
             const markup = await response.text();
-            if (!response.ok || this.#dialogRequests.get(id) !== request) return;
+            if (!response.ok || invalidation !== this.#settingsInvalidation) return;
             current = byId(id);
-            if (!(current instanceof HTMLDialogElement)) return;
+            if (!(current instanceof HTMLElement)) return;
             const next = parseFragment(markup, id);
             if (!next) return;
-            const active = current.querySelector('[role="tab"][aria-selected="true"]')?.dataset.tabName || '';
-            const open = current.open;
+            const selectedTabs = Array.from(current.querySelectorAll('[role="tab"][aria-selected="true"]'), tab => tab.id);
             const openChildren = Array.from(current.querySelectorAll('dialog[open]'), (dialog) => dialog.id);
-            const scrollPositions = new Map([current, ...current.querySelectorAll('dialog, [data-tab-list]')].map(
+            const scrollPositions = new Map([byId('utility-main'), current, ...current.querySelectorAll('dialog, [data-tab-list], .jouzetsu-log-output')].filter(element => element?.id).map(
                 (element) => [element.id, [element.scrollLeft, element.scrollTop]],
             ));
             const detailKey = (details, index) => details.id || details.dataset.testid || String(index);
             const expanded = new Map(Array.from(current.querySelectorAll('details')).map((details, index) => [detailKey(details, index), details.open]));
-            next.removeAttribute('open');
             next.querySelectorAll('dialog').forEach((dialog) => dialog.removeAttribute('open'));
             next.querySelectorAll('details').forEach((details, index) => { details.open = expanded.get(detailKey(details, index)) || false; });
-            this.#notices.preserveDialogFeedback(current, next);
+            this.#notices.preserveSurfaceFeedback(current, next);
             const reconciled = reconcileSurface(current, next);
             if (!reconciled) return;
             synchronizeBackendControls(next);
             synchronizeLiveFormProgress();
-            const activeTab = next.querySelector(`[role="tab"][data-tab-name="${CSS.escape(active)}"]`);
-            if (activeTab) this.#panels.activateTab(activeTab);
-            if (open) {
+            for (const tabId of selectedTabs) {
+                const tab = next.querySelector(`#${CSS.escape(tabId)}`);
+                if (tab) this.#panels.activateTab(tab, false, false);
+            }
+            this.#panels.synchronizeUtilityTabUrl();
+            if (openChildren.length) {
                 const focusTarget = reconciled instanceof HTMLElement ? reconciled : null;
                 const hadAutofocus = focusTarget?.hasAttribute('autofocus');
                 if (focusTarget) focusTarget.setAttribute('autofocus', '');
-                next.showModal();
                 for (const childId of openChildren) {
                     const child = byId(childId);
                     if (child instanceof HTMLDialogElement) child.showModal();
@@ -466,7 +483,7 @@ export class ChatController {
             if (form.dataset.liveBackendsOnly !== 'true') {
                 await Promise.all([this.replaceFragment(), this.refreshPanels()]);
             }
-            if (new URL(form.action).pathname.startsWith('/settings/backends/')) await this.refreshBackends();
+            if (new URL(form.action).pathname.startsWith('/settings/backends/')) await this.refreshBackends(true);
             if (!resubmit && form.dataset.liveCloseDialog) this.#panels.closeDialog(byId(form.dataset.liveCloseDialog));
             this.#notices.announceForForm(
                 form,
@@ -507,9 +524,17 @@ export class ChatController {
 
     async navigate(href) {
         const url = new URL(href, window.location.origin);
-        if (url.origin !== window.location.origin || !/^\/chats\/[A-Za-z0-9]+$/.test(url.pathname)) return;
-        if (this.#images.isUploading && !await this.#images.flush()) return;
-        if (!await this.#drafts.preserve()) return;
+        if (url.origin !== window.location.origin || !(url.pathname === '/' || /^\/chats\/[A-Za-z0-9]+$/.test(url.pathname))) return;
+        if (!await this.#preserveChatChanges()) return;
+        if (url.pathname === '/' && this.#images.hasFailedAttachments) {
+            this.#panels.close({ refresh: false });
+            this.#notices.announce('Retry or discard unsaved attachments in their original chat before leaving.', true);
+            return;
+        }
+        if (url.pathname === '/') {
+            window.location.assign(url.href);
+            return;
+        }
         this.#panels.close({ refresh: false });
         const currentUrl = new URL(window.location.href);
         this.#setHistoryUrl(url, currentUrl.searchParams.has('edit') && !url.searchParams.has('edit'));
@@ -517,13 +542,31 @@ export class ChatController {
     }
 
     async handlePopstate() {
+        const settings = document.querySelector('[data-utility-page]');
+        if (settings instanceof HTMLElement) {
+            const name = new URL(location.href).searchParams.get('tab');
+            const tab = settings.querySelector(`[role="tab"][data-tab-name="${CSS.escape(name || '')}"]`)
+                || settings.querySelector('[role="tab"]');
+            if (tab) this.#panels.activateTab(tab, false, false);
+            this.#panels.synchronizeUtilityTabUrl();
+            return;
+        }
         if (!/^\/chats\/[A-Za-z0-9]+$/.test(window.location.pathname)) return;
-        if (this.#images.isUploading && !await this.#images.flush() || !await this.#drafts.preserve()) {
+        if (!await this.#preserveChatChanges()) {
             const id = byId('chat-fragment')?.dataset.chatId;
             if (id) history.replaceState({}, '', `/chats/${id}`);
             return;
         }
         await Promise.all([this.replaceFragment(), this.refreshPanels()]);
+    }
+
+    async #preserveChatChanges() {
+        // Edits and attachments can arrive while an earlier save is awaiting acknowledgment.
+        do {
+            if (this.#images.isUploading && !await this.#images.flush()) return false;
+            if (!await this.#drafts.preserve()) return false;
+        } while (this.#images.isUploading || this.#drafts.isDirty);
+        return true;
     }
 
     scheduleRefresh(kind) {

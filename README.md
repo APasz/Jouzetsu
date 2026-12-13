@@ -284,7 +284,11 @@ fails. In-flight resources remain available after a timeout; callers must report
 the outcome and can retry shutdown after pending work finishes. Adapter cleanup
 failures are logged and retried without rejecting an already committed edit.
 
-**Backends** sits beside **Global settings** and **Access & Logs** in the chat menu.
+**Backends** and **Global settings** are utility cards on the homepage.
+**Access & Logs** appears alongside them when using localhost.
+These open full pages at `/backends`, `/settings`, and `/access`; each page links
+back to the homepage through the Jouzetsu logo. Tabs stay in the URL for bookmarks
+and browser history. Individual model editors remain dialogs within Backends.
 Each connection has a tab with model cards; opening a card shows its configuration
 and load/unload actions. Only loaded models have an Unload button on their card.
 Backend connection settings and defaults are in the collapsible Backend settings section.

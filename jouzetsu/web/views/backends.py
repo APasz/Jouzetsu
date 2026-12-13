@@ -19,6 +19,7 @@ from ...runtime import REASONING_OPTIONS
 from ...sampling import SamplingParameters
 from ...state import AppState
 from ..html import (
+    H1,
     H2,
     H3,
     HTML,
@@ -54,7 +55,7 @@ from .tabs import (
     render_dialog_tab_panel,
 )
 
-_DIALOG_ID: Final[str] = "backends-dialog"
+_SETTINGS_ID: Final[str] = "backends-settings"
 _NEW_TAB: Final[DialogTab] = DialogTab("new", "+ New Backend")
 type BackendAction = Literal["test", "remove", "load", "unload", "default-model", "delete-model"]
 _ACTION_FEEDBACK: Final[dict[BackendAction, tuple[str, str]]] = {
@@ -146,7 +147,7 @@ def _backend_tab(backend: BackendConfig, health: BackendReachability, summary: s
     )
 
 
-def render_backends_dialog(state: AppState, *, active_tab: str = "", notice: str = "", error: str = "") -> HTML:
+def render_backends_settings(state: AppState, *, active_tab: str = "", notice: str = "", error: str = "") -> HTML:
     """Give each configured connection its own tab, independent of backend kind."""
 
     configuration = state.config.backends
@@ -157,16 +158,15 @@ def render_backends_dialog(state: AppState, *, active_tab: str = "", notice: str
     tabs = (*backend_tabs, _NEW_TAB)
     if active_tab not in {tab.name for tab in tabs}:
         active_tab = tabs[0].name
-    return Dialog(
+    return Section(
         Div(
             Div(
                 Div(
-                    H2("Backends", id=f"{_DIALOG_ID}-title", cls="jouzetsu-modal-title"),
-                    close_dialog_button(_DIALOG_ID),
+                    H1("Backends", id=f"{_SETTINGS_ID}-title", cls="jouzetsu-utility-title"),
                     cls="jouzetsu-dialog-heading",
                 ),
                 render_dialog_tab_list(
-                    _DIALOG_ID,
+                    _SETTINGS_ID,
                     tabs,
                     active_tab,
                     label="Backend connections",
@@ -178,7 +178,7 @@ def render_backends_dialog(state: AppState, *, active_tab: str = "", notice: str
             Div(
                 P(
                     "Manage connections and their models.",
-                    id=f"{_DIALOG_ID}-description",
+                    id=f"{_SETTINGS_ID}-description",
                     cls="jouzetsu-dialog-description",
                 ),
                 Form(
@@ -219,18 +219,19 @@ def render_backends_dialog(state: AppState, *, active_tab: str = "", notice: str
                     data_live_notice="Default backend saved",
                 ),
                 *(
-                    render_dialog_tab_panel(_DIALOG_ID, tab, active_tab, _backend_panel(state, backend))
+                    render_dialog_tab_panel(_SETTINGS_ID, tab, active_tab, _backend_panel(state, backend))
                     for tab, backend in zip(backend_tabs, configuration.backends, strict=True)
                 ),
-                render_dialog_tab_panel(_DIALOG_ID, _NEW_TAB, active_tab, _new_backend_form()),
+                render_dialog_tab_panel(_SETTINGS_ID, _NEW_TAB, active_tab, _new_backend_form()),
                 cls="jouzetsu-dialog-body",
             ),
             cls="jouzetsu-modal-card",
         ),
-        id=_DIALOG_ID,
-        cls="jouzetsu-dialog jouzetsu-backends-dialog",
-        aria_labelledby=f"{_DIALOG_ID}-title",
-        aria_describedby=f"{_DIALOG_ID}-description",
+        id=_SETTINGS_ID,
+        cls="jouzetsu-utility-content jouzetsu-backends-settings",
+        data_utility_page="backends",
+        aria_labelledby=f"{_SETTINGS_ID}-title",
+        aria_describedby=f"{_SETTINGS_ID}-description",
     )
 
 
@@ -435,7 +436,7 @@ def _model_download_controls(state: AppState, backend: BackendConfig, *, fingerp
         _download_status(backend, job) if job else None,
         Details(
             Summary("Download model from Hugging Face"),
-            P(f"Download public GGUF models to {backend.name}. You can close this dialog while downloading."),
+            P(f"Download public GGUF models to {backend.name}. You can leave this page while downloading."),
             Form(
                 _snapshot(fingerprint),
                 field(

@@ -43,7 +43,6 @@ from ..html import (
     Div,
     Form,
     Header,
-    Img,
     Input,
     Label,
     Main,
@@ -60,7 +59,7 @@ from ..html import (
 from ..icon import app_icon_url
 from ..security import CSRF_FORM_FIELD
 from .context import PageContext
-from .controls import count_label, csrf_context, field
+from .controls import count_label, csrf_context, field, render_workspace_brand
 from .feedback import render_notice_area, storage_warning
 from .icons import render_icon
 
@@ -111,25 +110,7 @@ def render_character_page(
 
 def _character_workspace_header(state: AppState) -> HTML:
     return Header(
-        A(
-            Img(
-                src=app_icon_url(state.config.ui.icon_colors),
-                alt="",
-                cls="jouzetsu-workspace-brand-icon",
-            ),
-            Span("Jouzetsu", cls="jouzetsu-workspace-brand"),
-            href="/",
-            cls="jouzetsu-workspace-brand-lockup",
-        ),
-        Div(
-            A("Chats", href="/chats", cls="jouzetsu-workspace-link"),
-            A(
-                "Characters",
-                href="/characters",
-                cls="jouzetsu-workspace-link is-active",
-            ),
-            cls="jouzetsu-workspace-nav",
-        ),
+        render_workspace_brand(app_icon_url(state.config.ui.icon_colors)),
         cls="jouzetsu-workspace-topbar",
     )
 

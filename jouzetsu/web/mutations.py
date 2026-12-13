@@ -22,10 +22,10 @@ from ..inference import ChatBusy, RevisionConflict, SendResult
 from ..models import Chat, Message
 from ..state import AppState
 from .form_data import form_values
+from .navigation import UTILITY_PATHS, UtilityName
 from .request_access import RequestAccess
 
-type DialogName = Literal["", "global", "access", "backends"]
-type DialogTabName = Literal["", "behaviour", "appearance", "new"] | BackendId
+type UtilityTabName = Literal["", "behaviour", "appearance", "new"] | BackendId
 log = logging.getLogger(__name__)
 
 
@@ -44,8 +44,8 @@ class Mutations:
         notice: str | Callable[[], str],
         require_global_settings: bool = False,
         require_access_management: bool = False,
-        dialog: DialogName = "",
-        dialog_tab: DialogTabName = "",
+        utility: UtilityName | None = None,
+        utility_tab: UtilityTabName = "",
     ) -> Response:
         _ = await self._access.require(
             request,
@@ -64,7 +64,7 @@ class Mutations:
             if isinstance(result, Chat):
                 chat_id = result.id
             elif isinstance(result, BackendConfig):
-                dialog_tab = result.id
+                utility_tab = result.id
             if chat_id and chat_id not in self._state.registry:
                 chat_id = ""
         except HTTPException:
@@ -82,8 +82,8 @@ class Mutations:
         destination = self.redirect(
             chat_id=chat_id,
             notice=notice() if callable(notice) else notice,
-            dialog=dialog,
-            dialog_tab=dialog_tab,
+            utility=utility,
+            utility_tab=utility_tab,
         )
         if request.headers.get("HX-Request") == "true":
             headers = {"X-Jouzetsu-Location": destination.headers["location"]}
@@ -110,18 +110,20 @@ class Mutations:
         chat_id: str = "",
         notice: str = "",
         error: str = "",
-        dialog: DialogName = "",
-        dialog_tab: DialogTabName = "",
+        utility: UtilityName | None = None,
+        utility_tab: UtilityTabName = "",
     ) -> RedirectResponse:
         values = {
             key: value[:240]
             for key, value in {
                 "notice": notice,
                 "error": error,
-                "dialog": dialog,
-                "tab": dialog_tab,
+                "tab": utility_tab,
             }.items()
             if value
         }
-        path = f"/chats/{chat_id}" if chat_id else "/chats"
+        if utility is not None:
+            path = UTILITY_PATHS[utility]
+        else:
+            path = f"/chats/{chat_id}" if chat_id else "/chats"
         return RedirectResponse(path + (f"?{urlencode(values)}" if values else ""), status_code=303)

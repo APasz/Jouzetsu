@@ -1,4 +1,4 @@
-"""Global application-settings dialog rendering."""
+"""Global application-settings page content."""
 
 from __future__ import annotations
 
@@ -17,12 +17,11 @@ from ...config import (
 )
 from ...state import AppState
 from ..html import (
-    H2,
+    H1,
     H3,
     HTML,
     Button,
     Details,
-    Dialog,
     Div,
     Form,
     Input,
@@ -37,10 +36,8 @@ from ..html import (
     Textarea,
 )
 from ..theme import resolved_theme_colours
-from .context import PageContext
 from .controls import (
     checkbox,
-    close_dialog_button,
     field,
     form_submit_actions,
     reset_form_button,
@@ -68,9 +65,8 @@ _APP_EDITOR_EXCLUDED_FIELDS: Final[frozenset[str]] = frozenset(
 )
 
 
-def render_global_settings_dialog(
+def render_global_settings(
     state: AppState,
-    context: PageContext,
     *,
     active_tab: GlobalSettingsTab = "behaviour",
     notice: str = "",
@@ -78,48 +74,45 @@ def render_global_settings_dialog(
 ) -> HTML:
     """Render application-wide behaviour and appearance defaults."""
 
-    return Dialog(
+    return Section(
         Div(
-            H2(
+            H1(
                 "Global settings",
-                id="global-settings-dialog-title",
-                cls="jouzetsu-modal-title",
+                id="global-settings-title",
+                cls="jouzetsu-utility-title",
             ),
             P(
                 "Chat defaults and appearance.",
-                id="global-settings-dialog-description",
+                id="global-settings-description",
                 cls="jouzetsu-dialog-description",
             ),
             dialog_feedback(notice=notice, error=error),
             render_dialog_tab_list(
-                "global-settings-dialog",
+                "global-settings",
                 _GLOBAL_SETTINGS_TABS,
                 active_tab,
                 label="Global settings sections",
             ),
             render_dialog_tab_panel(
-                "global-settings-dialog",
+                "global-settings",
                 _BEHAVIOUR_TAB,
                 active_tab,
                 _system_prompt_form(state),
                 _generation_defaults_form(state),
             ),
             render_dialog_tab_panel(
-                "global-settings-dialog",
+                "global-settings",
                 _APPEARANCE_TAB,
                 active_tab,
                 _appearance_form(state),
             ),
-            Div(
-                close_dialog_button("global-settings-dialog"),
-                cls="jouzetsu-dialog-actions",
-            ),
             cls="jouzetsu-modal-card jouzetsu-global-settings-card",
         ),
-        id="global-settings-dialog",
-        cls="jouzetsu-dialog",
-        aria_labelledby="global-settings-dialog-title",
-        aria_describedby="global-settings-dialog-description",
+        id="global-settings",
+        cls="jouzetsu-utility-content",
+        data_utility_page="global",
+        aria_labelledby="global-settings-title",
+        aria_describedby="global-settings-description",
     )
 
 
