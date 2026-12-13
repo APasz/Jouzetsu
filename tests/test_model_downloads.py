@@ -95,6 +95,78 @@ def test_repository_sizes_group_complete_shards_and_ignore_projectors() -> None:
     assert unknown.variants == (GGUFVariant("Q4_K_M"),)
 
 
+@pytest.mark.parametrize("architecture", ["strata", "strata-ple", "STRATA-Q4-LITE", " strata-ple ", None])
+def test_strata_packages_are_rejected_even_without_architecture_metadata(architecture: str | None) -> None:
+    payload = metadata(
+        ("strata/ple-Uncensored-AD-Q5_1.gguf", 15360344384),
+        ("strata/trunk40-Uncensored-AD-IQ4_XS.gguf", 21714771264),
+        ("vision/mmproj-Qwen4-35B-A3B-Uncensored-AD-BF16.gguf", 902822048),
+    )
+    if architecture is not None:
+        payload["gguf"] = {"architecture": architecture}
+    with pytest.raises(
+        ValueError, match="Strata runtime package" if architecture else "No unambiguous standalone GGUF"
+    ):
+        _ = parse_huggingface_model("Jimesarrice/Qwen4-Strata", payload)
+
+
+@pytest.mark.parametrize("architecture", [None, "llama", "qwen4exp", "future-model-architecture"])
+def test_repository_checks_do_not_require_an_architecture_allowlist(architecture: str | None) -> None:
+    payload = metadata(("model-Q4_K_M.gguf", 100))
+    payload["gguf"] = {"architecture": architecture}
+    assert parse_huggingface_model(_CATALOG.repository, payload).variants == (GGUFVariant("Q4_K_M", 100),)
+
+
+@pytest.mark.parametrize("architecture", ["", " ", 17, [], {}])
+def test_invalid_gguf_architecture_metadata_fails_explicitly(architecture: object) -> None:
+    payload = metadata(("model-Q4_K_M.gguf", 100))
+    payload["gguf"] = {"architecture": architecture}
+    with pytest.raises(BackendError, match="invalid GGUF architecture"):
+        _ = parse_huggingface_model(_CATALOG.repository, payload)
+
+
+@pytest.mark.parametrize("gguf", [False, "strata-ple", [], {1: "strata-ple"}])
+def test_invalid_gguf_metadata_has_a_repository_specific_error(gguf: object) -> None:
+    payload = metadata(("model-Q4_K_M.gguf", 100))
+    payload["gguf"] = gguf
+    with pytest.raises(BackendError, match="Hugging Face returned invalid GGUF metadata"):
+        _ = parse_huggingface_model(_CATALOG.repository, payload)
+
+
+@pytest.mark.parametrize(
+    "companion",
+    [
+        "adapter-model-F16",
+        "LoRA-model-F16",
+        "model-LoRA-F16",
+        "model-adapter-F16",
+        "ple-model-F16",
+        "trunk40-model-F16",
+        "adapters/model-F16",
+        "model-LoRA-F16-imat",
+    ],
+)
+@pytest.mark.parametrize("split", [False, True])
+def test_companion_files_are_not_offered_or_selected_by_shared_quantization(companion: str, split: bool) -> None:
+    suffixes = ("-00001-of-00002", "-00002-of-00002") if split else ("",)
+    companions = tuple((f"{companion}{suffix}.gguf", 20) for suffix in suffixes)
+    payload = metadata(("model-Q4_K_M.gguf", 100), ("model-F16.gguf", 200), *companions)
+    assert parse_huggingface_model(_CATALOG.repository, payload).variants == (GGUFVariant("Q4_K_M", 100),)
+    with pytest.raises(ValueError, match="cannot be used alone"):
+        _ = parse_huggingface_model(_CATALOG.repository, metadata(*companions))
+
+
+@pytest.mark.parametrize(
+    "model", ["model-LoRA-merged", "LoRA-merged-model", "merged-LoRA-model", "adapter-merged-model"]
+)
+def test_merged_lora_models_and_similarly_named_models_are_still_offered(model: str) -> None:
+    catalog = parse_huggingface_model(
+        _CATALOG.repository,
+        metadata((f"{model}-Q4_K_M.gguf", 100), ("pleased-model-Q8_0.gguf", 200)),
+    )
+    assert catalog == _CATALOG
+
+
 def test_dynamic_quantizations_retain_their_distinct_backend_tags() -> None:
     catalog = parse_huggingface_model(
         _CATALOG.repository,
@@ -403,6 +475,47 @@ class DownloadBackend(FakeBackend):
         )
 
 
+@pytest.mark.parametrize("latest_fails", [False, True])
+def test_overlapping_repository_checks_cannot_publish_an_older_catalog(tmp_path: Path, latest_fails: bool) -> None:
+    async def exercise() -> None:
+        config = backend(native=True)
+        harness = Harness(tmp_path, (config,), adapter_factory=DownloadBackend)
+        runtime = harness.runtime
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        newest = replace(_CATALOG, repository="owner/new-model")
+
+        async def inspect(source: str) -> HuggingFaceModel:
+            if source == _CATALOG.repository:
+                entered.set()
+                await release.wait()
+                return _CATALOG
+            if latest_fails:
+                raise ValueError("No standalone model")
+            return newest
+
+        with patch("jouzetsu.inference.inspect_huggingface_model", inspect):
+            older = asyncio.create_task(runtime.inspect_model_download(config.id, _CATALOG.repository))
+            try:
+                await asyncio.wait_for(entered.wait(), 1)
+                if latest_fails:
+                    with pytest.raises(ValueError, match="No standalone model"):
+                        _ = await runtime.inspect_model_download(config.id, newest.repository)
+                else:
+                    assert await runtime.inspect_model_download(config.id, newest.repository) is newest
+                release.set()
+                with pytest.raises(RevisionConflict, match="newer repository check"):
+                    _ = await older
+                assert runtime.download_catalog(config.id) is (None if latest_fails else newest)
+                assert [change.kind for change in harness.changes] == [ChangeKind.BACKENDS]
+            finally:
+                release.set()
+                _ = await asyncio.gather(older, return_exceptions=True)
+                assert await runtime.shutdown()
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("ollama_tag", [None, "Q4_K_M-imat"])
 def test_background_download_deduplicates_and_allows_chat_and_refreshes_inventory(
     tmp_path: Path, ollama_tag: str | None
@@ -607,6 +720,44 @@ def test_download_routes_require_checked_quantization_snapshot_and_csrf(tmp_path
                 assert response.status_code == 200
                 fragment = await client.get("/fragments/backends")
                 assert "Q4_K_M · 100 B" in fragment.text
+                assert f'href="{_REQUEST.url}"' in fragment.text
+                assert "File checks do not confirm runtime compatibility" in fragment.text
+                missing_catalog = await client.post(
+                    f"{prefix}/download-model", data={**values, "quantization": "Q4_K_M"}, headers=headers
+                )
+                assert missing_catalog.status_code == 400
+                catalog_id = state.inference.download_catalog_id(config.id)
+                assert catalog_id is not None
+                values["catalog_id"] = catalog_id
+                with patch(
+                    "jouzetsu.inference.inspect_huggingface_model",
+                    AsyncMock(side_effect=ValueError("This repository contains a Strata runtime package.")),
+                ):
+                    rejected = await client.post(f"{prefix}/inspect-download", data=values, headers=headers)
+                assert rejected.status_code == 400
+                assert "Strata runtime package" in rejected.text
+                assert state.inference.download_catalog(config.id) is None
+                fragment = await client.get("/fragments/backends")
+                assert 'name="quantization"' not in fragment.text
+                assert (
+                    await client.post(
+                        f"{prefix}/download-model", data={**values, "quantization": "Q4_K_M"}, headers=headers
+                    )
+                ).status_code == 400
+                assert state.inference.model_download(config.id) is None
+                with patch("jouzetsu.inference.inspect_huggingface_model", AsyncMock(return_value=_CATALOG)):
+                    assert (
+                        await client.post(f"{prefix}/inspect-download", data=values, headers=headers)
+                    ).status_code == 200
+                stale_catalog = await client.post(
+                    f"{prefix}/download-model", data={**values, "quantization": "Q4_K_M"}, headers=headers
+                )
+                assert stale_catalog.status_code == 409
+                assert "repository check has changed" in stale_catalog.text
+                assert state.inference.model_download(config.id) is None
+                catalog_id = state.inference.download_catalog_id(config.id)
+                assert catalog_id is not None
+                values["catalog_id"] = catalog_id
                 assert (
                     await client.post(
                         f"{prefix}/download-model", data={**values, "quantization": "Q2_K"}, headers=headers

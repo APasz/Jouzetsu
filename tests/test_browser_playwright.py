@@ -41,6 +41,7 @@ from jouzetsu.config import (
     MessageActionStyle,
     StarterPrompt,
 )
+from jouzetsu.huggingface import parse_huggingface_model
 from jouzetsu.model_downloads import (
     DownloadPhase,
     DownloadProgress,
@@ -2212,6 +2213,92 @@ def test_model_download_progress_survives_page_navigation_and_dirty_forms(
         expect(source).to_have_value(other_catalog.repository)
     finally:
         downloads.complete.set()
+
+
+@pytest.mark.parametrize("viewport_width", [960, 390])
+@pytest.mark.parametrize("remote_check", [False, True])
+def test_incompatible_repository_check_clears_dirty_download_selection(
+    browser_page: Page,
+    browser_server: BrowserServer,
+    monkeypatch: pytest.MonkeyPatch,
+    viewport_width: int,
+    remote_check: bool,
+    tmp_path: Path,
+) -> None:
+    class Downloads:
+        @property
+        def supports_download_cancellation(self) -> bool:
+            return True
+
+        def download_model(self, _: ModelDownloadRequest) -> AsyncGenerator[DownloadProgress]:
+            raise AssertionError("An incompatible repository must not start a download")
+
+    catalog = HuggingFaceModel("owner/model-GGUF", (GGUFVariant("Q4_K_M", 1024**3), GGUFVariant("Q8_0", 2 * 1024**3)))
+    incompatible = "owner/Strata-model"
+
+    async def inspect(source: str) -> HuggingFaceModel:
+        if source == catalog.repository:
+            return catalog
+        return parse_huggingface_model(
+            source, {"private": False, "gated": False, "gguf": {"architecture": "strata-ple"}}
+        )
+
+    downloads = Downloads()
+    monkeypatch.setattr(BrowserTestBackend, "model_downloads", property(lambda _: downloads))
+    monkeypatch.setattr("jouzetsu.inference.inspect_huggingface_model", inspect)
+    if not remote_check:
+        browser_page.add_init_script("delete window.EventSource;")
+    browser_page.set_viewport_size({"width": viewport_width, "height": 844})
+    _open_utility_page(browser_page, "/backends")
+    browser_page.get_by_text("Download model from Hugging Face", exact=True).click()
+    source = browser_page.get_by_role("textbox", name="Hugging Face repository")
+    source.fill(catalog.repository)
+    with browser_page.expect_response("**/inspect-download") as checked:
+        browser_page.get_by_role("button", name="Check repository", exact=True).click()
+    assert checked.value.ok
+    link = browser_page.get_by_role("link", name="Read the model card and requirements")
+    expect(link).to_have_attribute("href", f"https://huggingface.co/{catalog.repository}")
+    quantization = browser_page.get_by_role("combobox", name="Quantization", exact=True)
+    quantization.select_option("Q8_0")
+    source.fill(incompatible)
+    backend = browser_server.state.config.backends.backends[0]
+    token = browser_page.locator("[data-csrf-token]").get_attribute("data-csrf-token")
+    assert token is not None
+
+    def remote_inspect(repository: str) -> int:
+        return browser_page.request.post(
+            f"/settings/backends/{backend.id}/inspect-download",
+            headers={"X-Jouzetsu-CSRF": token, "HX-Request": "true"},
+            form={"repository": repository, "backend_fingerprint": backend_fingerprint(backend)},
+        ).status
+
+    if remote_check:
+        assert remote_inspect(incompatible) == 400
+    else:
+        with browser_page.expect_response("**/inspect-download") as rejected:
+            browser_page.get_by_role("button", name="Check repository", exact=True).click()
+        assert rejected.value.status == 400
+        expect(browser_page.get_by_role("alert")).to_contain_text("Strata runtime package")
+    expect(quantization).to_have_count(0)
+    expect(browser_page.get_by_role("button", name="Download model", exact=True)).to_have_count(0)
+    expect(source).to_have_value(incompatible)
+    browser_page.screenshot(path=str(tmp_path / "incompatible-download.png"))
+    source.fill(catalog.repository)
+    with browser_page.expect_response("**/inspect-download") as rechecked:
+        browser_page.get_by_role("button", name="Check repository", exact=True).click()
+    assert rechecked.value.ok
+    expect(quantization).to_have_value("Q4_K_M")
+    expect(browser_page.get_by_role("button", name="Download model", exact=True)).to_be_enabled()
+    quantization.select_option("Q8_0")
+    source.fill("owner/unsaved-repository")
+    catalog = replace(catalog, variants=(GGUFVariant("Q5_K_M", 1024**3),))
+    assert remote_inspect(catalog.repository) == 200
+    if not remote_check:
+        with browser_page.expect_response("**/download-model") as stale:
+            browser_page.get_by_role("button", name="Download model", exact=True).click()
+        assert stale.value.status == 409
+    expect(quantization).to_have_value("Q5_K_M")
+    expect(source).to_have_value("owner/unsaved-repository")
 
 
 def test_ollama_model_management_controls_are_visible(browser_page: Page, browser_server: BrowserServer) -> None:

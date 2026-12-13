@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from enum import Enum
 from functools import wraps
 from typing import Concatenate
+from uuid import uuid4
 
 from .async_workers import complete_before_cancelling
 from .backend_codec import backend_fingerprint
@@ -269,6 +270,9 @@ class InferenceRuntime:
 
     def download_catalog(self, backend_id: BackendId) -> HuggingFaceModel | None:
         return self._backends[backend_id].download_catalog
+
+    def download_catalog_id(self, backend_id: BackendId) -> str | None:
+        return self._backends[backend_id].download_catalog_id
 
     def model_download(self, backend_id: BackendId) -> ModelDownloadJob | None:
         return self._backends[backend_id].download
@@ -1018,14 +1022,29 @@ class InferenceRuntime:
     ) -> HuggingFaceModel:
         async with self._maintenance(backend_id, expected_fingerprint=expected_fingerprint, serialize=False) as runtime:
             _ = self._download_provider(backend_id, runtime)
-            catalog = await inspect_huggingface_model(source)
-            runtime.download_catalog = catalog
-        await self._notify(ChangeKind.BACKENDS)
+            catalog_id = uuid4().hex
+            runtime.download_catalog_id = catalog_id
+            runtime.download_catalog = None
+            try:
+                catalog = await inspect_huggingface_model(source)
+                if runtime.download_catalog_id != catalog_id:
+                    raise RevisionConflict(
+                        "A newer repository check superseded this one. Use the latest download choices."
+                    )
+                runtime.download_catalog = catalog
+            finally:
+                if runtime.download_catalog_id == catalog_id:
+                    await self._notify(ChangeKind.BACKENDS)
         return catalog
 
     @_command
     async def start_model_download(
-        self, backend_id: BackendId, request: ModelDownloadRequest, *, expected_fingerprint: str | None = None
+        self,
+        backend_id: BackendId,
+        request: ModelDownloadRequest,
+        *,
+        expected_fingerprint: str | None = None,
+        expected_catalog_id: str | None = None,
     ) -> ModelDownloadJob:
         async with self._maintenance(backend_id, expected_fingerprint=expected_fingerprint, serialize=False) as runtime:
             provider = self._download_provider(backend_id, runtime)
@@ -1042,6 +1061,8 @@ class InferenceRuntime:
             catalog = runtime.download_catalog
             if catalog is None or catalog.repository != request.repository:
                 raise ValueError("Check this Hugging Face repository before downloading.")
+            if expected_catalog_id is not None and expected_catalog_id != runtime.download_catalog_id:
+                raise RevisionConflict("The repository check has changed. Review the latest download choices.")
             variant = catalog.variant(request.quantization)
             job = ModelDownloadJob(
                 replace(request, ollama_tag=variant.ollama_tag),

@@ -30,6 +30,7 @@ class BackendRuntime:
     changing_model_id: str | None = None
     discovery_error: BackendError | None = None
     download_catalog: HuggingFaceModel | None = None
+    download_catalog_id: str | None = None
     download: ModelDownloadJob | None = None
     pending_model_deletions: set[str] = field(default_factory=set)
 

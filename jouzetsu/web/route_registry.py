@@ -1183,6 +1183,7 @@ def _register_backend_routes(context: RouteContext) -> None:
                         huggingface_repository(form.required_text("repository")), form.required_text("quantization")
                     ),
                     expected_fingerprint=form.required_text("backend_fingerprint"),
+                    expected_catalog_id=form.required_text("catalog_id"),
                 )
                 return
             if action == "cancel-download":

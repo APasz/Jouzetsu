@@ -36,6 +36,11 @@ def huggingface_repository(source: str) -> str:
     return source
 
 
+def huggingface_model_url(repository: str) -> str:
+    """Build the canonical model-card URL from a repository ID or Hub URL."""
+    return f"https://huggingface.co/{huggingface_repository(repository)}"
+
+
 @dataclass(frozen=True, slots=True)
 class GGUFVariant:
     quantization: str
@@ -87,7 +92,7 @@ class ModelDownloadRequest:
 
     @property
     def url(self) -> str:
-        return f"https://huggingface.co/{self.repository}"
+        return huggingface_model_url(self.repository)
 
     @property
     def ollama_model(self) -> str:

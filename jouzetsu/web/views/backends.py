@@ -14,7 +14,7 @@ from ...backend_models import (
     RegisteredModel,
 )
 from ...backend_protocol import BackendReachability, ModelAvailability
-from ...model_downloads import DownloadPhase, ModelDownloadJob
+from ...model_downloads import DownloadPhase, ModelDownloadJob, huggingface_model_url
 from ...runtime import REASONING_OPTIONS
 from ...sampling import SamplingParameters
 from ...state import AppState
@@ -23,6 +23,7 @@ from ..html import (
     H2,
     H3,
     HTML,
+    A,
     Button,
     Details,
     Dialog,
@@ -424,6 +425,7 @@ def _model_download_controls(state: AppState, backend: BackendConfig, *, fingerp
     if not state.inference.supports_model_downloads(backend.id):
         return None
     catalog = state.inference.download_catalog(backend.id)
+    catalog_id = state.inference.download_catalog_id(backend.id)
     job = state.inference.model_download(backend.id)
     active = job is not None and job.active
     selection_id = f"download-start-{backend.id}"
@@ -437,6 +439,11 @@ def _model_download_controls(state: AppState, backend: BackendConfig, *, fingerp
         Details(
             Summary("Download model from Hugging Face"),
             P(f"Download public GGUF models to {backend.name}. You can leave this page while downloading."),
+            P(
+                "Choose a complete model made for your backend. Some GGUF files are adapters, companion files, "
+                "or packages that require another runtime.",
+                cls="jouzetsu-form-help",
+            ),
             Form(
                 _snapshot(fingerprint),
                 field(
@@ -458,16 +465,27 @@ def _model_download_controls(state: AppState, backend: BackendConfig, *, fingerp
                 action=f"/settings/backends/{backend.id}/inspect-download",
                 method="post",
                 data_live_submit="true",
-                data_live_notice="Repository checked",
+                data_live_notice="GGUF downloads found",
                 data_live_backends_only="true",
-                data_live_discard_edits=selection_id,
+                data_live_refresh_on_error="true",
                 cls="jouzetsu-backend-form",
                 id=f"download-inspect-{backend.id}",
             ),
             Form(
                 _snapshot(fingerprint),
                 Input(type="hidden", name="repository", value=catalog.repository),
+                Input(type="hidden", name="catalog_id", value=catalog_id),
                 P(catalog.repository),
+                P(
+                    A(
+                        "Read the model card and requirements",
+                        href=huggingface_model_url(catalog.repository),
+                        target="_blank",
+                        rel="noopener noreferrer",
+                    ),
+                    ". File checks do not confirm runtime compatibility; check support for your backend's version.",
+                    cls="jouzetsu-form-help",
+                ),
                 field(
                     "Quantization",
                     Select(
@@ -498,6 +516,8 @@ def _model_download_controls(state: AppState, backend: BackendConfig, *, fingerp
                 data_live_submit="true",
                 data_live_notice="Model download started",
                 data_live_backends_only="true",
+                data_live_refresh_on_error="true",
+                data_live_context=f"{fingerprint}:{catalog_id}",
                 cls="jouzetsu-backend-form",
                 id=selection_id,
             )

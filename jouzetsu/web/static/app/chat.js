@@ -112,6 +112,13 @@ const matchesServerMessageMarkup = (current, next) => {
 
 const formKey = (form) => form.id || `${new URL(form.getAttribute('action') || location.href, location.origin).href}|${form.elements.namedItem('chat_id')?.value || ''}|${form.elements.namedItem('model_id')?.value || ''}`;
 
+const discardDependentEdits = (form) => {
+    if (!form.dataset.liveDiscardEdits) return;
+    const root = byId(form.dataset.liveDiscardEdits);
+    if (root instanceof HTMLFormElement) delete root.dataset.localDirty;
+    root?.querySelectorAll('form[data-local-dirty]').forEach((discarded) => { delete discarded.dataset.localDirty; });
+};
+
 const reconcileSurface = (current, next) => {
     preservePasswordVisibility(current, next);
     const focus = current.contains(document.activeElement) ? document.activeElement : null;
@@ -125,9 +132,10 @@ const reconcileSurface = (current, next) => {
         for (const form of localForms) {
             const target = nextForms.get(formKey(form));
             if (!target) {
-                if (form.hasAttribute('data-local-dirty')) return false;
+                if (form.hasAttribute('data-local-dirty') && !form.hasAttribute('data-live-context')) return false;
                 continue;
             }
+            if (form.dataset.liveContext !== target.dataset.liveContext) continue;
             preserved.push([target, form]);
         }
     }
@@ -448,7 +456,11 @@ export class ChatController {
                 window.location.reload();
                 return;
             }
-            if (!response.ok) { this.#notices.announceForForm(form, await response.text(), true); return; }
+            if (!response.ok) {
+                this.#notices.announceForForm(form, await response.text(), true);
+                if (form.dataset.liveRefreshOnError === 'true') await this.refreshSettings(true);
+                return;
+            }
             const resultUrl = new URL(response.headers.get("X-Jouzetsu-Location") || response.url, window.location.origin);
             const error = resultUrl.searchParams.get('error');
             if (error) {
@@ -470,13 +482,7 @@ export class ChatController {
                 });
             }
             if (revision && form.elements.namedItem('revision')) form.elements.namedItem('revision').value = revision;
-            if (form.dataset.liveDiscardEdits) {
-                const discardedRoot = byId(form.dataset.liveDiscardEdits);
-                if (discardedRoot instanceof HTMLFormElement) delete discardedRoot.dataset.localDirty;
-                discardedRoot?.querySelectorAll('form[data-local-dirty]').forEach(
-                    (discarded) => { delete discarded.dataset.localDirty; },
-                );
-            }
+            discardDependentEdits(form);
             if (!resubmit) delete form.dataset.localDirty;
             // Refresh accepted values while keeping duplicate submissions blocked.
             form.dataset.liveCommitted = 'true';

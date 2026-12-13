@@ -189,6 +189,11 @@ repository URL or `owner/model`, and choose **Check repository**. Select a
 quantization and start the download. Shown sizes cover GGUF weights; the backend
 may fetch additional files. Repositories must have recognised quantization names
 and one model per quantization; split GGUFs must include every shard.
+Repository checks reject known Strata runtime packages and exclude named companion
+files and adapters. They do not certify runtime compatibility. Follow the model-card
+link to check requirements for your backend and its version before downloading.
+Failed checks clear the previous download selection.
+Overlapping checks keep the latest result, and download forms reject superseded selections.
 Ollama download tags retain filename modifiers such as `-imat` while the selector
 shows the quantization name.
 The selected backend downloads into its own model store, including when it runs
