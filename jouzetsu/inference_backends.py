@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Generator
 from contextlib import aclosing, contextmanager
@@ -80,6 +81,9 @@ class BackendRuntime:
                     ready = event
                     if job is not None:
                         job.ready = event
+                else:
+                    # Native servers may finish loading after this client cancels.
+                    self.last_used[model_id] = time.monotonic()
                 if job is None:
                     await notify()
                 elif isinstance(event, ModelLoadProgress):
@@ -104,7 +108,7 @@ class BackendRuntime:
             if descriptor is None and idle_before is None:
                 raise ValueError("model is not available")
             if descriptor is not None:
-                for instance_id in descriptor.loaded_instance_ids:
+                for instance_id in management.unload_targets(descriptor):
                     await management.unload_model(instance_id)
 
     @contextmanager

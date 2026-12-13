@@ -190,6 +190,10 @@ class ModelDiscovery:
 class ModelManagement(Protocol):
     """Optional native operations, scoped to the adapter's backend identity."""
 
+    def unload_targets(self, model: ModelDescriptor) -> tuple[str, ...]:
+        """Return native targets, including auxiliary resources of an unloaded model."""
+        ...
+
     def load_model(self, model_id: str) -> AsyncGenerator[ModelLoadProgress | ModelReady]: ...
 
     async def unload_model(self, instance_id: str) -> None: ...

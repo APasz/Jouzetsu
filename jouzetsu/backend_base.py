@@ -16,6 +16,7 @@ from .backend_protocol import (
     ModelDiscovery,
     ModelDownloads,
 )
+from .runtime import ModelDescriptor
 
 
 class BackendBase[Transport: HttpTransport](ABC):
@@ -34,6 +35,10 @@ class BackendBase[Transport: HttpTransport](ABC):
     @property
     def model_deletion(self) -> ModelDeletion | None:
         return None
+
+    def unload_targets(self, model: ModelDescriptor) -> tuple[str, ...]:
+        """Most backends unload only the model instances they report as loaded."""
+        return model.loaded_instance_ids
 
     @abstractmethod
     async def discover_models(self) -> ModelDiscovery: ...

@@ -33,6 +33,7 @@ from .lmstudio import lmstudio_server_root, parse_model_inventory
 from .model_downloads import DownloadPhase, DownloadProgress, ModelDownloadRequest
 from .ollama_backend import OllamaBackend
 from .runtime import ChatStreamEvent, ModelDescriptor, ModelLoadProgress, ModelReady
+from .strata_backend import StrataBackend
 
 _DOWNLOAD_POLL_SECONDS: Final[float] = 1.0
 _LMSTUDIO_DOWNLOAD_PHASES: Final[dict[str, DownloadPhase]] = {
@@ -47,7 +48,7 @@ class ChatCompletionsBackend(BackendBase[ChatCompletionsTransport]):
     """Generic servers have discovery where available and no native management."""
 
     def __init__(self, config: BackendConfig, *, images: ImageStorage | None = None) -> None:
-        super().__init__(config.id, ChatCompletionsTransport(config.base_url, images))
+        super().__init__(config.id, ChatCompletionsTransport(config.base_url, images, api_key_env=config.api_key_env))
 
     @property
     def model_management(self) -> ModelManagement | None:
@@ -93,7 +94,7 @@ class LMStudioBackend(BackendBase[ChatCompletionsTransport]):
     """Native management plus the shared Chat Completions wire transport."""
 
     def __init__(self, config: BackendConfig, *, images: ImageStorage | None = None) -> None:
-        super().__init__(config.id, ChatCompletionsTransport(config.base_url, images))
+        super().__init__(config.id, ChatCompletionsTransport(config.base_url, images, api_key_env=config.api_key_env))
         self._responses: bool = config.lmstudio_transport is LMStudioTransport.RESPONSES
         self._native_root: str = f"{lmstudio_server_root(config.base_url)}/api/v1/models"
 
@@ -239,5 +240,7 @@ def create_backend(config: BackendConfig, *, images: ImageStorage | None = None)
             return LMStudioBackend(config, images=images)
         case BackendKind.OLLAMA:
             return OllamaBackend(config, images=images)
+        case BackendKind.STRATA:
+            return StrataBackend(config, images=images)
         case BackendKind.OPENAI_COMPATIBLE:
             return ChatCompletionsBackend(config, images=images)

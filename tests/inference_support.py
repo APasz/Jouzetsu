@@ -89,6 +89,9 @@ class FakeBackend:
     def model_management(self) -> ModelManagement | None:
         return self if self.native else None
 
+    def unload_targets(self, model: ModelDescriptor) -> tuple[str, ...]:
+        return model.loaded_instance_ids
+
     @property
     def model_downloads(self) -> ModelDownloads | None:
         return None

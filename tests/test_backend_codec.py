@@ -150,7 +150,7 @@ def test_backend_configuration_round_trip_preserves_cached_metadata_and_tombston
     assert decode_backends(json_round_trip(encoded)) == config
     text = json.dumps(encoded)
     assert "loaded_instance" not in text
-    assert "api_key" not in text
+    assert '"api_key"' not in text
     assert decode_backends(encoded).backend(active.id).model("manual").descriptor.capabilities.vision is None
 
 

@@ -70,6 +70,7 @@ _ACTION_FEEDBACK: Final[dict[BackendAction, tuple[str, str]]] = {
 _BACKEND_TYPES: Final[dict[BackendKind, tuple[str, str]]] = {
     BackendKind.LM_STUDIO: ("LM Studio", "http://localhost:1234/v1"),
     BackendKind.OLLAMA: ("Ollama", "http://127.0.0.1:11434"),
+    BackendKind.STRATA: ("Strata (experimental)", "http://localhost:18090/v1"),
     BackendKind.OPENAI_COMPATIBLE: (
         "OpenAI-compatible API",
         "http://localhost:8080/v1",
@@ -240,7 +241,7 @@ def _new_backend_form() -> HTML:
     _, default_example = _BACKEND_TYPES[BackendKind.LM_STUDIO]
     return Div(
         H3("New backend", cls="jouzetsu-section-title"),
-        P("Add a named connection to LM Studio, Ollama, or a compatible API."),
+        P("Add a named connection to LM Studio, Ollama, Strata, or a compatible API."),
         Form(
             field("Name", Input(name="name", required=True)),
             field(
@@ -269,6 +270,7 @@ def _new_backend_form() -> HTML:
                 ),
             ),
             Small("Example: ", Span(default_example, data_backend_url_example="true")),
+            _api_key_control(None, marker="new-backend-api-key"),
             Button("Add backend", type="submit", cls="jouzetsu-button"),
             action="/settings/backends/new",
             method="post",
@@ -551,6 +553,22 @@ def _idle_unload_control(backend: BackendConfig) -> HTML | None:
     )
 
 
+def _api_key_control(variable: str | None, *, marker: str) -> HTML:
+    help_id = f"{marker}-help"
+    return Div(
+        field(
+            "API key environment variable (optional)",
+            Input(name="api_key_env", value=variable or "", placeholder="STRATA_API_KEY", aria_describedby=help_id),
+        ),
+        Small(
+            "Name of a variable available to Jouzetsu. Its value is sent as a Bearer token.",
+            id=help_id,
+            cls="jouzetsu-form-help",
+        ),
+        cls="jouzetsu-field",
+    )
+
+
 def _backend_settings(state: AppState, backend: BackendConfig, *, fingerprint: str) -> HTML:
     return Details(
         Summary("Backend settings"),
@@ -579,6 +597,7 @@ def _backend_settings(state: AppState, backend: BackendConfig, *, fingerprint: s
                         ),
                     ),
                     _idle_unload_control(backend),
+                    _api_key_control(backend.api_key_env, marker=f"backend-{backend.id}-api-key"),
                     field(
                         "Chat API",
                         Select(

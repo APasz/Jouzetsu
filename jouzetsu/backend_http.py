@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator
 from typing import Final, Literal, cast
@@ -125,8 +126,9 @@ def encode_payload(payload: dict[str, object]) -> bytes:
 class HttpTransport:
     """One owned HTTP session per configured backend."""
 
-    def __init__(self, base_url: str) -> None:
+    def __init__(self, base_url: str, *, api_key_env: str | None = None) -> None:
         self.base_url: str = base_url.rstrip("/")
+        self._api_key_env = api_key_env
         self._session: aiohttp.ClientSession | None = None
         self._closed: bool = False
 
@@ -134,7 +136,20 @@ class HttpTransport:
         if self._closed:
             raise RuntimeError("backend transport is closed")
         if self._session is None:
-            self._session = aiohttp.ClientSession()
+            headers: dict[str, str] = {}
+            if self._api_key_env is not None:
+                key = os.environ.get(self._api_key_env)
+                if (
+                    not key
+                    or not key.isascii()
+                    or any(character.isspace() or ord(character) < 32 or ord(character) == 127 for character in key)
+                ):
+                    raise BackendError(
+                        BackendErrorCategory.INCOMPATIBLE,
+                        "The configured API key environment variable is missing, empty, or invalid.",
+                    )
+                headers["Authorization"] = f"Bearer {key}"
+            self._session = aiohttp.ClientSession(headers=headers)
         return self._session
 
     async def json_request(

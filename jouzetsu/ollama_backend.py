@@ -155,7 +155,7 @@ class OllamaBackend(BackendBase[HttpTransport]):
     """Use Ollama's native API for capabilities, reasoning and full history."""
 
     def __init__(self, config: BackendConfig, *, images: ImageStorage | None = None) -> None:
-        super().__init__(config.id, HttpTransport(config.base_url))
+        super().__init__(config.id, HttpTransport(config.base_url, api_key_env=config.api_key_env))
         self._images = images
         self._root = config.base_url.rstrip("/")
         self._idle_unload_minutes = config.ollama_idle_unload_minutes

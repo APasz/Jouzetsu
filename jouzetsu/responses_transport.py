@@ -23,7 +23,6 @@ from .backend_protocol import (
     UnsafeContextError,
 )
 from .image_storage import ImageStorage
-from .lmstudio import reasoning_effort
 from .models import Role
 from .runtime import (
     REASONING_OPTIONS,
@@ -35,7 +34,7 @@ from .runtime import (
     PredictionFragment,
     ReasoningOption,
 )
-from .wire_messages import build_messages
+from .wire_messages import build_messages, reasoning_effort
 
 
 class InputText(TypedDict):

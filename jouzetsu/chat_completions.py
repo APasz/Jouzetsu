@@ -32,7 +32,6 @@ from .backend_protocol import (
     GenerationRequest,
 )
 from .image_storage import ImageStorage
-from .lmstudio import reasoning_effort
 from .runtime import (
     REASONING_OPTIONS,
     ChatStreamEvent,
@@ -43,7 +42,7 @@ from .runtime import (
     PredictionFragment,
     ReasoningOption,
 )
-from .wire_messages import build_messages
+from .wire_messages import build_messages, reasoning_effort
 
 
 async def completion_events(
@@ -192,8 +191,8 @@ def _encode_request(
 class ChatCompletionsTransport(HttpTransport):
     """Chat Completions and Responses streaming over a shared HTTP session."""
 
-    def __init__(self, base_url: str, images: ImageStorage | None = None) -> None:
-        super().__init__(base_url)
+    def __init__(self, base_url: str, images: ImageStorage | None = None, *, api_key_env: str | None = None) -> None:
+        super().__init__(base_url, api_key_env=api_key_env)
         self.images = images
 
     async def stream(

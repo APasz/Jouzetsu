@@ -44,15 +44,16 @@ def validate_model_id(model_id: str) -> None:
 class BackendKind(str, Enum):
     LM_STUDIO = "lm_studio"
     OLLAMA = "ollama"
+    STRATA = "strata"
     OPENAI_COMPATIBLE = "openai_compatible"
 
     @property
     def supports_reasoning_controls(self) -> bool:
-        return self in (BackendKind.LM_STUDIO, BackendKind.OLLAMA)
+        return self in (BackendKind.LM_STUDIO, BackendKind.OLLAMA, BackendKind.STRATA)
 
     @property
     def supports_model_management(self) -> bool:
-        return self in (BackendKind.LM_STUDIO, BackendKind.OLLAMA)
+        return self in (BackendKind.LM_STUDIO, BackendKind.OLLAMA, BackendKind.STRATA)
 
 
 class LMStudioTransport(str, Enum):
@@ -198,9 +199,15 @@ class BackendConfig(BackendIdentity):
     models: tuple[RegisteredModel, ...] = ()
     lmstudio_transport: LMStudioTransport = LMStudioTransport.CHAT_COMPLETIONS
     ollama_idle_unload_minutes: int | None = None
+    api_key_env: str | None = None
 
     def __post_init__(self) -> None:
         super(BackendConfig, self).__post_init__()
+        if self.api_key_env is not None and (
+            not isinstance(cast(object, self.api_key_env), str)
+            or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", self.api_key_env) is None
+        ):
+            raise ValueError("API key environment variable must be a valid variable name or null")
         if not isinstance(cast(object, self.lmstudio_transport), LMStudioTransport):
             raise TypeError("LM Studio transport must be an LMStudioTransport")
         if self.kind is not BackendKind.LM_STUDIO and self.lmstudio_transport is not LMStudioTransport.CHAT_COMPLETIONS:
@@ -218,6 +225,8 @@ class BackendConfig(BackendIdentity):
         if parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment:
             raise ValueError("base_url must not contain credentials, a query, or a fragment")
         _ = parsed.port
+        if self.kind is BackendKind.STRATA and not parsed.path.rstrip("/").endswith("/v1"):
+            raise ValueError("Strata API base URL must end with /v1")
         if type(self.enabled) is not bool:
             raise TypeError("backend enabled must be a boolean")
         if type(self.concurrency_limit) is not int or self.concurrency_limit < 1:
@@ -226,9 +235,9 @@ class BackendConfig(BackendIdentity):
             cast(object, self.parameter_support), ParameterSupport
         ):
             raise TypeError("backend defaults and parameter support must be typed values")
-        if self.kind is BackendKind.LM_STUDIO:
+        if self.kind in (BackendKind.LM_STUDIO, BackendKind.STRATA):
             if not isinstance(self.model_management, ModelManagementSettings):
-                raise ValueError("LM Studio requires explicit model management settings")
+                raise ValueError("native backends require explicit model management settings")
         elif self.model_management is not None:
             raise ValueError("generic backends do not support model management")
         if not isinstance(cast(object, self.models), tuple) or not all(
@@ -240,13 +249,14 @@ class BackendConfig(BackendIdentity):
             raise ValueError("duplicate registered model id")
 
     @classmethod
-    def create(cls, kind: BackendKind, name: str, base_url: str) -> BackendConfig:
+    def create(cls, kind: BackendKind, name: str, base_url: str, *, api_key_env: str | None = None) -> BackendConfig:
         return cls(
             id=new_backend_id(),
             kind=kind,
             name=name,
             base_url=base_url,
-            model_management=ModelManagementSettings() if kind is BackendKind.LM_STUDIO else None,
+            api_key_env=api_key_env,
+            model_management=ModelManagementSettings() if kind in (BackendKind.LM_STUDIO, BackendKind.STRATA) else None,
         )
 
     def model(self, model_id: str) -> RegisteredModel:

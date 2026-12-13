@@ -134,6 +134,50 @@ def test_cancelling_model_loading_closes_the_loader_and_runs_the_next_job(tmp_pa
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("manual", [False, True])
+def test_cancelled_loads_remain_eligible_for_idle_unload(tmp_path: Path, manual: bool) -> None:
+    async def exercise() -> None:
+        entered = asyncio.Event()
+
+        class InterruptedLoadBackend(FakeBackend):
+            @override
+            async def load_model(self, model_id: str) -> AsyncGenerator[ModelLoadProgress | ModelReady]:
+                try:
+                    yield ModelLoadProgress(None)
+                    entered.set()
+                    await asyncio.Event().wait()
+                finally:
+                    # The remote server finishes despite its client's disconnect.
+                    self.loaded = True
+
+        config = backend(native=True)
+        assert config.model_management is not None
+        config = replace(config, model_management=replace(config.model_management, idle_unload_minutes=1))
+        h = Harness(tmp_path, (config,), adapter_factory=InterruptedLoadBackend)
+        try:
+            if manual:
+                task = asyncio.create_task(h.runtime.load_model(ModelRef(config.id, "model")))
+                await asyncio.wait_for(entered.wait(), 1)
+                _ = task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                chat = await h.chat()
+                job = await h.runtime.generate(chat.id, chat.revision)
+                assert job is not None
+                await asyncio.wait_for(entered.wait(), 1)
+                await h.runtime.cancel(chat.id)
+                assert job.phase is JobPhase.CANCELLED and job.ready is None
+            assert h.adapters[config.id].loaded
+            await h.runtime.unload_idle_models(now=float("inf"))
+            assert h.adapters[config.id].unloads == ["instance"]
+            assert not h.adapters[config.id].loaded
+        finally:
+            assert await h.runtime.shutdown()
+
+    asyncio.run(exercise())
+
+
 def test_generation_phases_keep_overall_time_and_reset_only_the_stage_timer(tmp_path: Path) -> None:
     clock = 10.0
 

@@ -18,6 +18,7 @@ from web_support import csrf_headers, transport
 
 from jouzetsu.access import DEVICE_ID_COOKIE_NAME
 from jouzetsu.backend_codec import backend_fingerprint
+from jouzetsu.backend_models import BackendKind
 from jouzetsu.config import ConfigStore, DeviceAccessSettings, encode_config
 from jouzetsu.inference import RevisionConflict
 from jouzetsu.models import Chat
@@ -29,6 +30,58 @@ from jouzetsu.web.ui_events import stream_events
 
 def client(h: WebHarness, ip: str = "127.0.0.1") -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=transport(h.web, client_ip=ip), base_url="http://testserver")
+
+
+@pytest.mark.parametrize("kind", list(BackendKind))
+def test_backend_auth_settings_persist_and_replace_transport(tmp_path: Path, kind: BackendKind) -> None:
+    async def exercise() -> None:
+        h = WebHarness(tmp_path)
+        try:
+            async with client(h) as c:
+                page = await c.get("/backends?tab=new")
+                headers = csrf_headers(page)
+                created = await c.post(
+                    "/settings/backends/new",
+                    data={
+                        "kind": kind.value,
+                        "name": "Test",
+                        "base_url": "http://localhost:18090/v1",
+                        "api_key_env": "TEST_KEY",
+                    },
+                    headers=headers,
+                )
+                assert created.status_code == 303
+                backend = h.state.config.backends.backends[0]
+                assert backend.api_key_env == "TEST_KEY"
+                original = h.adapters[backend.id]
+                page = await c.get(f"/backends?tab={backend.id}")
+                assert 'name="api_key_env"' in page.text and 'value="TEST_KEY"' in page.text
+                saved = await c.post(
+                    f"/settings/backends/{backend.id}/save",
+                    data={
+                        "backend_fingerprint": backend_fingerprint(backend),
+                        "name": "Test",
+                        "base_url": backend.base_url,
+                        "api_key_env": "OTHER_KEY",
+                        "enabled": "true",
+                        "concurrency_limit": "1",
+                        "temperature": "0.7",
+                        "top_p": "0.9",
+                        "max_tokens": "128",
+                    },
+                    headers=headers,
+                )
+                assert saved.status_code == 303
+                assert original.closed and h.adapters[backend.id] is not original
+                persisted = ConfigStore.for_home(tmp_path).load().backends.backend(backend.id)
+                assert persisted.api_key_env == "OTHER_KEY"
+                assert persisted.kind is kind
+                if kind is BackendKind.STRATA:
+                    assert persisted.model_management is not None
+        finally:
+            await h.close()
+
+    asyncio.run(exercise())
 
 
 def snapshot(chat: Chat) -> dict[str, str]:

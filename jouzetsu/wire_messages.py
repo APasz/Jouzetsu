@@ -1,4 +1,4 @@
-"""Shared full-history message encoding for inference wire protocols."""
+"""Shared full-history messages and reasoning vocabulary for inference protocols."""
 
 from __future__ import annotations
 
@@ -8,6 +8,16 @@ from typing import Literal, TypedDict
 from .backend_protocol import BackendError, BackendErrorCategory, InferenceMessage
 from .image_storage import ImageStorage, image_source_key
 from .models import ImageMediaType, Role
+from .runtime import ReasoningOption
+
+
+def reasoning_effort(option: ReasoningOption) -> Literal["none", "low", "medium", "high", "max"]:
+    """Translate binary reasoning controls to the OpenAI effort vocabulary."""
+    if option == "off":
+        return "none"
+    if option == "on":
+        return "medium"
+    return option
 
 
 class TextPart(TypedDict):

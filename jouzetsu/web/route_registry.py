@@ -1100,6 +1100,7 @@ def _register_backend_routes(context: RouteContext) -> None:
                 BackendKind(form.required_text("kind")),
                 form.required_text("name").strip(),
                 form.required_text("base_url").strip(),
+                api_key_env=form.text("api_key_env").strip() or None,
             )
             await context.state.inference.update_backend(backend)
             return backend
@@ -1206,6 +1207,7 @@ def _register_backend_routes(context: RouteContext) -> None:
                     backend,
                     name=form.required_text("name").strip(),
                     base_url=form.required_text("base_url").strip(),
+                    api_key_env=form.text("api_key_env", default=backend.api_key_env or "").strip() or None,
                     enabled=form.flag("enabled"),
                     concurrency_limit=int(form.required_text("concurrency_limit")),
                     lmstudio_transport=LMStudioTransport(

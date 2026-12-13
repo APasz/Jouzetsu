@@ -1623,6 +1623,47 @@ def test_incoming_edit_preserves_focused_editor_and_stale_save_is_visible(
     assert message.content == "Other committed edit"
 
 
+@pytest.mark.parametrize("interaction", ["none", "selection", "other-control"])
+def test_delayed_editor_focus_respects_intervening_user_interaction(browser_page: Page, interaction: str) -> None:
+    _open_chat_page(browser_page)
+    assert browser_page.evaluate(
+        """async interaction => {
+        const {ComposerController} = await import('/static/app/composer.js');
+        const input = document.querySelector('[data-composer-input]');
+        let other = document.createElement('button');
+        document.body.append(other);
+        other.focus();
+        input.value = 'Selected original text';
+        const controller = new ComposerController({isUploadingImages: () => false});
+        const requestFrame = window.requestAnimationFrame;
+        let focusFrame;
+        try {
+            window.requestAnimationFrame = callback => { focusFrame = callback; return 1; };
+            controller.focusInput(input);
+        } finally {
+            window.requestAnimationFrame = requestFrame;
+        }
+        if (interaction === 'selection') {
+            input.focus();
+            input.select();
+        } else if (interaction === 'other-control') {
+            const target = document.createElement('button');
+            document.body.append(target);
+            target.focus();
+            other.remove();
+            other = target;
+        }
+        focusFrame(performance.now());
+        const valid = interaction === 'other-control' ? document.activeElement === other
+            : document.activeElement === input && input.selectionStart === (interaction === 'selection' ? 0 : input.value.length)
+                && input.selectionEnd === input.value.length;
+        other.remove();
+        return valid;
+    }""",
+        interaction,
+    )
+
+
 def test_incoming_deletion_preserves_the_local_message_editor(
     browser_page: Page, browser_server: BrowserServer
 ) -> None:
@@ -2106,6 +2147,39 @@ def test_ollama_backend_can_be_added(browser_page: Page, browser_server: Browser
         .ollama_idle_unload_minutes
         == 12
     )
+
+
+def test_strata_backend_authentication_can_be_added_and_cleared(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    from jouzetsu.backend_models import BackendKind
+
+    label = "API key environment variable (optional)"
+    _open_utility_page(browser_page, "/backends?tab=new")
+    form = browser_page.get_by_test_id("add-backend-form")
+    form.get_by_role("textbox", name="Name", exact=True).fill("Strata")
+    form.get_by_role("combobox", name="Backend type", exact=True).select_option("strata")
+    form.get_by_role("textbox", name="API base URL", exact=True).fill("http://localhost:18090/v1")
+    key = form.get_by_role("textbox", name=label, exact=True)
+    expect(key).to_have_attribute("aria-describedby", "new-backend-api-key-help")
+    key.fill("STRATA_TEST_KEY")
+    with browser_page.expect_navigation():
+        form.get_by_role("button", name="Add backend").click()
+    backend = next(item for item in browser_server.state.config.backends.backends if item.name == "Strata")
+    assert backend.kind is BackendKind.STRATA and backend.api_key_env == "STRATA_TEST_KEY"
+    browser_page.get_by_test_id(f"backends-settings-{backend.id}-tab").click()
+    browser_page.locator(f"#backend-settings-{backend.id} > summary").click()
+    settings = browser_page.locator(f'form[action="/settings/backends/{backend.id}/save"]')
+    key = settings.get_by_role("textbox", name=label, exact=True)
+    expect(key).to_have_value("STRATA_TEST_KEY")
+    expect(key).to_have_attribute("aria-describedby", f"backend-{backend.id}-api-key-help")
+    key.fill("")
+    with browser_page.expect_response(f"**/settings/backends/{backend.id}/save") as saved:
+        settings.get_by_role("button", name="Save backend").click()
+    assert saved.value.ok
+    stored = ConfigStore.for_paths(browser_server.state.config.paths).load().backends.backend(backend.id)
+    assert stored.api_key_env is None
+    assert stored.model_management is not None
 
 
 @pytest.mark.parametrize("viewport_width", [960, 390])
@@ -3329,6 +3403,7 @@ def test_backend_header_and_new_tab_remain_reachable(
     [
         ("lm_studio", "http://localhost:1234/v1"),
         ("ollama", "http://127.0.0.1:11434"),
+        ("strata", "http://localhost:18090/v1"),
         ("openai_compatible", "http://localhost:8080/v1"),
     ],
 )

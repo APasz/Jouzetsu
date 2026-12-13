@@ -894,6 +894,7 @@ class InferenceRuntime:
                 previous.model_management,
                 previous.lmstudio_transport,
                 previous.ollama_idle_unload_minutes,
+                previous.api_key_env,
             ) != (
                 candidate.kind,
                 candidate.base_url,
@@ -902,6 +903,7 @@ class InferenceRuntime:
                 candidate.model_management,
                 candidate.lmstudio_transport,
                 candidate.ollama_idle_unload_minutes,
+                candidate.api_key_env,
             )
             runtime = self._backends.get(candidate.id)
             if disruptive and runtime is not None and runtime.busy:
@@ -1271,9 +1273,11 @@ class InferenceRuntime:
         async with self._maintenance(model.backend_id, expected_fingerprint=expected_fingerprint) as runtime:
             if not self.configuration.backend(model.backend_id).enabled:
                 raise ValueError("backend is disabled")
-            ready = await runtime.load_model(model.model_id, notify=lambda: self._notify(ChangeKind.STATUS))
-            runtime.last_used[model.model_id] = time.monotonic()
-            self._activity.set()
+            try:
+                ready = await runtime.load_model(model.model_id, notify=lambda: self._notify(ChangeKind.STATUS))
+                runtime.last_used[model.model_id] = time.monotonic()
+            finally:
+                self._activity.set()
             return ready
 
     @_command

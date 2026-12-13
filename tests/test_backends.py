@@ -1821,6 +1821,10 @@ def test_backend_factory_probe_and_close(kind: BackendKind) -> None:
                 return web.json_response({"models": []})
             if kind is BackendKind.OLLAMA:
                 return web.json_response({"version": "0.40.16"} if req.path.endswith("/version") else {"models": []})
+            if kind is BackendKind.STRATA and req.path.endswith("/health"):
+                return web.json_response(
+                    {"service": "strata", "model": "test", "loaded": False, "images": False, "max_context": 32768}
+                )
             return web.json_response({"data": []})
 
         async with server(handler) as url:

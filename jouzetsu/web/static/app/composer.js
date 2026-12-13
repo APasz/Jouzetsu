@@ -169,8 +169,9 @@ export class ComposerController {
 
     focusInput(input) {
         if (!(input instanceof HTMLTextAreaElement)) return;
+        const previousFocus = document.activeElement;
         window.requestAnimationFrame(() => {
-            if (!input.isConnected) return;
+            if (!input.isConnected || document.activeElement !== previousFocus || document.activeElement === input) return;
             input.focus({ preventScroll: true });
             input.setSelectionRange(input.value.length, input.value.length);
         });

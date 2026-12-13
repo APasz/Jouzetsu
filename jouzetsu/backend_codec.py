@@ -201,6 +201,7 @@ def _encode_backend(backend: BackendConfig) -> JsonObject:
         "models": [_encode_model(model) for model in backend.models],
         "lmstudio_transport": backend.lmstudio_transport.value,
         "ollama_idle_unload_minutes": backend.ollama_idle_unload_minutes,
+        "api_key_env": backend.api_key_env,
     }
 
 
@@ -222,7 +223,7 @@ def _decode_backend(decoder: JsonDecoder, raw: object, path: str) -> BackendConf
                 "models",
             }
         ),
-        optional=frozenset({"lmstudio_transport", "ollama_idle_unload_minutes"}),
+        optional=frozenset({"lmstudio_transport", "ollama_idle_unload_minutes", "api_key_env"}),
     )
     backend_id, kind, name = _identity_fields(decoder, values, path)
     transport = LMStudioTransport(
@@ -247,6 +248,7 @@ def _decode_backend(decoder: JsonDecoder, raw: object, path: str) -> BackendConf
         _decode_model(decoder, item, f"{path}.models[{index}]")
         for index, item in enumerate(decoder.list(values.get("models"), path=f"{path}.models"))
     )
+    api_key_env = decoder.optional_string(values.get("api_key_env"), path=f"{path}.api_key_env")
     return decoder.construct(
         lambda: BackendConfig(
             backend_id,
@@ -261,6 +263,7 @@ def _decode_backend(decoder: JsonDecoder, raw: object, path: str) -> BackendConf
             models,
             transport,
             ollama_idle_unload,
+            api_key_env,
         ),
         path=path,
     )

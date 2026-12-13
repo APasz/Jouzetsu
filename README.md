@@ -8,7 +8,7 @@ character profiles as JSON files you control.
 
 - Python 3.14 or newer
 - [uv](https://docs.astral.sh/uv/)
-- An optional local LM Studio or OpenAI-compatible Chat Completions server
+- An optional local LM Studio, Ollama, Strata, or OpenAI-compatible Chat Completions server
   (the application also works while inference is unavailable)
 - Linux only
 
@@ -36,7 +36,7 @@ jouzetsu --home /path/to/Jouzetsu
   British-spelling settings; messages can be edited, regenerated, continued,
   forked, merged, truncated, or deleted.
 - Multiple independently configured backends, FIFO queues, concurrency limits,
-  manual model registration and aliases. LM Studio also supports model loading
+  manual model registration and aliases. Native backends also support model loading
   and optional application-managed idle unloading.
 - Vision chats with multiple JPEG, PNG, or WebP images: upload, paste, or drop
   images into the composer, preview them, and send them with or without text.
@@ -58,6 +58,22 @@ unknown, or invalid settings prevent startup rather than being silently changed.
 Built-in British-spelling replacements and the theme palette are packaged
 separately. `generation.british_spelling_replacements` and `theme` are written
 only when you customise them.
+
+Strata support is experimental, validated against [Strata v0.2.30](https://github.com/Niko1221/Strata/releases/tag/v0.2.30).
+Install a compatible pack and start its server using Strata's tooling, then add a
+**Strata** backend with its API URL ending in `/v1` (for example,
+`http://localhost:18090/v1`). Each Strata server exposes one configured model;
+Jouzetsu discovers its canonical identity, context window, vision support and
+known reasoning dialects, and supports loading, unloading and optional idle
+unloading. Change the pack in Strata itself, then refresh models in Jouzetsu.
+Use a separate backend connection for each Strata server. Model downloading and
+deletion through Jouzetsu are not available for Strata yet.
+
+For authenticated backends, set **API key environment variable** to the name of
+a variable available to the Jouzetsu process, such as `STRATA_API_KEY`. Jouzetsu
+sends its value as a Bearer token; only the variable name is saved. Restart
+Jouzetsu after changing the variable's value. Leave the field empty for servers
+that do not require authentication.
 
 Vision models are marked in model selectors. Images stay with their original
 user message in later requests, regeneration, continuations. A conversation containing images requires a model with confirmed vision support;

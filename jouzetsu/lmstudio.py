@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import Literal, cast
+from typing import cast
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 from .runtime import (
@@ -228,14 +228,3 @@ def _ttl_minutes(value: object) -> int | None:
     if isinstance(value, float) and not math.isfinite(value):
         raise ValueError("Model inventory contains an invalid TTL")
     return max(1, math.ceil(value / 60)) if value > 0 else None
-
-
-def reasoning_effort(
-    option: ReasoningOption,
-) -> Literal["none", "low", "medium", "high", "max"]:
-    """Translate LM Studio's binary choices to its OpenAI-compatible vocabulary."""
-    if option == "off":
-        return "none"
-    if option == "on":
-        return "medium"
-    return option
