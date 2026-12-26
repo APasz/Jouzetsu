@@ -14,14 +14,14 @@ export class ImageController {
         this.#syncPrimary = syncPrimary;
         this.#drafts = drafts;
         document.addEventListener('paste', (event) => {
-            if (!(event.target instanceof Element) || !event.target.closest('.jouzetsu-composer')) return;
+            if (!this.#uploadTarget(event, '.jouzetsu-composer')) return;
             const files = Array.from(event.clipboardData?.files || []);
-            if (!files.length || !this.#uploadForm()) return;
+            if (!files.length) return;
             event.preventDefault();
             this.#attachFiles(files);
         });
         document.addEventListener('dragover', (event) => {
-            if (!event.dataTransfer?.types.includes('Files') || !this.#dropTarget(event.target)) return;
+            if (!event.dataTransfer?.types.includes('Files') || !this.#uploadTarget(event)) return;
             event.preventDefault();
             event.dataTransfer.dropEffect = 'copy';
             document.querySelector('.jouzetsu-composer')?.classList.add('is-image-dragover');
@@ -32,7 +32,7 @@ export class ImageController {
         });
         document.addEventListener('drop', (event) => {
             document.querySelector('.jouzetsu-composer')?.classList.remove('is-image-dragover');
-            if (!this.#dropTarget(event.target) || !event.dataTransfer?.files.length) return;
+            if (!event.dataTransfer?.files.length || !this.#uploadTarget(event)) return;
             event.preventDefault();
             this.#attachFiles(Array.from(event.dataTransfer.files));
         });
@@ -101,8 +101,16 @@ export class ImageController {
         return document.querySelector('[data-image-upload-form]');
     }
 
-    #dropTarget(target) {
-        return target instanceof Element && target.closest('#chat-fragment') && this.#uploadForm();
+    #uploadTarget(event, scope = '#chat-fragment') {
+        const target = event.target;
+        if (!(target instanceof Element) || !target.closest(scope)) return false;
+        if (!target.closest('dialog')) return Boolean(this.#uploadForm());
+        // Block file navigation while leaving normal text paste intact.
+        if (event.type === 'dragover' || event.type === 'drop') {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'none';
+        }
+        return false;
     }
 
     #attachFiles(files) {
@@ -156,22 +164,22 @@ export class ImageController {
             try {
                 if (!await this.#drafts.flush()) { this.#retainFailed(action, body); return false; }
                 return await this.#drafts.serialize(async () => {
-                const form = this.#uploadForm();
-                if (form?.dataset.chatId !== new URL(action, location.href).pathname.split('/')[2]) throw new Error('Return to the original chat to retry these attachments');
-                for (const name of ['chat_id', 'revision', 'draft_revision']) {
-                    const value = form?.elements.namedItem(name)?.value;
-                    if (value !== undefined) body.set(name, value);
-                }
-                const response = await window.fetch(action, {
-                    method: 'POST', headers: csrfHeaders(), body, cache: 'no-store',
-                });
-                if (!response.ok) throw new Error(response.status === 403 ? 'Image upload is not allowed' : 'Could not save images');
-                const error = new URL(response.url, window.location.origin).searchParams.get('error');
-                if (error) throw new Error(error);
-                const result = await response.json();
-                this.#drafts.savedRevision(body.get('chat_id'), result.draft_revision);
-                await this.#refresh();
-                return succeeded;
+                    const form = this.#uploadForm();
+                    if (form?.dataset.chatId !== new URL(action, location.href).pathname.split('/')[2]) throw new Error('Return to the original chat to retry these attachments');
+                    for (const name of ['chat_id', 'revision', 'draft_revision']) {
+                        const value = form?.elements.namedItem(name)?.value;
+                        if (value !== undefined) body.set(name, value);
+                    }
+                    const response = await window.fetch(action, {
+                        method: 'POST', headers: csrfHeaders(), body, cache: 'no-store',
+                    });
+                    if (!response.ok) throw new Error(response.status === 403 ? 'Image upload is not allowed' : 'Could not save images');
+                    const error = new URL(response.url, window.location.origin).searchParams.get('error');
+                    if (error) throw new Error(error);
+                    const result = await response.json();
+                    this.#drafts.savedRevision(body.get('chat_id'), result.draft_revision);
+                    await this.#refresh();
+                    return succeeded;
                 });
             } catch (error) {
                 this.#retainFailed(action, body);

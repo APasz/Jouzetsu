@@ -23,6 +23,7 @@ from playwright.sync_api import (
     Browser,
     CDPSession,
     Error,
+    Locator,
     Page,
     Request,
     Route,
@@ -51,6 +52,7 @@ from jouzetsu.model_downloads import (
 )
 from jouzetsu.models import Chat, ChatTitleSource
 from jouzetsu.runtime import ModelCapabilities, ModelDescriptor
+from jouzetsu.web.views.model_controls import ModelChoice
 
 _MESSAGE_LIST_SELECTOR: Final[str] = '[data-testid="message-list"]'
 _MESSAGE_SELECTOR: Final[str] = "article[data-message-id]"
@@ -1360,6 +1362,20 @@ def _configure_paused_streaming_response(server: BrowserServer) -> Event:
     return completion_gate
 
 
+def _delete_current_chat_in_background(page: Page) -> None:
+    assert (
+        page.evaluate("""async () => {
+        const token = document.querySelector('[data-csrf-token]').dataset.csrfToken;
+        const shell = document.getElementById('chat-fragment');
+        const response = await fetch(`/chats/${shell.dataset.chatId}/delete`, {method: 'POST',
+            headers: {'X-Jouzetsu-CSRF': token, 'HX-Request': 'true'},
+            body: new URLSearchParams({chat_id: shell.dataset.chatId, revision: shell.dataset.revision})});
+        return response.status;
+    }""")
+        == 200
+    )
+
+
 def _edit_message_in_background(page: Page, message_id: str, content: str) -> None:
     """Cause an SSE-driven full refresh without using the foreground chat controller."""
 
@@ -1695,6 +1711,92 @@ def test_incoming_deletion_preserves_the_local_message_editor(
     expect(browser_page.get_by_test_id("message-input")).to_have_value("Keep my local edit")
     browser_page.get_by_test_id("cancel-edit-button").click()
     expect(browser_page.get_by_test_id("message-input")).to_have_value("")
+
+
+def _open_image_prompt(page: Page, text: str, *, keyboard: bool = False) -> tuple[Locator, Locator]:
+    page.get_by_test_id("composer-menu-toggle").click()
+    button = page.get_by_test_id("generate-image-button")
+    if keyboard:
+        button.press("Enter")
+    else:
+        button.click()
+    dialog = page.get_by_role("dialog", name="Generate image")
+    prompt = dialog.get_by_label("Image prompt")
+    expect(prompt).to_be_focused()
+    prompt.fill(text)
+    return dialog, prompt
+
+
+def test_image_prompt_survives_shared_draft_refresh_and_rejected_submission(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    choices = (ModelChoice("first", "Landscape"), ModelChoice("second", "Portrait"))
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=choices):
+        _open_chat_page(browser_page)
+        browser_page.route("**/chat/generate-image", lambda route: route.fulfill(status=409, body="Workflow changed"))
+        draft = browser_page.get_by_test_id("message-input")
+        draft.fill("My chat draft")
+        dialog, prompt = _open_image_prompt(browser_page, "Watercolour", keyboard=True)
+        assert prompt.evaluate("""input => {
+            const files = new DataTransfer();
+            files.items.add(new File(['example'], 'photo.png', {type: 'image/png'}));
+            const options = {bubbles: true, cancelable: true};
+            const paste = new ClipboardEvent('paste', {...options, clipboardData: files});
+            const drag = new DragEvent('dragover', {...options, dataTransfer: files});
+            const drop = new DragEvent('drop', {...options, dataTransfer: files});
+            return input.dispatchEvent(paste) && !input.dispatchEvent(drag)
+                && files.dropEffect === 'none' && !input.dispatchEvent(drop);
+        }""")
+        workflow = dialog.get_by_label("Workflow")
+        _ = workflow.select_option(label="Portrait")
+        browser_page.wait_for_function("() => document.getElementById('chat-fragment').dataset.draftRevision === '1'")
+        dialog.get_by_role("button", name="Generate", exact=True).click()
+        expect(dialog.get_by_role("alert")).to_have_text("Workflow changed")
+        expect(workflow).to_have_value("second")
+        expect(prompt).to_have_value("Watercolour")
+        browser_page.keyboard.press("Escape")
+        expect(dialog).not_to_be_visible()
+        expect(draft).to_have_value("My chat draft")
+        assert browser_server.state.chats[0].draft == "My chat draft"
+        assert not browser_server.state.chats[0].draft_images
+        assert not browser_server.client.requests
+
+
+def test_image_prompt_survives_chat_deletion_in_another_tab(browser_page: Page) -> None:
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(ModelChoice("first", "Landscape"),)):
+        _open_chat_page(browser_page)
+        dialog, prompt = _open_image_prompt(browser_page, "Keep this prompt")
+        _delete_current_chat_in_background(browser_page)
+        expect(dialog.get_by_role("alert")).to_contain_text("chat was deleted")
+        expect(prompt).to_have_value("Keep this prompt")
+        expect(dialog.get_by_role("button", name="Generate", exact=True)).to_be_disabled()
+
+
+def test_image_prompt_survives_another_tab_generating_and_refreshing_workflows(
+    browser_page: Page, response_gates: ResponseGates
+) -> None:
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(ModelChoice("old", "Old"),)) as choices:
+        _open_chat_page(browser_page)
+        other = browser_page.context.new_page()
+        other.goto(browser_page.url)
+        dialog, prompt = _open_image_prompt(browser_page, "Keep this prompt")
+        submit = dialog.get_by_role("button", name="Generate", exact=True)
+        other.get_by_test_id("message-input").fill("A separate request")
+        other.get_by_test_id("send-message-button").click()
+        expect(submit).to_be_disabled()
+        choices.return_value = (ModelChoice("new", "New"),)
+        response_gates.first_token.set()
+        response_gates.response.set()
+        response_gates.completion.set()
+        expect(submit).to_be_enabled()
+        expect(prompt).to_have_value("Keep this prompt")
+        workflow = dialog.get_by_label("Workflow")
+        expect(workflow).to_have_value("")
+        _ = workflow.select_option(label="New")
+        expect(dialog.locator('input[name="revision"]')).to_have_value(
+            browser_page.locator("#chat-fragment").get_attribute("data-revision") or ""
+        )
+        other.close()
 
 
 @pytest.mark.parametrize("viewport_width", [960, 390])
@@ -4479,17 +4581,7 @@ def test_chats_workspace_restores_independent_browser_selections(
             expect(page).to_have_url(expected)
             page.goto("/chats")
             expect(page).to_have_url(expected)
-        assert (
-            browser_page.evaluate("""async () => {
-            const token = document.querySelector('[data-csrf-token]').dataset.csrfToken;
-            const shell = document.getElementById('chat-fragment');
-            const response = await fetch(`/chats/${shell.dataset.chatId}/delete`, {method: 'POST',
-                headers: {'X-Jouzetsu-CSRF': token, 'HX-Request': 'true'},
-                body: new URLSearchParams({chat_id: shell.dataset.chatId, revision: shell.dataset.revision})});
-            return response.status;
-        }""")
-            == 200
-        )
+        _delete_current_chat_in_background(browser_page)
         browser_page.goto("/chats")
         expect(browser_page).to_have_url(first_url)
         expect(other).to_have_url(first_url)

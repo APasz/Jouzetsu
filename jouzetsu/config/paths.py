@@ -52,6 +52,11 @@ class AppPaths:
     log_directory: Path
 
     @property
+    def comfyui_directory(self) -> Path:
+        """Trusted API workflows installed by the application owner."""
+        return self.data_dir / "comfyui"
+
+    @property
     def images_directory(self) -> Path:
         """Original image files and derived previews shared by chat references."""
 

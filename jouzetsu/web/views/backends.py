@@ -58,18 +58,20 @@ from .tabs import (
 
 _SETTINGS_ID: Final[str] = "backends-settings"
 _NEW_TAB: Final[DialogTab] = DialogTab("new", "+ New Backend")
-type BackendAction = Literal["test", "remove", "load", "unload", "default-model", "delete-model"]
+type BackendAction = Literal["test", "remove", "load", "unload", "default-model", "delete-model", "free-memory"]
 _ACTION_FEEDBACK: Final[dict[BackendAction, tuple[str, str]]] = {
     "test": ("Refreshing…", ""),
     "remove": ("Removing…", "Backend removed"),
     "load": ("Loading…", "Model loaded"),
     "unload": ("Unloading…", "Model unloaded"),
+    "free-memory": ("Requesting…", "VRAM release requested"),
     "default-model": ("Updating…", "Default model updated"),
     "delete-model": ("Deleting…", "Model deleted"),
 }
 _BACKEND_TYPES: Final[dict[BackendKind, tuple[str, str]]] = {
     BackendKind.LM_STUDIO: ("LM Studio", "http://localhost:1234/v1"),
     BackendKind.OLLAMA: ("Ollama", "http://127.0.0.1:11434"),
+    BackendKind.COMFYUI: ("ComfyUI (images)", "http://127.0.0.1:8188"),
     BackendKind.STRATA: ("Strata (experimental)", "http://localhost:18090/v1"),
     BackendKind.OPENAI_COMPATIBLE: (
         "OpenAI-compatible API",
@@ -203,7 +205,7 @@ def render_backends_settings(state: AppState, *, active_tab: str = "", notice: s
                                     value=backend.id,
                                     selected=backend.id == configuration.default_backend_id,
                                 )
-                                for backend in configuration.backends
+                                for backend in configuration.chat_backends
                             ),
                             name="backend_id",
                         ),
@@ -241,7 +243,7 @@ def _new_backend_form() -> HTML:
     _, default_example = _BACKEND_TYPES[BackendKind.LM_STUDIO]
     return Div(
         H3("New backend", cls="jouzetsu-section-title"),
-        P("Add a named connection to LM Studio, Ollama, Strata, or a compatible API."),
+        P("Add a named connection for chat or image generation."),
         Form(
             field("Name", Input(name="name", required=True)),
             field(
@@ -282,6 +284,7 @@ def _new_backend_form() -> HTML:
 
 
 def _backend_panel(state: AppState, backend: BackendConfig) -> HTML:
+    image_backend = backend.kind.generates_images
     fingerprint = backend_fingerprint(backend)
     health = state.inference.health(backend.id)
     can_delete = backend.enabled and state.inference.supports_model_deletion(backend.id)
@@ -293,7 +296,8 @@ def _backend_panel(state: AppState, backend: BackendConfig) -> HTML:
     }
     discovery = state.inference.discovery(backend.id)
     summary = state.inference.connection_summary(backend.id)
-    inventory_warning = bool(discovery and discovery.supported and not discovery.models) or (
+    warnings = discovery.warnings if discovery else ()
+    inventory_warning = bool(warnings or (discovery and discovery.supported and not discovery.models)) or (
         backend.defaults.model_id is not None
         and availability.get(backend.defaults.model_id) is ModelAvailability.UNAVAILABLE
     )
@@ -320,13 +324,28 @@ def _backend_panel(state: AppState, backend: BackendConfig) -> HTML:
                 cls="jouzetsu-backend-inventory is-warning" if inventory_warning else "jouzetsu-backend-inventory",
                 data_backend_inventory="true",
             ),
-            _action("Refresh models", backend, "test", fingerprint=fingerprint),
+            _action(
+                "Refresh workflows" if image_backend else "Refresh models", backend, "test", fingerprint=fingerprint
+            ),
             cls="jouzetsu-backend-heading",
         ),
         P(str(discovery_error), role="status") if discovery_error else None,
+        *(P(warning, role="status") for warning in warnings),
         _backend_settings(state, backend, fingerprint=fingerprint),
+        _action(
+            "Free VRAM",
+            backend,
+            "free-memory",
+            fingerprint=fingerprint,
+            confirm="Unload all cached models on this ComfyUI server? Other clients share this cache.",
+        )
+        if backend.enabled and state.inference.supports_memory_release(backend.id)
+        else None,
         _model_download_controls(state, backend, fingerprint=fingerprint),
-        H3(f"Models · {len(backend.models)}", cls="jouzetsu-section-title"),
+        H3(f"{'Workflows' if image_backend else 'Models'} · {len(backend.models)}", cls="jouzetsu-section-title"),
+        P("Add ComfyUI API JSON files to data/comfyui/ with {{prompt}} as a text input, then refresh workflows.")
+        if image_backend
+        else None,
         Div(
             *(
                 _model_card(
@@ -340,7 +359,7 @@ def _backend_panel(state: AppState, backend: BackendConfig) -> HTML:
             ),
             cls="jouzetsu-model-grid",
         )
-        if backend.models
+        if backend.models or image_backend
         else P("No models yet. Refresh models or register a model manually."),
         Details(
             Summary("Register model manually"),
@@ -362,7 +381,9 @@ def _backend_panel(state: AppState, backend: BackendConfig) -> HTML:
             ),
             id=f"backend-register-{backend.id}",
             cls="jouzetsu-backend-details",
-        ),
+        )
+        if not image_backend
+        else None,
         *(
             _model_dialog(
                 backend,
@@ -689,7 +710,9 @@ def _backend_settings(state: AppState, backend: BackendConfig, *, fingerprint: s
                     cls="jouzetsu-form-grid",
                 ),
                 cls="jouzetsu-backend-settings-group",
-            ),
+            )
+            if not backend.kind.generates_images
+            else None,
             Div(
                 Button(
                     "Save backend",
@@ -871,7 +894,9 @@ def _model_dialog(
                     else None,
                     cls="jouzetsu-dialog-actions",
                     data_live_group="true",
-                ),
+                )
+                if not backend.kind.generates_images
+                else None,
                 _model_editor(backend, model, dialog_id, fingerprint=fingerprint),
                 cls="jouzetsu-dialog-body",
             ),
@@ -954,7 +979,7 @@ def _model_editor(
                 data_dialog_close=dialog_id,
             ),
             Button(
-                "Save model",
+                "Save workflow" if backend.kind.generates_images else "Save model",
                 type="submit",
                 cls="jouzetsu-button jouzetsu-button-primary",
                 data_busy_label="Saving…",
@@ -967,5 +992,5 @@ def _model_editor(
         data_backend_model_settings="true",
         data_reset_on_close="true",
         data_live_close_dialog=dialog_id,
-        data_live_notice="Model saved",
+        data_live_notice="Workflow saved" if backend.kind.generates_images else "Model saved",
     )

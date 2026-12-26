@@ -7,6 +7,7 @@ import logging
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from dataclasses import replace
 from functools import wraps
+from itertools import chain
 from typing import Concatenate, cast
 
 from . import access
@@ -96,6 +97,7 @@ class AppState:
             self.registry,
             self.persistence,
             backend_factory=backend_factory,
+            image_storage=self.images,
             notify=self._runtime_changed,
         )
 
@@ -296,9 +298,10 @@ class AppState:
 
     def image_attachment(self, image_id: str) -> ImageAttachment:
         for session in self.registry.sessions:
-            for image in (
-                *session.chat.draft_images,
-                *(image for message in session.chat.messages for image in message.images),
+            for image in chain(
+                session.chat.draft_images,
+                session.job.preview.images if session.job else (),
+                (image for message in session.chat.messages for image in message.images),
             ):
                 if image.id == image_id:
                     return image

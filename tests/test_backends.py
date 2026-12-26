@@ -1817,6 +1817,8 @@ def test_lmstudio_inventory_preserves_metadata_and_unknown_capabilities() -> Non
 def test_backend_factory_probe_and_close(kind: BackendKind) -> None:
     async def exercise() -> None:
         async def handler(req: web.Request) -> web.Response:
+            if kind is BackendKind.COMFYUI:
+                return web.json_response({"system": {}})
             if kind is BackendKind.LM_STUDIO:
                 return web.json_response({"models": []})
             if kind is BackendKind.OLLAMA:

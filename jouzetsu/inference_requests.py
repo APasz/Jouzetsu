@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from uuid import uuid4
 
-from .backend_models import BackendConfig, BackendConfiguration, ChatInferenceSettings
+from .backend_models import BackendConfig, BackendConfiguration, ChatInferenceSettings, ModelRef
 from .backend_protocol import GenerationRequest, InferenceMessage
 from .config import CONTINUE_PROMPT_CONTENT, GenerationSettings
 from .inference_jobs import GenerationJob, GenerationMode
@@ -47,10 +47,37 @@ def reasoning_fallback(chat: Chat, configuration: BackendConfiguration) -> ChatI
     return chat.inference.set_profile(replace(profile, reasoning="automatic"))
 
 
+def prepare_image_job(chat_id: str, config: BackendConfig, model: ModelRef, prompt: str) -> GenerationJob:
+    """Only the explicit prompt goes to the workflow, independent of the chat profile."""
+    if not config.kind.generates_images or config.id != model.backend_id:
+        raise ValueError("select an image generation backend")
+    if not prompt.strip():
+        raise ValueError("enter an image prompt")
+    registered = config.model(model.model_id)
+    request = GenerationRequest(
+        model,
+        (InferenceMessage("user", prompt),),
+        registered.descriptor.capabilities,
+        config.parameter_support,
+    )
+    return GenerationJob(
+        uuid4().hex,
+        chat_id,
+        request,
+        config.name,
+        registered.alias or registered.descriptor.display_name,
+        GenerationMode.IMAGE,
+        save_reasoning=False,
+        replacements=(),
+    )
+
+
 def prepare_job(
     chat: Chat, mode: GenerationMode, config: BackendConfig, generation: GenerationSettings
 ) -> GenerationJob:
     """Snapshot prompts, model settings, and attribution without changing the chat."""
+    if config.kind.generates_images or mode is GenerationMode.IMAGE:
+        raise ValueError("image generation requires an explicit workflow and prompt")
     model = chat.inference.selected_model
     if model is None or model.backend_id != config.id:
         raise ValueError("request preparation requires the selected backend and model")
@@ -58,10 +85,10 @@ def prepare_job(
     profile = chat.inference.selected_profile
     if profile is None:
         raise ValueError("selected backend has no profile")
-    messages = list(chat.messages)
+    messages = [message for message in chat.messages if not message.is_generated_image]
     replacement: Message | None = None
     if mode in {GenerationMode.REGENERATE, GenerationMode.CONTINUE}:
-        if not messages or messages[-1].role != "assistant":
+        if not messages or messages[-1].role != "assistant" or messages[-1] is not chat.messages[-1]:
             raise ValueError("only the final assistant response can be regenerated or continued")
         if mode is GenerationMode.REGENERATE:
             replacement = messages.pop()

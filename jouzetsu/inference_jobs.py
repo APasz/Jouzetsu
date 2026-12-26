@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field, replace
 from enum import Enum
 
 from .atomic_write import CommitUncertainError
-from .backend_protocol import BackendError, BackendErrorCategory, GenerationRequest
+from .backend_protocol import BackendError, BackendErrorCategory, GenerationRequest, ImageResult
 from .config import SpellingReplacement
 from .models import Message
-from .runtime import GenerationMetrics, ModelReady, ReasoningOption, RuntimePhase, RuntimeStatus
+from .runtime import ChatStreamEvent, GenerationMetrics, ModelReady, ReasoningOption, RuntimePhase, RuntimeStatus
 
 
 class ChatBusy(ValueError):
@@ -24,10 +25,15 @@ class GenerationMode(str, Enum):
     CONTINUE = "continue"
     TITLE = "title"
     AUTO_TITLE = "auto_title"
+    IMAGE = "image"
 
     @property
     def is_title(self) -> bool:
         return self is GenerationMode.TITLE or self is GenerationMode.AUTO_TITLE
+
+    @property
+    def is_chat_response(self) -> bool:
+        return not self.is_title and self is not GenerationMode.IMAGE
 
 
 class JobPhase(str, Enum):
@@ -66,6 +72,8 @@ class GenerationJob:
     task: asyncio.Task[None] | None = field(default=None, init=False)
     done: asyncio.Event = field(default_factory=asyncio.Event, init=False)
     ready: ModelReady | None = field(default=None, init=False)
+    prepared_stream: AsyncGenerator[ChatStreamEvent | ImageResult] | None = field(default=None, init=False, repr=False)
+    image_output: ImageResult | None = field(default=None, init=False)
     text_fragments: list[str] = field(default_factory=list, init=False)
     reasoning_fragments: list[str] = field(default_factory=list, init=False)
     has_text: bool = field(default=False, init=False)
@@ -213,6 +221,7 @@ class GenerationJob:
         if self._phase is JobPhase.QUEUED and not (self.cancelled or self.error):
             raise RuntimeError("queued jobs can only finish after cancellation or failure")
         self._notice = None
+        self.prepared_stream = None
         phase = JobPhase.CANCELLED if self.cancelled else JobPhase.FAILED if self.error else JobPhase.FINISHED
         self._transition(phase, RuntimePhase.ERROR if self.error else RuntimePhase.READY)
 

@@ -35,7 +35,9 @@ from .backend_protocol import (
     BackendErrorCategory,
     BackendHealth,
     BackendReachability,
+    ImageResult,
     InferenceBackend,
+    MemoryRelease,
     ModelAvailability,
     ModelDiscovery,
     ModelDownloads,
@@ -48,7 +50,7 @@ from .huggingface import inspect_huggingface_model
 from .image_storage import ImageStorage
 from .inference_backends import BackendRuntime
 from .inference_jobs import ChatBusy, GenerationJob, GenerationMode, JobPhase
-from .inference_requests import prepare_job, reasoning_fallback
+from .inference_requests import prepare_image_job, prepare_job, reasoning_fallback
 from .model_downloads import (
     DownloadPhase,
     DownloadProgress,
@@ -143,13 +145,15 @@ class InferenceRuntime:
         persistence: PersistenceController,
         *,
         backend_factory: Callable[[BackendConfig], InferenceBackend] | None = None,
+        image_storage: ImageStorage | None = None,
         notify: Callable[[RuntimeChange], Awaitable[None]] = _ignore_change,
     ) -> None:
         self.registry = registry
         self.persistence = persistence
-        images = ImageStorage(persistence.config.paths.images_directory)
+        paths = persistence.config.paths
+        images = image_storage or ImageStorage(paths.images_directory)
         self._factory: Callable[[BackendConfig], InferenceBackend] = backend_factory or (
-            lambda config: create_backend(config, images=images)
+            lambda config: create_backend(config, images=images, workflows=paths.comfyui_directory)
         )
         self._notify_callback = notify
         self._backends: dict[BackendId, BackendRuntime] = {
@@ -243,7 +247,10 @@ class InferenceRuntime:
         if not discovery.supported:
             return f"{prefix} · discovery unsupported"
         count = len(discovery.models)
-        summary = f"{prefix} · {count} {'model' if count == 1 else 'models'}"
+        noun = "workflow" if config.kind.generates_images else "model"
+        summary = f"{prefix} · {count} {noun}{'' if count == 1 else 's'}"
+        if discovery.warnings:
+            summary += f" · {len(discovery.warnings)} skipped"
         if (
             config.defaults.model_id is not None
             and self.model_availability(ModelRef(backend_id, config.defaults.model_id)) is ModelAvailability.UNAVAILABLE
@@ -267,6 +274,9 @@ class InferenceRuntime:
 
     def supports_model_deletion(self, backend_id: BackendId) -> bool:
         return self._backends[backend_id].adapter.model_deletion is not None
+
+    def supports_memory_release(self, backend_id: BackendId) -> bool:
+        return isinstance(self._backends[backend_id].adapter, MemoryRelease)
 
     def download_catalog(self, backend_id: BackendId) -> HuggingFaceModel | None:
         return self._backends[backend_id].download_catalog
@@ -511,6 +521,21 @@ class InferenceRuntime:
             await self._notify(ChangeKind.STATUS, chat_id)
             return job
 
+    @_command
+    async def generate_image(
+        self, chat_id: str, expected_revision: int, workflow: ModelRef, prompt: str
+    ) -> GenerationJob:
+        async with self._lock(chat_id), self._config_lock:
+            self._editable(chat_id, expected_revision)
+            try:
+                config = self.configuration.backend(workflow.backend_id)
+                job = prepare_image_job(chat_id, config, workflow, prompt)
+            except KeyError as exc:
+                raise ValueError("the image workflow is no longer registered") from exc
+            self._enqueue(job, config)
+        await self._notify(ChangeKind.STATUS, chat_id)
+        return job
+
     def _accept(self, chat: Chat, mode: GenerationMode) -> GenerationJob | None:
         if self._closing:
             return self._reject(
@@ -520,7 +545,6 @@ class InferenceRuntime:
                     "Generation did not start because the application is shutting down.",
                 ),
             )
-        session = self.registry.get(chat.id)
         try:
             model = chat.inference.selected_model
             if model is None:
@@ -535,19 +559,9 @@ class InferenceRuntime:
                     BackendErrorCategory.INCOMPATIBLE,
                     "The selected backend was removed.",
                 ) from exc
-            runtime = self._backends[model.backend_id]
-            if not config.enabled or runtime.health.state is BackendReachability.OFFLINE:
-                raise BackendError(
-                    BackendErrorCategory.OFFLINE,
-                    "The selected backend is offline or disabled.",
-                )
-            if runtime.changing_model_id == model.model_id:
-                raise BackendError(
-                    BackendErrorCategory.LOAD_FAILURE,
-                    "The selected model is undergoing maintenance. Try again when it finishes.",
-                )
-            self._require_available_model(model)
             job = prepare_job(chat, mode, config, self.persistence.config.generation)
+            self._enqueue(job, config)
+            return job
         except BackendError as exc:
             return self._reject(chat.id, exc)
         except KeyError:
@@ -558,11 +572,27 @@ class InferenceRuntime:
                     "The selected model is not registered on this backend.",
                 ),
             )
-        session.accept(job)
+
+    def _enqueue(self, job: GenerationJob, config: BackendConfig) -> None:
+        model = job.request.model
+        runtime = self._backends[model.backend_id]
+        if not config.enabled or runtime.health.state is BackendReachability.OFFLINE:
+            raise BackendError(BackendErrorCategory.OFFLINE, "The selected backend is offline or disabled.")
+        if runtime.releasing_memory or runtime.changing_model_id == model.model_id:
+            raise BackendError(
+                BackendErrorCategory.LOAD_FAILURE,
+                "The selected model is undergoing maintenance. Try again when it finishes.",
+            )
+        self._require_available_model(model)
+        if job.mode is GenerationMode.IMAGE:
+            if runtime.discovery_error is not None:
+                raise runtime.discovery_error.detached()
+            # Capture the selected workflow now. Iteration and HTTP start only after dispatch.
+            job.prepared_stream = runtime.adapter.stream(job.request)
+        self.registry.get(job.chat_id).accept(job)
         runtime.queue.append(job)
         self._activity.set()
         self._pump(model.backend_id)
-        return job
 
     def _pump(self, backend_id: BackendId) -> None:
         if self._closing:
@@ -574,33 +604,40 @@ class InferenceRuntime:
             runtime.active[job.id] = job
             job.task = asyncio.create_task(self._run(job))
 
+    async def _prepare_dispatch(self, runtime: BackendRuntime, job: GenerationJob) -> None:
+        if job.prepared_stream is None and runtime.health.state is not BackendReachability.ONLINE:
+            try:
+                await self.refresh_backend(runtime.adapter.id)
+            except BackendError as exc:
+                if (
+                    not job.manually_registered
+                    or runtime.adapter.model_management is not None
+                    or exc.category is BackendErrorCategory.OFFLINE
+                ):
+                    raise
+        if runtime.health.state is BackendReachability.OFFLINE:
+            raise BackendError(BackendErrorCategory.OFFLINE, "The selected backend is offline.")
+        if job.prepared_stream is not None:
+            # A queued workflow owns its graph, even if the file has since changed or moved.
+            job.update_stage(RuntimePhase.GENERATING)
+            return
+        self._require_available_model(job.request.model)
+        config = self.configuration.backend(runtime.adapter.id)
+        await runtime.prepare_model(job, config, lambda: self._notify(ChangeKind.STATUS, job.chat_id))
+        job.update_stage(RuntimePhase.PROCESSING_PROMPT)
+
     async def _run(self, job: GenerationJob) -> None:
         runtime = self._backends[job.request.model.backend_id]
         job.start()
         try:
             if job.cancelled:
                 raise asyncio.CancelledError
-            if runtime.health.state is not BackendReachability.ONLINE:
-                try:
-                    await self.refresh_backend(runtime.adapter.id)
-                except BackendError as exc:
-                    if (
-                        not job.manually_registered
-                        or runtime.adapter.model_management is not None
-                        or exc.category is BackendErrorCategory.OFFLINE
-                    ):
-                        raise
-            if runtime.health.state is BackendReachability.OFFLINE:
-                raise BackendError(BackendErrorCategory.OFFLINE, "The selected backend is offline.")
-            self._require_available_model(job.request.model)
-            config = self.configuration.backend(runtime.adapter.id)
-            await runtime.prepare_model(job, config, lambda: self._notify(ChangeKind.STATUS, job.chat_id))
-            job.update_stage(RuntimePhase.PROCESSING_PROMPT)
+            await self._prepare_dispatch(runtime, job)
             await self._notify(ChangeKind.STATUS, job.chat_id)
             completed = False
             if job.cancelled:
                 raise asyncio.CancelledError
-            async with aclosing(runtime.adapter.stream(job.request)) as events:
+            async with aclosing(job.prepared_stream or runtime.adapter.stream(job.request)) as events:
                 async for event in events:
                     if job.cancelled:
                         raise asyncio.CancelledError
@@ -609,7 +646,16 @@ class InferenceRuntime:
                             BackendErrorCategory.PROTOCOL,
                             "The backend returned events after completion.",
                         )
-                    if isinstance(event, ModelReady):
+                    if isinstance(event, ImageResult):
+                        if job.mode is not GenerationMode.IMAGE:
+                            raise BackendError(
+                                BackendErrorCategory.PROTOCOL, "Unexpected image result from chat backend."
+                            )
+                        job.image_output = event
+                        completed = True
+                    elif job.mode is GenerationMode.IMAGE:
+                        raise BackendError(BackendErrorCategory.PROTOCOL, "Expected an image result.")
+                    elif isinstance(event, ModelReady):
                         job.ready = event
                         runtime.health = BackendHealth(BackendReachability.ONLINE, datetime.now(UTC))
                         job.update_stage(RuntimePhase.PROCESSING_PROMPT)
@@ -652,7 +698,7 @@ class InferenceRuntime:
                     BackendErrorCategory.PROTOCOL,
                     "The backend disconnected before confirming completion.",
                 )
-            if not job.has_text:
+            if not job.has_text and job.image_output is None:
                 raise BackendError(
                     BackendErrorCategory.PROTOCOL,
                     "The backend completed without assistant text.",
@@ -710,7 +756,9 @@ class InferenceRuntime:
                 job.done.set()
 
     async def _finish(self, job: GenerationJob) -> None:
-        if job.has_text and (not job.mode.is_title or (job.error is None and not job.cancelled)):
+        if (job.has_text or job.image_output is not None) and (
+            job.mode.is_chat_response or (job.error is None and not job.cancelled)
+        ):
             try:
                 await self._save_output(job)
             except Exception as exc:  # noqa: BLE001
@@ -726,7 +774,7 @@ class InferenceRuntime:
             chat = self.registry.get(job.chat_id).chat
             if (
                 not self._closing
-                and not job.mode.is_title
+                and job.mode.is_chat_response
                 and job.error is None
                 and not job.cancelled
                 and chat.title_source is ChatTitleSource.AUTO
@@ -759,7 +807,7 @@ class InferenceRuntime:
         job.publish_preview(apply_case_preserving_word_replacements(job.text, job.replacements))
 
     async def _save_output(self, job: GenerationJob) -> None:
-        if not job.mode.is_title and (job.preview_dirty or job.live_response is None):
+        if job.mode.is_chat_response and (job.preview_dirty or job.live_response is None):
             self._update_preview(job)
         async with self._lock(job.chat_id):
             chat = self.registry.get(job.chat_id).chat
@@ -778,14 +826,18 @@ class InferenceRuntime:
                 job.backend_name,
                 job.model_name if ready is None or ready.model_key == job.request.model.model_id else ready.model_name,
                 ready.instance_id if ready else None,
-                job.reported_reasoning or job.request.reasoning or "automatic",
+                None if job.image_output else job.reported_reasoning or job.request.reasoning or "automatic",
             )
             response = replace(
                 job.preview,
+                content=job.request.messages[0].content if job.image_output else job.preview.content,
+                images=job.image_output.images if job.image_output else (),
                 updated_at=time.time(),
                 reasoning=job.reasoning if job.save_reasoning else "",
                 attributions=(attribution,),
             )
+            if job.image_output is not None:
+                job.preview = response
             if job.replacement_id is None:
                 candidate.messages.append(response)
             else:
@@ -1215,6 +1267,24 @@ class InferenceRuntime:
                 ),
             )
         await self._notify(ChangeKind.STATUS)
+
+    @_command
+    async def free_memory(self, backend_id: BackendId, *, expected_fingerprint: str) -> None:
+        """Reserve an idle backend while requesting manual server-wide unloading."""
+        async with self._maintenance(backend_id, expected_fingerprint=expected_fingerprint) as runtime:
+            config = self.configuration.backend(backend_id)
+            self.validate_backend_snapshot(config, expected_fingerprint)
+            if not config.enabled:
+                raise ValueError("backend is disabled")
+            if not isinstance(runtime.adapter, MemoryRelease):
+                raise TypeError("This backend does not support freeing memory.")
+            if runtime.active or runtime.queue:
+                raise ChatBusy("backend has queued or active work")
+            runtime.releasing_memory = True
+            try:
+                await complete_before_cancelling(runtime.adapter.free_memory())
+            finally:
+                runtime.releasing_memory = False
 
     @_command
     async def delete_model(self, model: ModelRef, *, expected_fingerprint: str | None = None) -> None:

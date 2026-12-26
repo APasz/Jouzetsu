@@ -40,6 +40,8 @@ jouzetsu --home /path/to/Jouzetsu
   and optional application-managed idle unloading.
 - Vision chats with multiple JPEG, PNG, or WebP images: upload, paste, or drop
   images into the composer, preview them, and send them with or without text.
+- Optional local image generation through ComfyUI. Choose a workflow and
+  enter an image prompt from the composer's **+** menu.
 - Character profiles and JSON preset packs; start immutable single-character or
   multi-character chats in Roleplay, Assistant, Story, or Custom prompt modes.
 - Shared drafts and live SSE updates, explicit chat URLs and browser-local
@@ -76,7 +78,7 @@ Jouzetsu after changing the variable's value. Leave the field empty for servers
 that do not require authentication.
 
 Vision models are marked in model selectors. Images stay with their original
-user message in later requests, regeneration, continuations. A conversation containing images requires a model with confirmed vision support;
+user message in later requests, regeneration, continuations. User attachments require a model with confirmed vision support;
 switching to a text-only model blocks generation until a compatible model is
 selected. Editing a caption preserves its images.
 
@@ -104,6 +106,54 @@ conversation using the currently selected model. Generated titles retain the
 48-character limit and ellipsis; title requests never enter the transcript.
 WebP originals are sent to LM Studio as lossless PNG images to work around the
 0.4.26 compatibility endpoint rejecting WebP data URLs.
+
+### Generating images with ComfyUI
+
+In a chat, choose **+ → Generate image**, select a workflow, enter a prompt
+and press **Generate**. Your chat draft and model stay unchanged. The prompt
+and images appear together in the transcript and survive reloads and forks.
+Click an image to open the original. Generated entries are excluded from
+subsequent chat and title requests, so this works with a text-only chat
+model or without a chat backend.
+
+To configure another installation, start a [ComfyUI server](https://github.com/Comfy-Org/ComfyUI)
+and follow these steps. Jouzetsu was tested with ComfyUI v0.50.0 and uses
+its client-supplied prompt IDs and per-job status and cancellation endpoints.
+
+1. In **Backends → + New Backend**, choose **ComfyUI (images)** and enter
+   the server root, usually `http://127.0.0.1:8188`. The address is relative
+   to the Jouzetsu host. An optional API key uses the same environment
+   variable setting as other backends.
+2. Put trusted ComfyUI **API format** JSON graphs in `data/comfyui/` under
+   the Jouzetsu application home. Each filename without `.json` names a
+   workflow. The [FLUX.2 Klein 4B example](examples/comfyui/FLUX.2%20Klein%204B.json)
+   uses four steps at 1024 × 1024. Install the [distilled weights, text encoder and VAE](https://huggingface.co/Comfy-Org/Flux-2-Klein-4B/tree/main/split_files)
+   in ComfyUI's corresponding model folders, keeping the filenames used in
+   the example.
+3. Open the ComfyUI backend and press **Refresh workflows** after adding
+   or changing files. All enabled ComfyUI connections use this directory.
+   The panel lists invalid files and keeps valid workflows available.
+   Use unique JSON keys and finite numbers. If the directory can't be
+   read, fix its permissions and refresh before submitting new requests.
+   Queued jobs keep the workflow captured at submission, even if you
+   edit or rename its file.
+   ComfyUI checks installed nodes and weights when it receives a job.
+
+For custom workflows, set the entire value of a text input to
+`"{{prompt}}"`. To randomise a seed, use `"{{seed}}"` as the input value.
+Each run uses one fresh integer for all such seed inputs. Numeric seeds stay
+fixed. Set dimensions, sampler, batch size and other options in the graph.
+Use **Preview Image** or **Save Image** to return results. Jouzetsu copies
+the output into its image store using the same validation and size limits
+as uploads. ComfyUI may also retain its own history and output files.
+If ComfyUI rejects part of a workflow, Jouzetsu cancels that job and
+leaves the transcript unchanged.
+
+**Stop** cancels just the selected job. Unloading is manual. If your chat
+model occupies most of the GPU, unload it before generating an image.
+Afterwards, **Backends → ComfyUI → Free VRAM** requests that the idle
+server release all cached models, including those used by other clients.
+The next generation loads the models again.
 
 ### Rewrite checkpoint: Gate 3 browser integration
 
@@ -152,7 +202,7 @@ or discover models, choose its default profile, and optionally select it as the
 new-chat default. Each chat keeps an independent profile for each backend it has
 used. Changing defaults affects new chats and explicit profile resets. Removing a
 backend retains historical IDs, attribution and chat profiles. Generic backends
-have no native load/unload controls. Unknown vision support blocks image inference;
+have no native load/unload controls. Unknown vision support blocks chat requests with image attachments;
 unsupported/unknown sampling parameters remain stored and are marked inactive.
 No credentials or arbitrary generation parameters are exposed.
 
@@ -276,7 +326,7 @@ Manual models on generic backends can generate despite unsupported, malformed,
 or unavailable discovery endpoints. Discovery errors remain visible through
 `discovery_error()` and status notifications; they do not erase cached metadata
 or establish that inference is offline. Connection failures still mark a backend
-offline, and image requests still require known vision support. Native LM Studio
+offline, and chat requests with user images still require known vision support. Native LM Studio
 management continues to require its native inventory.
 
 Stopping waits up to two seconds for completion, then reports a timeout if work

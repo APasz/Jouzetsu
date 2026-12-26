@@ -40,6 +40,28 @@ const stableMarkup = (element) => {
 const COMPOSER_INPUT_PATH = ['.jouzetsu-composer-form', '.jouzetsu-composer-input-row', '.jouzetsu-message-input'];
 const IMAGE_PICKER_PATH = ['.jouzetsu-composer-menu-options', '[data-image-upload-control]', 'input[type="file"]'];
 
+const syncRevisions = (current, next) => {
+    for (const name of ['revision', 'draft_revision']) {
+        const selector = `input[name="${name}"]`;
+        const value = next.querySelector(selector)?.value;
+        if (value !== undefined) current.querySelectorAll(selector).forEach((input) => { input.value = value; });
+    }
+};
+
+const syncImageDialog = (dialog, next) => {
+    // Another client can start a job or remove the selected workflow while the prompt is being typed.
+    const select = dialog.querySelector('select[name="workflow"]');
+    const choices = next?.querySelector('select[name="workflow"]');
+    dialog.querySelector('button[type="submit"]').disabled = !choices;
+    if (!choices) return;
+    syncRevisions(dialog, next);
+    if (!select.isEqualNode(choices)) {
+        const selected = select.value;
+        select.replaceChildren(...choices.options);
+        select.value = selected;
+    }
+};
+
 const reconcileComposerMarkup = (current, next, composer, retainedPath = COMPOSER_INPUT_PATH) => {
     const branches = [[current, next]];
     for (const selector of retainedPath) {
@@ -63,6 +85,12 @@ const reconcileComposerMarkup = (current, next, composer, retainedPath = COMPOSE
         const [kept, nextKept] = branches[index + 1];
         let existing = parent.firstElementChild;
         for (const child of Array.from(nextParent.children)) {
+            if (existing instanceof HTMLDialogElement && existing.open && existing.hasAttribute('data-image-dialog')) {
+                const replacement = existing.id === child.id ? child : null;
+                syncImageDialog(existing, replacement);
+                existing = existing.nextElementSibling;
+                if (replacement) continue;
+            }
             if (child === nextKept) {
                 while (existing && existing !== kept) {
                     const following = existing.nextElementSibling;
@@ -103,10 +131,7 @@ const matchesServerMessageMarkup = (current, next) => {
         return clone.outerHTML;
     };
     if (stable(current) !== stable(next)) return false;
-    for (const name of ['revision', 'draft_revision']) {
-        const value = next.querySelector(`input[name="${name}"]`)?.value;
-        if (value !== undefined) current.querySelectorAll(`input[name="${name}"]`).forEach((input) => { input.value = value; });
-    }
+    syncRevisions(current, next);
     return true;
 };
 
@@ -183,6 +208,19 @@ export class ChatController {
         this.#images = images;
     }
 
+    #handleDeletedChat(current, requestId) {
+        if (!current.isConnected || requestId !== this.#latestFullRefreshRequest) return;
+        const form = current.querySelector('[data-image-dialog][open] form');
+        if (form?.elements.namedItem('prompt')?.value) {
+            form.querySelector('button[type="submit"]').disabled = true;
+            this.#notices.announceForForm(form, 'This chat was deleted. Copy your image prompt before leaving.', true);
+        } else if (this.#drafts.isDirty || current.querySelector('[data-composer-mode=edit]')) {
+            this.#notices.announce('This chat was deleted. Copy your local text before leaving.', true);
+        } else {
+            window.location.assign('/chats');
+        }
+    }
+
     async replaceFragment({ followLatest = false } = {}) {
         const current = byId('chat-fragment');
         if (!(current instanceof HTMLElement)) return;
@@ -196,10 +234,7 @@ export class ChatController {
             });
             if (!response.ok) {
                 if (response.status === 403) window.location.reload();
-                if (response.status === 404) {
-                    if (this.#drafts.isDirty || current.querySelector('[data-composer-mode=edit]')) this.#notices.announce('This chat was deleted. Your local text is preserved; copy it before leaving.', true);
-                    else window.location.assign('/chats');
-                }
+                if (response.status === 404) this.#handleDeletedChat(current, refreshRequest);
                 return;
             }
             const markup = await response.text();
@@ -334,14 +369,17 @@ export class ChatController {
         delete form.dataset.sendOnly;
         if (form.dataset.chatMutationSaving === 'true') return;
         const action = new URL(form.action, window.location.origin).pathname;
-        const followLatest = action === '/chat/send' || LATEST_MESSAGE_ACTION_PATTERN.test(action);
+        const generateImage = action === '/chat/generate-image';
+        const followLatest = action === '/chat/send' || generateImage || LATEST_MESSAGE_ACTION_PATTERN.test(action);
+        const flushDraft = !generateImage && action !== '/chat/stop';
         const openedPanel = form.closest('.jouzetsu-panel.is-open');
         const sourcePath = window.location.pathname;
         const submitted = liveFormBody(form, submitter);
+        this.#notices.clearForForm(form);
         form.dataset.chatMutationSaving = 'true';
         form.setAttribute('aria-busy', 'true');
         try {
-            if (action !== '/chat/stop' && this.#images.isUploading && !await this.#images.flush()) return;
+            if (flushDraft && this.#images.isUploading && !await this.#images.flush()) return;
             const previousSubmission = action === '/chat/send'
                 ? this.#submission(submissionKey(submitted.get('chat_id'))) : null;
             const retry = previousSubmission
@@ -349,7 +387,7 @@ export class ChatController {
                 && previousSubmission.images === submitted.get('images');
             // An unacknowledged send may already have cleared the shared draft.
             // Retry its receipt before attempting another mutation of that draft.
-            if (action !== '/chat/stop' && !retry && this.#drafts.isDirty && !await this.#drafts.flush()) return;
+            if (flushDraft && !retry && this.#drafts.isDirty && !await this.#drafts.flush()) return;
             addCsrfToken(form);
             const body = liveFormBody(form, submitter);
             if (action === '/chat/send' || action === '/messages/edit') body.set('content', submitted.get('content') || '');
@@ -383,13 +421,13 @@ export class ChatController {
                 return;
             }
             if (!response.ok) {
-                this.#notices.announce(await response.text(), true);
+                this.#notices.announceForForm(form, await response.text(), true);
                 return;
             }
             const resultUrl = new URL(response.headers.get("X-Jouzetsu-Location") || response.url, window.location.origin);
             const error = resultUrl.searchParams.get('error');
             if (error) {
-                this.#notices.announce(error, true);
+                this.#notices.announceForForm(form, error, true);
                 return;
             }
             if (action === '/messages/edit' && sourcePath === window.location.pathname) this.#exitEditMode();
@@ -410,13 +448,12 @@ export class ChatController {
             if (openedPanel instanceof HTMLElement && sourcePath === window.location.pathname) {
                 this.#panels.close({ restoreFocus: false, refresh: false });
             }
-            const detailsDialog = form.closest('#message-details-dialog');
-            if (detailsDialog instanceof HTMLDialogElement) detailsDialog.close();
+            form.closest('dialog')?.close();
             await Promise.all([this.replaceFragment({ followLatest: followLatest && sourcePath === window.location.pathname }), this.refreshPanels()]);
             const notice = resultUrl.searchParams.get('notice');
             if (notice) this.#notices.announce(notice);
         } catch {
-            this.#notices.announce('Could not save this change', true);
+            this.#notices.announceForForm(form, 'Could not save this change', true);
         } finally {
             delete form.dataset.chatMutationSaving;
             form.removeAttribute('aria-busy');
@@ -838,10 +875,7 @@ export class ChatController {
             });
             if (!response.ok) {
                 if (response.status === 403) window.location.reload();
-                if (response.status === 404) {
-                    if (this.#drafts.isDirty || current.querySelector('[data-composer-mode=edit]')) this.#notices.announce('This chat was deleted. Your local text is preserved; copy it before leaving.', true);
-                    else window.location.assign('/chats');
-                }
+                if (response.status === 404) this.#handleDeletedChat(current, fullRefreshAtRequestStart);
                 return;
             }
             const markup = await response.text();

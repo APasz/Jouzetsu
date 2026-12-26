@@ -6,13 +6,32 @@ from dataclasses import replace
 
 from ..backend_models import GenerationProfile
 from ..backend_protocol import BackendReachability, ModelAvailability
-from ..inference_jobs import JobPhase
+from ..inference_jobs import GenerationMode, JobPhase
 from ..runtime import RuntimePhase
 from ..state import AppState
 from .icon import app_icon_url
 from .views.chat import ChatSettingsView, ChatView, NavigationView
 from .views.context import PageContext
-from .views.model_controls import model_choices
+from .views.model_controls import ModelChoice, model_choices, model_label
+
+
+def _image_workflows(state: AppState) -> tuple[ModelChoice, ...]:
+    """Offer only validated graphs. Cached configuration can include obsolete aliases."""
+    choices: list[ModelChoice] = []
+    for backend in state.config.backends.backends:
+        if not backend.kind.generates_images or not backend.enabled:
+            continue
+        if state.inference.discovery_error(backend.id) is not None or (
+            state.inference.health(backend.id).state is BackendReachability.OFFLINE
+        ):
+            continue
+        available = {model.key for model in state.inference.inventory(backend.id)}
+        choices.extend(
+            ModelChoice(f"{backend.id}:{model.descriptor.key}", f"{backend.name} / {model_label(model)}")
+            for model in backend.models
+            if model.descriptor.key in available
+        )
+    return tuple(choices)
 
 
 def chat_view(state: AppState, chat_id: str) -> ChatView:
@@ -22,6 +41,8 @@ def chat_view(state: AppState, chat_id: str) -> ChatView:
     if live_response is None and job is not None and not job.mode.is_title and job.replacement_id is None:
         live_response = job.preview
     status = session.runtime_status
+    if job is not None and job.mode is GenerationMode.IMAGE and session.latest_error is None:
+        status = replace(status, detail=job.model_name)
     selected = session.chat.inference.selected_backend_id
     profile = session.chat.inference.selected_profile
     backend = next((item for item in state.config.backends.backends if item.id == selected), None)
@@ -55,6 +76,7 @@ def chat_view(state: AppState, chat_id: str) -> ChatView:
                 )
     return ChatView(
         chat=session.chat,
+        image_workflows=_image_workflows(state) if job is None else (),
         generating=session.is_generating,
         generating_title=job is not None and job.mode.is_title,
         runtime_status=status,

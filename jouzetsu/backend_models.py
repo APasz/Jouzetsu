@@ -46,6 +46,11 @@ class BackendKind(str, Enum):
     OLLAMA = "ollama"
     STRATA = "strata"
     OPENAI_COMPATIBLE = "openai_compatible"
+    COMFYUI = "comfyui"
+
+    @property
+    def generates_images(self) -> bool:
+        return self is BackendKind.COMFYUI
 
     @property
     def supports_reasoning_controls(self) -> bool:
@@ -256,6 +261,9 @@ class BackendConfig(BackendIdentity):
             name=name,
             base_url=base_url,
             api_key_env=api_key_env,
+            parameter_support=ParameterSupport(False, False, False)
+            if kind.generates_images
+            else CHAT_COMPLETIONS_PARAMETERS,
             model_management=ModelManagementSettings() if kind in (BackendKind.LM_STUDIO, BackendKind.STRATA) else None,
         )
 
@@ -274,6 +282,8 @@ class BackendConfig(BackendIdentity):
         )
 
     def register_model(self, model_id: str, *, alias: str = "") -> BackendConfig:
+        if self.kind.generates_images:
+            raise ValueError("image workflows must be discovered from local files")
         validate_model_id(model_id)
         if any(model.descriptor.key == model_id for model in self.models):
             raise ValueError(f"model is already registered: {model_id}")
@@ -351,6 +361,12 @@ class BackendConfiguration:
             raise ValueError("backend identity must be unique across active and retired entries")
         if self.default_backend_id is not None and self.default_backend_id not in active_ids:
             raise ValueError("default backend must identify a configured backend")
+        if self.default_backend_id is not None and self.backend(self.default_backend_id).kind.generates_images:
+            raise ValueError("an image backend cannot be the default chat backend")
+
+    @property
+    def chat_backends(self) -> tuple[BackendConfig, ...]:
+        return tuple(backend for backend in self.backends if not backend.kind.generates_images)
 
     def backend(self, backend_id: BackendId) -> BackendConfig:
         for backend in self.backends:
@@ -420,6 +436,8 @@ class ChatInferenceSettings:
         if backend_id == self.selected_backend_id:
             return self
         backend = config.backend(backend_id)
+        if backend.kind.generates_images:
+            raise ValueError("select image workflows from the composer")
         profiles = dict(self.profiles)
         if backend_id not in profiles:
             defaults = backend.defaults

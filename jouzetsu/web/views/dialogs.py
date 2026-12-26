@@ -127,7 +127,7 @@ def render_message_details_content(message: Message | None = None) -> HTML:
     )
     model_detail: HTML | None = (
         Div(
-            Span("Model", cls="jouzetsu-message-detail-label"),
+            Span("Workflow" if message.is_generated_image else "Model", cls="jouzetsu-message-detail-label"),
             Pre(
                 "\n".join(
                     f"{item.backend_name} / {item.model_name} ({item.model.backend_id} / {item.model.model_id})"
@@ -159,7 +159,7 @@ def render_message_details_content(message: Message | None = None) -> HTML:
             cls="jouzetsu-message-detail-row",
             data_testid="message-details-reasoning-level",
         )
-        if message.role == "assistant"
+        if message.role == "assistant" and not message.is_generated_image
         else None,
         _message_timestamp_row("Created", message.created_at),
         _message_timestamp_row("Updated", message.updated_at),
@@ -167,7 +167,9 @@ def render_message_details_content(message: Message | None = None) -> HTML:
             Span("Reasoning", cls="jouzetsu-message-detail-label"),
             reasoning,
             cls="jouzetsu-message-detail-row is-reasoning",
-        ),
+        )
+        if not message.is_generated_image
+        else None,
         id="message-details-content",
         cls="jouzetsu-message-details",
         data_testid="message-details-content",

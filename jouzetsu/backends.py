@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
+from pathlib import Path
 from typing import Final, cast, override
 from urllib.parse import quote
 
@@ -28,6 +29,7 @@ from .backend_protocol import (
 from .chat_completions import (
     ChatCompletionsTransport,
 )
+from .comfyui_backend import ComfyUIBackend
 from .image_storage import ImageStorage
 from .lmstudio import lmstudio_server_root, parse_model_inventory
 from .model_downloads import DownloadPhase, DownloadProgress, ModelDownloadRequest
@@ -234,8 +236,12 @@ class LMStudioBackend(BackendBase[ChatCompletionsTransport]):
                 yield event
 
 
-def create_backend(config: BackendConfig, *, images: ImageStorage | None = None) -> InferenceBackend:
+def create_backend(
+    config: BackendConfig, *, images: ImageStorage | None = None, workflows: Path | None = None
+) -> InferenceBackend:
     match config.kind:
+        case BackendKind.COMFYUI:
+            return ComfyUIBackend(config, images=images, workflows=workflows)
         case BackendKind.LM_STUDIO:
             return LMStudioBackend(config, images=images)
         case BackendKind.OLLAMA:

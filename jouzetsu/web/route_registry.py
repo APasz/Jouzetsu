@@ -602,6 +602,11 @@ def _register_chat_routes(context: RouteContext) -> None:
             chat = context.state.session(chat_id).chat
             revision = _revision(form)
             message_id = _path_text(request, "message_id", required=False) or form.text("message_id")
+            if action == "generate-image":
+                backend_id, _, name = form.required_text("workflow").partition(":")
+                return await runtime.generate_image(
+                    chat_id, revision, ModelRef(BackendId(backend_id), name), form.text("prompt")
+                )
             if action == "send":
                 return await runtime.send_message(
                     chat_id,
@@ -636,7 +641,7 @@ def _register_chat_routes(context: RouteContext) -> None:
                 if not chat.messages or message is not chat.messages[-1]:
                     raise ValueError("generation action requires the final message")
                 required_role = "user" if action == "resend" else "assistant"
-                if message.role != required_role:
+                if message.role != required_role or message.is_generated_image:
                     raise ValueError("invalid generation target")
                 mode = (
                     GenerationMode.REPLY
@@ -723,6 +728,7 @@ def _register_chat_routes(context: RouteContext) -> None:
 
     for path in (
         "/chat/send",
+        "/chat/generate-image",
         "/chat/stop",
         "/chat/retry-draft-save",
         "/chat/retry-save",
@@ -1141,6 +1147,9 @@ def _register_backend_routes(context: RouteContext) -> None:
                     "This backend was removed. Your edits are preserved; copy them before reloading."
                 ) from exc
             action = _path_text(request, "action")
+            if action == "free-memory":
+                await runtime.free_memory(backend_id, expected_fingerprint=form.required_text("backend_fingerprint"))
+                return
             if action == "test":
                 await runtime.refresh_backend(backend_id)
                 health = runtime.health(backend_id)
@@ -1222,10 +1231,14 @@ def _register_backend_routes(context: RouteContext) -> None:
                     )
                     if backend.kind is BackendKind.OLLAMA
                     else None,
-                    defaults=GenerationProfile(model_id=form.text("model") or None, parameters=_sampling(form)),
+                    defaults=backend.defaults
+                    if backend.kind.generates_images
+                    else GenerationProfile(model_id=form.text("model") or None, parameters=_sampling(form)),
                     model_management=management,
                 )
             elif action == "default-model":
+                if backend.kind.generates_images:
+                    raise ValueError("image workflows are selected in the composer")
                 model_id = form.required_text("model_id")
                 _ = backend.model(model_id)
                 candidate = replace(backend, defaults=replace(backend.defaults, model_id=model_id))

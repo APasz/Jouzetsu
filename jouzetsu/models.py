@@ -688,7 +688,7 @@ def image_attachments_from_json(raw: object) -> tuple[ImageAttachment, ...]:
     return decode_images(raw)
 
 
-def _validate_image_references(raw: object) -> None:
+def validate_image_references(raw: object) -> None:
     if not isinstance(raw, tuple) or not all(
         isinstance(image, ImageAttachment) for image in cast(tuple[object, ...], raw)
     ):
@@ -716,20 +716,33 @@ class Message:
     def __post_init__(self) -> None:
         if not self.id.strip():
             raise ValueError("message id cannot be empty")
-        _validate_image_references(self.images)
+        validate_image_references(self.images)
         if not isinstance(cast(object, self.attributions), tuple) or not all(
             isinstance(cast(object, item), GenerationAttribution) for item in self.attributions
         ):
             raise TypeError("attributions must be an immutable tuple of generation attributions")
         if self.attributions and self.role != "assistant":
             raise ValueError("only assistant messages can have generation attribution")
-        if self.images and self.role != "user":
-            raise ValueError("only user messages can have images")
+        if (
+            self.images
+            and self.role != "user"
+            and not (
+                self.is_generated_image and self.content.strip() and len(self.attributions) == 1 and not self.reasoning
+            )
+        ):
+            raise ValueError("only user messages and attributed image generations with a prompt can have images")
         if self.reasoning and self.role != "assistant":
             raise ValueError("only assistant messages can have reasoning")
 
+    @property
+    def is_generated_image(self) -> bool:
+        """Generated images are transcript results, never input to the chat model."""
+        return self.role == "assistant" and bool(self.images)
+
     def update_content(self, content: str) -> None:
         """Replace content, clearing stale reasoning and review metadata."""
+        if self.is_generated_image:
+            raise ValueError("the original image prompt cannot be edited")
         self.content = content
         self.reasoning = ""
         self.updated_at = time.time()
@@ -750,7 +763,7 @@ class Message:
     def set_reasoning(self, reasoning: str) -> None:
         """Attach the transient trace that produced one assistant response."""
 
-        if self.role != "assistant":
+        if self.role != "assistant" or self.is_generated_image:
             raise ValueError("only assistant messages can have reasoning")
         self.reasoning = reasoning
         self.updated_at = time.time()
@@ -807,7 +820,7 @@ class Chat:
             raise ValueError("chat revisions must be nonnegative integers")
         if len({receipt.id for receipt in self.submissions}) != len(self.submissions):
             raise ValueError("duplicate submission identifiers")
-        _validate_image_references(self.draft_images)
+        validate_image_references(self.draft_images)
         if not self.id.strip():
             raise ValueError("chat id cannot be empty")
         if not self.title.strip():
@@ -892,7 +905,7 @@ class Chat:
     def has_images(self) -> bool:
         """Whether the conversation history requires a vision model."""
 
-        return any(message.images for message in self.messages)
+        return any(message.role == "user" and message.images for message in self.messages)
 
     def add_message(self, role: Role, content: str = "") -> Message:
         msg: Message = Message(role=role, content=content)
@@ -956,6 +969,8 @@ class Chat:
         target_message: Message = self.messages[target_index]
         if previous_message.role != target_message.role:
             raise ValueError("previous message must have the same role")
+        if previous_message.is_generated_image or target_message.is_generated_image:
+            raise ValueError("generated images cannot be merged")
 
         previous_message.update_content(_merge_message_content(previous_message.content, target_message.content))
         previous_message.images += target_message.images

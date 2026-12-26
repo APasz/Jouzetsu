@@ -245,6 +245,23 @@
     white-space: nowrap;
 }
 
+.jouzetsu-image-gallery.is-generated {
+    max-height: none;
+    margin-bottom: 8px;
+}
+
+.jouzetsu-image-gallery.is-generated .jouzetsu-image-preview {
+    max-width: min(100%, 560px);
+}
+
+.jouzetsu-image-gallery.is-generated img {
+    max-height: 60dvh;
+}
+
+.jouzetsu-image-prompt {
+    white-space: pre-wrap;
+}
+
 .jouzetsu-image-remove {
     padding: 2px 6px;
     font-size: 11px;

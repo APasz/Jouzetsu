@@ -29,6 +29,7 @@ class BackendRuntime:
     last_used: dict[str, float] = field(default_factory=dict)
     unload_retry_at: float = 0.0
     changing_model_id: str | None = None
+    releasing_memory: bool = False
     discovery_error: BackendError | None = None
     download_catalog: HuggingFaceModel | None = None
     download_catalog_id: str | None = None

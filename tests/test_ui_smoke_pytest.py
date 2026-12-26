@@ -274,7 +274,11 @@ def test_chat_client_follows_explicit_generation_actions_without_disrupting_pass
     script: str = _chat_client_source()
 
     assert "LATEST_MESSAGE_ACTION_PATTERN" in script
-    assert "const followLatest = action === '/chat/send' || LATEST_MESSAGE_ACTION_PATTERN.test(action);" in script
+    assert "const generateImage = action === '/chat/generate-image';" in script
+    assert (
+        "const followLatest = action === '/chat/send' || generateImage || LATEST_MESSAGE_ACTION_PATTERN.test(action);"
+        in script
+    )
 
 
 def test_chat_client_ignores_stale_full_and_live_fragment_responses() -> None:

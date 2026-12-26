@@ -6,11 +6,11 @@ from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import Final, Protocol, cast
+from typing import Final, Protocol, cast, runtime_checkable
 
 from .backend_models import BackendId, ModelRef, validate_model_descriptor
 from .model_downloads import DownloadProgress, ModelDownloadRequest
-from .models import ImageAttachment, Role
+from .models import ImageAttachment, Role, validate_image_references
 from .runtime import (
     REASONING_OPTIONS,
     ChatStreamEvent,
@@ -109,10 +109,7 @@ class InferenceMessage:
             raise ValueError("invalid inference message role")
         if not self.content and not self.images:
             raise ValueError("inference messages cannot be empty")
-        if not isinstance(cast(object, self.images), tuple) or not all(
-            isinstance(cast(object, image), ImageAttachment) for image in self.images
-        ):
-            raise TypeError("inference images must be an immutable tuple of references")
+        validate_image_references(self.images)
         if self.images and self.role != "user":
             raise ValueError("only user messages can contain images")
 
@@ -164,6 +161,7 @@ class ModelDiscovery:
     supported: bool
     models: tuple[ModelDescriptor, ...] = ()
     server_version: str | None = None
+    warnings: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.server_version is not None and (
@@ -174,6 +172,10 @@ class ModelDiscovery:
             raise ValueError("server version must be nonempty text without whitespace")
         if type(self.supported) is not bool:
             raise TypeError("discovery support must be boolean")
+        if not isinstance(cast(object, self.warnings), tuple) or not all(
+            isinstance(cast(object, warning), str) and warning.strip() for warning in self.warnings
+        ):
+            raise TypeError("discovery warnings must be a tuple of nonempty messages")
         if not isinstance(cast(object, self.models), tuple) or not all(
             isinstance(cast(object, model), ModelDescriptor) for model in self.models
         ):
@@ -214,6 +216,25 @@ class ModelDeletion(Protocol):
     async def delete_model(self, model_id: str) -> None: ...
 
 
+@runtime_checkable
+class MemoryRelease(Protocol):
+    """Optional server-wide cache release, distinct from unloading a chat model."""
+
+    async def free_memory(self) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ImageResult:
+    """Terminal event for a completed, locally stored image batch."""
+
+    images: tuple[ImageAttachment, ...]
+
+    def __post_init__(self) -> None:
+        validate_image_references(self.images)
+        if not self.images:
+            raise ValueError("image generation must return at least one image")
+
+
 class InferenceBackend(Protocol):
     @property
     def id(self) -> BackendId: ...
@@ -231,6 +252,6 @@ class InferenceBackend(Protocol):
 
     async def discover_models(self) -> ModelDiscovery: ...
 
-    def stream(self, request: GenerationRequest) -> AsyncGenerator[ChatStreamEvent]: ...
+    def stream(self, request: GenerationRequest) -> AsyncGenerator[ChatStreamEvent | ImageResult]: ...
 
     async def close(self) -> None: ...

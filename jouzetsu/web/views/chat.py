@@ -55,6 +55,8 @@ from .controls import (
 )
 from .icons import render_icon as _icon
 from .images import (
+    IMAGE_DIALOG_ID,
+    render_generation_dialog,
     render_image_gallery,
     render_image_upload,
     render_image_upload_control,
@@ -73,6 +75,7 @@ class ChatView:
     empty_state_message: str
     starter_prompts: tuple[StarterPrompt, ...]
     message_action_style: MessageActionStyle
+    image_workflows: tuple[ModelChoice, ...] = ()
     generating_title: bool = False
     generation_block_reason: str = ""
     history_generation_block_reason: str = ""
@@ -164,7 +167,7 @@ def _safe_edit_message(chat: Chat, message_id: str) -> Message | None:
     """Return an editable visible message, rejecting unknown/system messages."""
 
     message: Message | None = chat.find_message(message_id) if message_id else None
-    if message is None or message.role not in {"user", "assistant"}:
+    if message is None or message.role not in {"user", "assistant"} or message.is_generated_image:
         return None
     return message
 
@@ -422,7 +425,10 @@ def render_settings_panel(view: ChatSettingsView) -> HTML:
                                 formnovalidate=True,
                                 disabled=generating
                                 or chat.inference.selected_model is None
-                                or not any(message.role in {"user", "assistant"} for message in chat.messages),
+                                or not any(
+                                    message.role in {"user", "assistant"} and not message.is_generated_image
+                                    for message in chat.messages
+                                ),
                                 cls="jouzetsu-icon-button jouzetsu-title-regenerate",
                                 aria_label="Regenerate chat title",
                                 aria_busy=str(view.generating_title).lower(),
@@ -455,7 +461,7 @@ def render_settings_panel(view: ChatSettingsView) -> HTML:
                                     value=backend.id,
                                     selected=chat.inference.selected_backend_id == backend.id,
                                 )
-                                for backend in view.backends.backends
+                                for backend in view.backends.chat_backends
                             ),
                             *(
                                 Option(
@@ -832,7 +838,7 @@ def render_chat_live_fragment(
     streaming_message: Message | None = _streaming_assistant_message(view)
     reasoning: str = view.generation_reasoning
     streaming_content: HTML | None = None
-    if streaming_message is not None:
+    if streaming_message is not None and not streaming_message.is_generated_image:
         streaming_content = Span(
             render_markdown(streaming_message.content),
             data_live_streaming_message_id=streaming_message.id,
@@ -944,11 +950,17 @@ def render_message(view: ChatView, messages: list[Message], index: int, *, editi
     generating: bool = view.generating
     editing: bool = bool(editing_message_id)
     is_last: bool = index == len(messages) - 1
-    is_last_assistant: bool = is_last and message.role == "assistant"
+    is_last_assistant: bool = is_last and message.role == "assistant" and not message.is_generated_image
     is_streaming: bool = view.live_response is not None and message.id == view.live_response.id
     is_regenerating: bool = generating and view.live_response is None and message.id == view.replacement_id
     can_change: bool = not generating and not editing
-    can_merge: bool = can_change and previous is not None and previous.role == message.role
+    can_merge: bool = (
+        can_change
+        and previous is not None
+        and previous.role == message.role
+        and not previous.is_generated_image
+        and not message.is_generated_image
+    )
     can_resend: bool = (
         can_change and message.role == "user" and is_last and bool(message.content.strip() or message.images)
     )
@@ -1014,7 +1026,7 @@ def render_message(view: ChatView, messages: list[Message], index: int, *, editi
                 chat_mutation=True,
             )
         )
-    if can_change:
+    if can_change and not message.is_generated_image:
         actions.append(
             A(
                 _icon("pencil"),
@@ -1065,6 +1077,8 @@ def render_message(view: ChatView, messages: list[Message], index: int, *, editi
             aria_label="Jouzetsu is responding",
             data_streaming_pending="true",
         )
+    elif message.is_generated_image:
+        text = Span(message.content, cls="jouzetsu-image-prompt")
     else:
         text = render_markdown(message.content)
     action_classes: str = "jouzetsu-message-actions"
@@ -1073,7 +1087,7 @@ def render_message(view: ChatView, messages: list[Message], index: int, *, editi
 
     return Article(
         Div(
-            render_image_gallery(message.images) if message.images else None,
+            render_image_gallery(message.images, generated=message.is_generated_image) if message.images else None,
             Div(
                 text,
                 cls="jouzetsu-message-text",
@@ -1214,6 +1228,7 @@ def render_composer(view: ChatView, *, edit_message_id: str, editing_message: Me
             aria_label="Resize composer",
             data_testid="composer-resize-handle",
         ),
+        render_generation_dialog(view.image_workflows) if view.image_workflows and not editing else None,
         _render_generation_reasoning(view.generation_reasoning),
         (render_image_gallery(editing_message.images) if editing_message.images else None)
         if editing_message is not None
@@ -1409,6 +1424,17 @@ def _render_composer_menu(
             )
             if view.starter_prompts and not view.generating
             else None,
+            Button(
+                _icon("image"),
+                "Generate image",
+                type="button",
+                data_dialog_open=IMAGE_DIALOG_ID,
+                aria_haspopup="dialog",
+                cls="jouzetsu-button jouzetsu-composer-menu-item",
+                data_testid="generate-image-button",
+            )
+            if view.image_workflows and not view.generating
+            else None,
             render_image_upload_control(),
             role="group",
             aria_label="Message actions",
@@ -1484,10 +1510,10 @@ def _format_runtime_status(status: RuntimeStatus) -> _ComposerStatus:
         token_detail: str = count_label(status.output_tokens, "token") if status.output_tokens else ""
         return timed_status(_ComposerStatusState.REASONING, token_detail)
     if status.phase is RuntimePhase.GENERATING:
-        token_detail = count_label(status.output_tokens, "token") if status.output_tokens else ""
+        token_detail = count_label(status.output_tokens, "token") if status.output_tokens else status.detail
         return timed_status(_ComposerStatusState.GENERATING, token_detail)
     if status.phase is RuntimePhase.QUEUED:
-        return timed_status(_ComposerStatusState.QUEUED)
+        return timed_status(_ComposerStatusState.QUEUED, status.detail)
     if status.phase is RuntimePhase.STOPPING:
         return timed_status(_ComposerStatusState.STOPPING)
     if status.phase is RuntimePhase.ERROR:
