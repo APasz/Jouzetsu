@@ -539,8 +539,8 @@ After initial setup, commit your changes and keep the checkout clean, then
 preview or deploy that commit:
 
 ```sh
-python3 -m scripts.deploy_pi --dry-run
-python3 -m scripts.deploy_pi
+bash deploy.sh --dry-run
+bash deploy.sh
 ```
 
 The deployment helper requires a clean Git checkout and transfers code exported

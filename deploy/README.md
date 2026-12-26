@@ -64,7 +64,7 @@ ssh -t app-host.example \
   'cd /tmp/jouzetsu-bootstrap && sudo env PYTHONDONTWRITEBYTECODE=1 python3 -m deploy.setup_pi --prepare-only'
 ```
 
-From the desktop checkout, run `python3 -m scripts.deploy_pi --sync-only`.
+From the desktop checkout, run `bash deploy.sh --sync-only`.
 Then, on the Pi as the deployment administrator:
 
 ```sh
@@ -154,8 +154,8 @@ the Pi. Git-ignored application data and local deployment settings are allowed.
 The same check applies to `--dry-run` and `--sync-only`.
 
 ```sh
-python3 -m scripts.deploy_pi --dry-run
-python3 -m scripts.deploy_pi
+bash deploy.sh --dry-run
+bash deploy.sh
 ```
 
 For unattended `sudo` authentication, put the administrator password on one line
