@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-import math
-import secrets
+import time
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
-from typing import Final, Literal, TypedDict, cast, override
+from typing import Final, Literal, cast, override
 from uuid import uuid4
 
 import aiohttp
@@ -26,7 +24,7 @@ from .backend_http import (
     nonnegative_integer,
     protocol_error,
 )
-from .backend_models import BackendConfig, validate_model_id
+from .backend_models import BackendConfig
 from .backend_protocol import (
     BackendError,
     BackendErrorCategory,
@@ -34,6 +32,8 @@ from .backend_protocol import (
     ImageResult,
     ModelDiscovery,
 )
+from .comfyui_workflow import Graph, Workflow
+from .image_generation import ImageGeneration, ImageSetting
 from .image_storage import ImageLimits, ImageStorage
 from .models import ImageAttachment
 from .runtime import ModelDescriptor
@@ -43,85 +43,6 @@ _POLL_SECONDS: Final = 0.75
 _JOB_TIMEOUT_SECONDS: Final = 1800
 _CANCEL_TIMEOUT_SECONDS: Final = 5
 _DOWNLOAD_CHUNK_BYTES: Final = 64 * 1024
-_SEED_BITS: Final = 53  # Keep seeds exactly representable in the ComfyUI browser editor.
-_PROMPT: Final = "{{prompt}}"
-_SEED: Final = "{{seed}}"
-
-
-class _Node(TypedDict):
-    class_type: str
-    inputs: dict[str, object]
-
-
-type _Graph = dict[str, _Node]
-
-
-def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    fields = dict(pairs)
-    if len(fields) != len(pairs):
-        raise ValueError("duplicate workflow key")
-    return fields
-
-
-def _finite_float(token: str) -> float:
-    number = float(token)
-    if not math.isfinite(number):
-        raise ValueError("non-finite workflow number")
-    return number
-
-
-@dataclass(frozen=True, slots=True)
-class Workflow:
-    """A trusted API graph. User input can only change designated input values."""
-
-    graph: _Graph
-    bindings: dict[str, tuple[str, ...]]
-
-    @classmethod
-    def load(cls, path: Path) -> Workflow:
-        try:
-            validate_model_id(path.stem)
-            graph = json_object(
-                json.loads(
-                    path.read_bytes(),
-                    object_pairs_hook=_unique_object,
-                    parse_float=_finite_float,
-                    parse_constant=_finite_float,
-                )
-            )
-            bindings: dict[str, tuple[str, ...]] = {}
-            has_prompt = False
-            for node_id, raw in graph.items():
-                node = json_object(raw)
-                node_class = node.get("class_type")
-                if not node_id.strip() or not isinstance(node_class, str) or not node_class.strip():
-                    raise ValueError("missing node class")
-                inputs = json_object(node.get("inputs"))
-                names = tuple(name for name, value in inputs.items() if value in (_PROMPT, _SEED))
-                if names:
-                    bindings[node_id] = names
-                    has_prompt = has_prompt or _PROMPT in inputs.values()
-            if not has_prompt:
-                raise ValueError("missing prompt binding")
-            return cls(cast(_Graph, graph), bindings)
-        except (OSError, ValueError, BackendError, RecursionError) as exc:
-            raise BackendError(
-                BackendErrorCategory.INCOMPATIBLE,
-                f"Invalid workflow {path.name}. Use ComfyUI API JSON with {_PROMPT} as a node input.",
-            ) from exc
-
-    def bind(self, prompt: str) -> _Graph:
-        """Copy only the nodes with per-request values. Keep fixed seeds intact."""
-        graph = self.graph.copy()
-        seed = secrets.randbits(_SEED_BITS)
-        for node_id, names in self.bindings.items():
-            node = graph[node_id].copy()
-            inputs = node["inputs"].copy()
-            for name in names:
-                inputs[name] = prompt if inputs[name] == _PROMPT else seed
-            node["inputs"] = inputs
-            graph[node_id] = node
-        return graph
 
 
 def _load_workflows(directory: Path) -> tuple[dict[str, Workflow], tuple[str, ...]]:
@@ -218,7 +139,13 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
             workflows, warnings = await run_in_worker(_load_workflows, self._directory)
         try:
             models = tuple(ModelDescriptor(name, name) for name in workflows)
-            discovery = ModelDiscovery(True, models, server_version=version, warnings=warnings)
+            discovery = ModelDiscovery(
+                True,
+                models,
+                server_version=version,
+                warnings=warnings,
+                workflow_parameters={name: workflow.parameters for name, workflow in workflows.items()},
+            )
         except ValueError as exc:
             raise protocol_error("Invalid ComfyUI inventory or version.") from exc
         self._workflows = workflows
@@ -235,11 +162,16 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
         message = request.messages[0]
         if len(request.messages) != 1 or message.role != "user" or message.images or not message.content.strip():
             raise BackendError(BackendErrorCategory.INCOMPATIBLE, "ComfyUI requires one explicit text prompt.")
-        return self._generate(workflow, message.content, self._images)
+        graph, settings = workflow.prepare(message.content, request.image_inputs)
+        return self._generate(graph, settings, self._images)
 
-    async def _generate(self, workflow: Workflow, prompt: str, images: ImageStorage) -> AsyncGenerator[ImageResult]:
+    async def _generate(
+        self, graph: Graph, settings: tuple[ImageSetting, ...], images: ImageStorage
+    ) -> AsyncGenerator[ImageResult]:
         limits = images.limits
-        result = await self._execute(workflow.bind(prompt))
+        started = time.monotonic()
+        result = await self._execute(graph)
+        generation = ImageGeneration(settings, time.monotonic() - started)
         try:
             outputs = _outputs(result, limits)
             attachments: list[ImageAttachment] = []
@@ -251,9 +183,9 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
                 attachments.append(attachment)
         except ValueError as exc:
             raise protocol_error("ComfyUI returned an invalid image or exceeded the image limits.") from exc
-        yield ImageResult(tuple(attachments))
+        yield ImageResult(tuple(attachments), generation)
 
-    async def _execute(self, graph: _Graph) -> dict[str, object]:
+    async def _execute(self, graph: Graph) -> dict[str, object]:
         prompt_id = str(uuid4())
         base = self._transport.base_url
         job_url = f"{base}/api/jobs/{prompt_id}"

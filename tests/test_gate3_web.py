@@ -18,14 +18,15 @@ from web_support import csrf_headers, transport
 
 from jouzetsu.access import DEVICE_ID_COOKIE_NAME
 from jouzetsu.backend_codec import backend_fingerprint
-from jouzetsu.backend_models import BackendKind
+from jouzetsu.backend_models import BackendKind, ModelRef, new_backend_id
 from jouzetsu.config import ConfigStore, DeviceAccessSettings, encode_config
 from jouzetsu.inference import RevisionConflict
-from jouzetsu.models import Chat
+from jouzetsu.models import Chat, ImageDraft
 from jouzetsu.runtime import ModelCapabilities
 from jouzetsu.sampling import SamplingParameters
 from jouzetsu.web.navigation import LAST_CHAT_COOKIE_NAME
 from jouzetsu.web.ui_events import stream_events
+from jouzetsu.web.views.images import workflow_key
 
 
 def client(h: WebHarness, ip: str = "127.0.0.1") -> httpx.AsyncClient:
@@ -230,6 +231,39 @@ def test_shared_draft_has_separate_revision_and_preserves_images(
             assert "First browser" in shared.text
         await h.close()
         assert h.state.storage.load_all()[0].draft == "First browser"
+
+    asyncio.run(exercise())
+
+
+def test_image_draft_is_revisioned_and_persisted_independently(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        h = WebHarness(tmp_path)
+        chat = await h.state.new_chat()
+        image = h.state.images.store(image_bytes(), "draft.png")
+        await h.state.inference.update_draft(chat.id, 0, "Text draft", (image,))
+        workflow = ModelRef(new_backend_id(), "Sketch: ink")
+        prompt = "\n A sketch & <details>\n"
+        form = {
+            "chat_id": chat.id,
+            "draft_revision": "0",
+            "workflow": workflow_key(workflow.backend_id, workflow.model_id),
+            "draft": prompt,
+        }
+        url = "/chat/image-draft"
+        async with client(h) as c:
+            headers = csrf_headers(await c.get(f"/chats/{chat.id}"))
+            assert (await c.post(url, data=form)).status_code == 403
+            invalid = await c.post(url, data={**form, "workflow": "invalid"}, headers=headers)
+            assert invalid.status_code == 400
+            saved = await c.post(url, data=form, headers=headers)
+            assert saved.json() == {"draft_revision": 1}
+            stale = await c.post(url, data={**form, "draft": "Stale"}, headers=headers)
+            assert stale.status_code == 409
+            assert chat.image_draft == ImageDraft(workflow, prompt, 1)
+            assert chat.draft == "Text draft" and chat.draft_images == (image,)
+            assert chat.draft_revision == 1 and chat.revision == 0 and not chat.messages
+        await h.close()
+        assert h.state.storage.load_all() == [chat]
 
     asyncio.run(exercise())
 

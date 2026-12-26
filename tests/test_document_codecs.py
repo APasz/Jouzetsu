@@ -51,6 +51,7 @@ from jouzetsu.models import (
     ChatJSON,
     ChatPromptMode,
     ImageAttachment,
+    ImageDraft,
     ImageMediaType,
     Message,
     MessageJSON,
@@ -68,6 +69,7 @@ def _chat() -> Chat:
         system_prompt="Be concise.\nKeep Unicode: café.",
         draft="Next question",
         draft_images=(image,),
+        image_draft=ImageDraft(ModelRef(_BACKEND_ID, "Sketch: ink"), "\n雪景色  ", 2),
         character_cast=(CharacterChatBinding("mira", "Mira Ash", 2),),
         prompt_mode=ChatPromptMode.STORY,
         messages=[
@@ -126,6 +128,13 @@ def test_current_documents_round_trip_without_changing_the_input() -> None:
         (("updated_at",), True),
         (("revision",), True),
         (("draft_revision",), 1.5),
+        (("image_draft", "revision"), True),
+        (("image_draft", "prompt"), None),
+        (("image_draft", "parameters"), {"seed": 0}),
+        (("image_draft", "parameters"), {"\ud800": "4"}),
+        (("image_draft", "model_id"), []),
+        (("image_draft", "backend_id"), 1),
+        (("image_draft", "unexpected"), 1),
         (("unexpected",), "must not disappear"),
         (("messages",), {}),
         (("messages", 0, "id"), 123),
@@ -135,6 +144,7 @@ def test_current_documents_round_trip_without_changing_the_input() -> None:
         (("messages", 0, "reasoning"), False),
         (("messages", 0, "created_at"), "123.5"),
         (("messages", 0, "images"), {}),
+        (("messages", 0, "image_generation"), {"settings": [], "duration_seconds": True}),
         (("messages", 0, "images", 0, "width"), True),
         (("messages", 0, "images", 0, "media_type"), "image/gif"),
         (("messages", 0, "images", 0, "unexpected"), 1),
@@ -281,6 +291,24 @@ def test_future_versions_are_rejected_before_interpreting_other_fields() -> None
             decode({"schema_version": version + 1, "unrecognised_future_field": ["future"]})
         assert error.value.version == version + 1
         assert error.value.supported_version == version
+
+
+@pytest.mark.parametrize("version", [5, 6])
+def test_older_chats_preserve_image_drafts_without_inventing_generation_metadata(version: int) -> None:
+    chat = _chat()
+    if version == 5:
+        chat.image_draft = None
+    document: dict[str, object] = dict(encode_chat(chat))
+    document["schema_version"] = version
+    if version == 5:
+        del document["image_draft"]
+    else:
+        del cast(dict[str, object], document["image_draft"])["parameters"]
+    for message in cast(list[dict[str, object]], document["messages"]):
+        del message["image_generation"]
+    untouched = copy.deepcopy(document)
+    assert decode_chat(document) == chat
+    assert document == untouched
 
 
 @pytest.mark.parametrize("version", [None, 1, 2, 3, 4])

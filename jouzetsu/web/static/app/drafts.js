@@ -3,20 +3,37 @@ import { RETRY_DRAFT_NOTICE_ACTION } from './notices.js';
 
 const DRAFT_SAVE_DELAY_MS = 250;
 
+/** @typedef {{chatId: string, revision: number, value: string, workflow?: string, parameters?: string}} DraftSnapshot */
+
+const updateComposerRevision = (chatId, revision) => {
+    const shell = document.getElementById('chat-fragment');
+    if (shell?.dataset.chatId === chatId) shell.dataset.draftRevision = String(revision);
+    document.querySelectorAll(`form[data-chat-id="${chatId}"] input[name="draft_revision"]`).forEach((input) => { input.value = String(revision); });
+};
+
 export class DraftController {
     #timer = 0;
     #queue = Promise.resolve();
     #dirty = false;
     #savingDraft = false;
     #suppressPageHide = false;
+    /** @type {() => DraftSnapshot | null} */
     #currentDraft;
     #announce;
+    #url;
+    #onSaved;
+    #retryAction;
     #revisions = new Map();
     #conflicted = false;
 
-    constructor(currentDraft, announce) {
+    constructor(currentDraft, announce, {
+        url = '/chat/draft', onSaved = updateComposerRevision, retryAction = RETRY_DRAFT_NOTICE_ACTION,
+    } = {}) {
         this.#currentDraft = currentDraft;
         this.#announce = announce;
+        this.#url = url;
+        this.#onSaved = onSaved;
+        this.#retryAction = retryAction;
     }
 
     get isDirty() {
@@ -25,8 +42,12 @@ export class DraftController {
 
     markClean() { this.#dirty = false; this.#conflicted = false; }
 
-    acceptRevision(chatId, revision) {
-        if (!this.#dirty) this.#revisions.set(chatId, Number(revision));
+    observeRevision(chatId, revision, refresh) {
+        // A newer remote edit can arrive while the acknowledgement of our save is in flight.
+        if (!this.#dirty || revision <= this.#revisions.get(chatId)) return;
+        void this.#queue.then(() => {
+            if (!this.#dirty && revision > this.#revisions.get(chatId)) refresh();
+        });
     }
 
     async preserve() {
@@ -34,9 +55,11 @@ export class DraftController {
     }
 
     handleInput() {
-        const draft = this.#currentDraft();
-        if (draft && !this.#dirty) this.#revisions.set(draft.chatId, draft.revision);
-        this.#dirty = true;
+        if (!this.#dirty) {
+            const draft = this.#currentDraft();
+            if (draft) this.#revisions.set(draft.chatId, draft.revision);
+            this.#dirty = true;
+        }
         // Coalesce input without postponing shared updates during continuous typing.
         if (this.#timer || this.#savingDraft) return;
         this.#timer = window.setTimeout(() => {
@@ -44,10 +67,7 @@ export class DraftController {
             const draft = this.#currentDraft();
             if (!draft) return;
             this.#savingDraft = true;
-            void this.#queueDraft(draft.chatId, draft.value)
-                .then(() => {
-                    if (this.#isCurrent(draft)) this.#dirty = false;
-                })
+            void this.#queueDraft(draft)
                 .catch(() => this.#reportFailure())
                 .finally(() => {
                     this.#savingDraft = false;
@@ -68,8 +88,7 @@ export class DraftController {
             return false;
         }
         try {
-            await this.#queueDraft(draft.chatId, draft.value);
-            if (this.#isCurrent(draft)) this.#dirty = false;
+            await this.#queueDraft(draft);
             return true;
         } catch {
             this.#reportFailure();
@@ -82,56 +101,68 @@ export class DraftController {
     }
 
     persistOnPageHide() {
-        if (this.#suppressPageHide) return;
+        if (this.#suppressPageHide || this.#conflicted || !this.#dirty) return;
         if (this.#timer) {
             window.clearTimeout(this.#timer);
             this.#timer = 0;
         }
         const draft = this.#currentDraft();
-        if (!draft || !this.#dirty || !csrfToken()) return;
-        const body = new URLSearchParams({ chat_id: draft.chatId, draft: draft.value, draft_revision: String(this.#revisions.get(draft.chatId) ?? draft.revision), [CSRF_FORM_FIELD]: csrfToken() });
-        if (navigator.sendBeacon) {
-            navigator.sendBeacon('/chat/draft', body);
-            return;
-        }
-        void this.#persist(draft.chatId, draft.value, true);
+        if (!draft || !csrfToken()) return;
+        if (navigator.sendBeacon?.(this.#url, this.#body(draft))) return;
+        void this.#persist(draft, true);
     }
 
     #reportFailure() {
-        this.#announce(this.#conflicted ? 'Draft changed elsewhere. Your text is preserved; copy it before reloading to resolve.' : 'Could not save the current draft', true, this.#conflicted ? '' : RETRY_DRAFT_NOTICE_ACTION);
+        const message = this.#conflicted
+            ? 'Draft changed elsewhere. Copy your local edits before reloading.'
+            : 'Could not save the current draft';
+        this.#announce(message, true, this.#conflicted ? '' : this.#retryAction);
     }
 
     #isCurrent(draft) {
         const current = this.#currentDraft();
-        return Boolean(current && current.chatId === draft.chatId && current.value === draft.value);
+        return Boolean(current && current.chatId === draft.chatId
+            && current.value === draft.value && current.workflow === draft.workflow
+            && current.parameters === draft.parameters);
     }
 
     serialize(operation) {
-        const write = this.#queue.catch(() => undefined).then(operation);
+        const write = this.#queue.then(operation);
         this.#queue = write.catch(() => undefined);
         return write;
     }
 
     savedRevision(chatId, revision) {
         this.#revisions.set(chatId, revision);
-        const shell = document.getElementById('chat-fragment');
-        if (shell?.dataset.chatId === chatId) shell.dataset.draftRevision = String(revision);
-        document.querySelectorAll(`form[data-chat-id="${chatId}"] input[name="draft_revision"]`).forEach((input) => { input.value = String(revision); });
+        this.#onSaved(chatId, revision);
     }
 
-    #queueDraft(chatId, value) {
-        return this.serialize(() => this.#persist(chatId, value));
+    #queueDraft(draft) {
+        return this.serialize(async () => {
+            // Closing or submitting can flush an autosave already in flight.
+            if (!this.#dirty) return;
+            await this.#persist(draft);
+            if (this.#isCurrent(draft)) this.#dirty = false;
+        });
     }
 
-    async #persist(chatId, value, keepalive = false) {
+    #body(draft) {
+        const revision = this.#revisions.get(draft.chatId) ?? draft.revision;
+        const body = new URLSearchParams(draft.parameters);
+        body.set('chat_id', draft.chatId);
+        body.set('draft', draft.value);
+        body.set('draft_revision', String(revision));
+        body.set(CSRF_FORM_FIELD, csrfToken());
+        if (draft.workflow !== undefined) body.set('workflow', draft.workflow);
+        return body;
+    }
+
+    async #persist(draft, keepalive = false) {
         if (this.#conflicted) throw new Error('Draft changed elsewhere; copy your local text before reloading');
-        const current = this.#currentDraft();
-        const revision = this.#revisions.get(chatId) ?? current?.revision;
-        const body = new URLSearchParams({ chat_id: chatId, draft: value, draft_revision: String(revision), [CSRF_FORM_FIELD]: csrfToken() });
-        const response = await window.fetch('/chat/draft', {
+        const response = await window.fetch(this.#url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body,
+            body: this.#body(draft),
             keepalive,
         });
         if (response.status === 409) {
@@ -139,6 +170,6 @@ export class DraftController {
         }
         if (!response.ok) throw new Error('Draft save failed');
         const result = await response.json();
-        this.savedRevision(chatId, result.draft_revision);
+        this.savedRevision(draft.chatId, result.draft_revision);
     }
 }

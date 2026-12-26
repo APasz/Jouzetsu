@@ -8,6 +8,7 @@ from typing import Final
 
 from ...backend_models import BackendConfig, ModelRef, RegisteredModel
 from ...backend_protocol import MODEL_UNAVAILABLE_MESSAGE, ModelAvailability
+from ...image_generation import WorkflowParameter
 from ...runtime import ModelCapabilities
 from ..html import HTML, Button, Div, Input, Small, Span
 from .icons import IconName, render_icon
@@ -61,6 +62,7 @@ class ModelChoice:
     selectable: bool = True
     capabilities: ModelCapabilities | None = None
     availability: ModelAvailability = ModelAvailability.UNKNOWN
+    workflow_parameters: tuple[WorkflowParameter, ...] = ()
 
 
 def model_label(model: RegisteredModel) -> str:

@@ -32,7 +32,7 @@ from playwright.sync_api import (
 )
 
 from jouzetsu.backend_codec import backend_fingerprint
-from jouzetsu.backend_models import RegisteredModel
+from jouzetsu.backend_models import GenerationAttribution, ModelRef, RegisteredModel, new_backend_id
 from jouzetsu.backend_protocol import BackendError, BackendErrorCategory, ModelDownloads
 from jouzetsu.config import (
     CONTINUE_PROMPT_CONTENT,
@@ -43,6 +43,7 @@ from jouzetsu.config import (
     StarterPrompt,
 )
 from jouzetsu.huggingface import parse_huggingface_model
+from jouzetsu.image_generation import SEED_PARAMETER, WorkflowParameter
 from jouzetsu.model_downloads import (
     DownloadPhase,
     DownloadProgress,
@@ -50,8 +51,9 @@ from jouzetsu.model_downloads import (
     HuggingFaceModel,
     ModelDownloadRequest,
 )
-from jouzetsu.models import Chat, ChatTitleSource
+from jouzetsu.models import Chat, ChatTitleSource, Message
 from jouzetsu.runtime import ModelCapabilities, ModelDescriptor
+from jouzetsu.web.views.images import workflow_key
 from jouzetsu.web.views.model_controls import ModelChoice
 
 _MESSAGE_LIST_SELECTOR: Final[str] = '[data-testid="message-list"]'
@@ -1713,7 +1715,13 @@ def test_incoming_deletion_preserves_the_local_message_editor(
     expect(browser_page.get_by_test_id("message-input")).to_have_value("")
 
 
-def _open_image_prompt(page: Page, text: str, *, keyboard: bool = False) -> tuple[Locator, Locator]:
+def _image_choice(name: str) -> ModelChoice:
+    return ModelChoice(workflow_key(new_backend_id(), name), name)
+
+
+def _open_image_prompt(
+    page: Page, text: str | None = None, *, keyboard: bool = False
+) -> tuple[Locator, Locator, Locator]:
     page.get_by_test_id("composer-menu-toggle").click()
     button = page.get_by_test_id("generate-image-button")
     if keyboard:
@@ -1721,22 +1729,260 @@ def _open_image_prompt(page: Page, text: str, *, keyboard: bool = False) -> tupl
     else:
         button.click()
     dialog = page.get_by_role("dialog", name="Generate image")
-    prompt = dialog.get_by_label("Image prompt")
+    prompt = dialog.get_by_role("textbox", name="Image prompt")
     expect(prompt).to_be_focused()
-    prompt.fill(text)
-    return dialog, prompt
+    if text is not None:
+        prompt.fill(text)
+    return dialog, dialog.get_by_role("combobox", name="Workflow"), prompt
+
+
+def test_image_draft_syncs_without_generation_and_survives_reload(
+    browser_page: Page, browser_server: BrowserServer, chromium_browser: Browser
+) -> None:
+    choices = (
+        _image_choice("Landscape"),
+        replace(
+            _image_choice("Portrait: ink"),
+            workflow_parameters=(WorkflowParameter("5.steps", "Steps", 4, 1, 32, 1), SEED_PARAMETER),
+        ),
+    )
+    chat = browser_server.state.chats[0]
+    text = "  Night market\n東京 & Melbourne  "
+    with (
+        patch("jouzetsu.web.view_models._image_workflows", return_value=choices),
+        chromium_browser.new_context(base_url=browser_server.base_url) as context,
+    ):
+        _open_chat_page(browser_page)
+        other = context.new_page()
+        _open_chat_page(other)
+        remote, remote_workflow, remote_prompt = _open_image_prompt(other)
+        dialog, workflow, prompt = _open_image_prompt(browser_page)
+        steps = dialog.get_by_role("spinbutton", name="Steps")
+        seed = dialog.get_by_role("spinbutton", name="Seed")
+        expect(steps).not_to_be_visible()
+        _ = workflow.select_option(choices[1].key)
+        expect(steps).to_have_value("4")
+        remote_seed = remote.get_by_role("spinbutton", name="Seed")
+        expect(remote_workflow).to_have_value(choices[1].key)
+        steps.fill("16")
+        seed.fill("0")
+        expect(remote_seed).to_have_value("0")
+        prompt.fill(text)
+        browser_page.keyboard.press("Escape")
+        expect(remote_prompt).to_have_value(text)
+        browser_page.reload()
+        _ = _open_image_prompt(browser_page)
+        expect(workflow).to_have_value(choices[1].key)
+        expect(prompt).to_have_value(text)
+        expect(steps).to_have_value("16")
+        expect(seed).to_have_value("0")
+        dialog.get_by_role("button", name="Reset settings").click()
+        expect(steps).to_have_value("4")
+        expect(remote_seed).to_have_value("")
+        expect(prompt).to_have_value(text)
+        remote_prompt.fill("")
+        expect(prompt).to_have_value("")
+        assert chat.image_draft is not None and chat.image_draft.prompt == ""
+        assert chat.draft_revision == chat.revision == 0
+        assert not chat.messages and not browser_server.client.requests
+
+
+def test_newer_image_draft_arriving_before_save_acknowledgement_is_applied(browser_page: Page) -> None:
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(_image_choice("Ink"),)):
+        _open_chat_page(browser_page)
+        other = browser_page.context.new_page()
+        other.goto(browser_page.url)
+        _, _, remote_prompt = _open_image_prompt(other)
+        dialog, _, prompt = _open_image_prompt(browser_page)
+        browser_page.evaluate("""() => {
+            const original = window.fetch.bind(window);
+            window.fetch = async (url, options) => {
+                const response = await original(url, options);
+                if (new URL(url, location.href).pathname === '/chat/image-draft') {
+                    await new Promise(resolve => { window.acknowledgeDraft = resolve; });
+                }
+                return response;
+            };
+        }""")
+        prompt.fill("First edit")
+        expect(remote_prompt).to_have_value("First edit")
+        with browser_page.expect_response(
+            lambda response: "/fragments/chat/composer?" in response.url and "Second edit" in response.text()
+        ):
+            remote_prompt.fill("Second edit")
+        browser_page.evaluate("window.acknowledgeDraft()")
+        expect(prompt).to_have_value("Second edit")
+        expect(dialog).to_have_attribute("data-image-draft-revision", "2")
+        other.close()
+
+
+def test_image_draft_remains_editable_while_all_workflows_are_offline(browser_page: Page) -> None:
+    choice = replace(_image_choice("Ink"), workflow_parameters=(SEED_PARAMETER,))
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(choice,)) as available:
+        _open_chat_page(browser_page)
+        dialog, workflow, prompt = _open_image_prompt(browser_page)
+        seed = dialog.get_by_role("spinbutton", name="Seed")
+        seed.fill("351")
+        prompt.fill("Original")
+        browser_page.keyboard.press("Escape")
+        expect(browser_page.locator("[data-image-dialog]")).to_have_attribute("data-image-draft-revision", "1")
+        available.return_value = ()
+        browser_page.reload()
+        _ = _open_image_prompt(browser_page)
+        expect(dialog.get_by_role("button", name="Generate", exact=True)).to_be_disabled()
+        expect(prompt).to_have_value("Original")
+        prompt.fill("Edit while offline")
+        expect(dialog).to_have_attribute("data-image-draft-revision", "2")
+        available.return_value = (choice,)
+        browser_page.reload()
+        _ = _open_image_prompt(browser_page)
+        expect(workflow).to_have_value(choice.key)
+        expect(prompt).to_have_value("Edit while offline")
+        expect(seed).to_have_value("351")
+
+
+@pytest.mark.parametrize("close", [True, False])
+def test_failed_image_draft_retries_independently_of_composer(
+    browser_page: Page, browser_server: BrowserServer, close: bool
+) -> None:
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(_image_choice("Ink"),)):
+        _open_chat_page(browser_page)
+        browser_page.route("**/chat/image-draft", lambda route: route.fulfill(status=503), times=1)
+        dialog, _, _ = _open_image_prompt(browser_page, "Recover this")
+        if close:
+            browser_page.keyboard.press("Escape")
+        feedback = browser_page.locator("#notice-area") if close else dialog
+        feedback.get_by_role("button", name="Retry", exact=True).click()
+        expect(browser_page.locator("[data-image-dialog]")).to_have_attribute("data-image-draft-revision", "1")
+        expect(feedback.get_by_role("alert")).not_to_be_visible()
+        chat = browser_server.state.chats[0]
+        assert chat.image_draft and chat.image_draft.prompt == "Recover this"
+        assert chat.draft_revision == 0 and not chat.messages
+
+
+def test_saved_parameter_edit_does_not_change_the_workflow_step_base(browser_page: Page) -> None:
+    strength = WorkflowParameter("5.strength", "Strength", 1.0, step=0.25)
+    choice = replace(_image_choice("Ink"), workflow_parameters=(strength,))
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(choice,)):
+        _open_chat_page(browser_page)
+        dialog, _, _ = _open_image_prompt(browser_page)
+        field = dialog.get_by_role("spinbutton", name="Strength")
+        field.fill("1.1")
+        assert field.evaluate("input => input.validity.stepMismatch")
+        expect(dialog).to_have_attribute("data-image-draft-revision", "1")
+        browser_page.reload()
+        _ = _open_image_prompt(browser_page)
+        expect(field).to_have_value("1.1")
+        assert field.evaluate("input => input.validity.stepMismatch")
+        field.fill("1.25")
+        assert field.evaluate("input => input.checkValidity()")
+
+
+def test_changed_workflow_requires_a_valid_choice_before_generation(browser_page: Page) -> None:
+    sampler = WorkflowParameter("7.sampler_name", "Sampler", "euler", choices=("euler", "heun"))
+    choice = replace(_image_choice("Ink"), workflow_parameters=(sampler,))
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(choice,)) as available:
+        _open_chat_page(browser_page)
+        dialog, _, prompt = _open_image_prompt(browser_page, "Keep my prompt")
+        field = dialog.get_by_role("combobox", name="Sampler")
+        with browser_page.expect_response(
+            lambda response: response.url.endswith("/chat/image-draft") and "heun" in (response.request.post_data or "")
+        ):
+            _ = field.select_option("heun")
+            browser_page.keyboard.press("Escape")
+        updated = replace(sampler, choices=("euler", "dpmpp_2m"))
+        available.return_value = (replace(choice, workflow_parameters=(updated,)),)
+        browser_page.reload()
+        _ = _open_image_prompt(browser_page)
+        expect(field).to_have_value("")
+        assert not field.evaluate("select => select.checkValidity()")
+        with browser_page.expect_response("**/chat/image-draft"):
+            prompt.fill("Another edit")
+        available.return_value = (choice,)
+        browser_page.reload()
+        _ = _open_image_prompt(browser_page)
+        expect(field).to_have_value("heun")
+        dialog.get_by_role("button", name="Reset settings").click()
+        expect(field).to_have_value("euler")
+        assert field.evaluate("select => select.checkValidity()")
+        expect(prompt).to_have_value("Another edit")
+
+
+def test_image_dialog_restores_latest_generation_per_chat(browser_page: Page, browser_server: BrowserServer) -> None:
+    chat = browser_server.state.chats[0]
+    image = browser_server.state.images.store(image_bytes(), "result.png")
+    text = '\nPaint "red" & </textarea>\nflowers  '
+    workflows = (ModelRef(new_backend_id(), "Sketch: ink"), ModelRef(new_backend_id(), "Sketch: ink"))
+    choices = tuple(
+        ModelChoice(workflow_key(model.backend_id, model.model_id), f"Studio {index} / Ink")
+        for index, model in enumerate(workflows)
+    )
+    for model, prompt in zip(workflows, ("Earlier prompt", text), strict=True):
+        chat.messages.append(
+            Message(
+                role="assistant",
+                content=prompt,
+                images=(image,),
+                attributions=(GenerationAttribution(model, "Old studio name", "Ink"),),
+            )
+        )
+    chat.messages.append(Message(role="user", content="A later upload", images=(image,)))
+    _ = chat.add_message("assistant", "A later reply")
+
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=choices) as available:
+        _open_chat_page(browser_page)
+        first_url = browser_page.url
+        dialog, workflow, field = _open_image_prompt(browser_page)
+        expect(workflow).to_have_value(choices[1].key)
+        expect(field).to_have_value(text)
+        field.fill("")
+        browser_page.keyboard.press("Escape")
+        browser_page.get_by_test_id("open-nav-button").click()
+        with browser_page.expect_navigation(wait_until="load"):
+            browser_page.get_by_test_id("new-chat-button").click()
+        expect(browser_page).not_to_have_url(first_url)
+        _ = _open_image_prompt(browser_page)
+        expect(workflow).to_have_value(choices[0].key)
+        expect(field).to_have_value("")
+
+        available.return_value = choices[:1]
+        browser_page.goto(first_url)
+        _ = _open_image_prompt(browser_page)
+        expect(workflow).to_have_value("")
+        expect(field).to_have_value("")
+        assert not workflow.evaluate("select => select.checkValidity()")
+        field.fill("Waiting for my workflow")
+        expect(dialog).to_have_attribute("data-image-draft-revision", "2")
+        available.return_value = choices
+        browser_page.reload()
+        _ = _open_image_prompt(browser_page)
+        expect(workflow).to_have_value(choices[1].key)
+        expect(field).to_have_value("Waiting for my workflow")
+
+
+def test_conflicting_image_edit_stays_local_across_chat_draft_refresh(browser_page: Page) -> None:
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(_image_choice("Ink"),)):
+        _open_chat_page(browser_page)
+        browser_page.route("**/chat/image-draft", lambda route: route.fulfill(status=409))
+        dialog, _, prompt = _open_image_prompt(browser_page, "Keep this edit")
+        expect(dialog.get_by_role("alert")).to_contain_text("Draft changed elsewhere")
+        browser_page.keyboard.press("Escape")
+        with browser_page.expect_response("**/fragments/chat/composer?*"):
+            browser_page.get_by_test_id("message-input").fill("Independent text")
+        _ = _open_image_prompt(browser_page)
+        expect(prompt).to_have_value("Keep this edit")
 
 
 def test_image_prompt_survives_shared_draft_refresh_and_rejected_submission(
     browser_page: Page, browser_server: BrowserServer
 ) -> None:
-    choices = (ModelChoice("first", "Landscape"), ModelChoice("second", "Portrait"))
+    choices = (_image_choice("Landscape"), _image_choice("Portrait"))
     with patch("jouzetsu.web.view_models._image_workflows", return_value=choices):
         _open_chat_page(browser_page)
         browser_page.route("**/chat/generate-image", lambda route: route.fulfill(status=409, body="Workflow changed"))
         draft = browser_page.get_by_test_id("message-input")
         draft.fill("My chat draft")
-        dialog, prompt = _open_image_prompt(browser_page, "Watercolour", keyboard=True)
+        dialog, workflow, prompt = _open_image_prompt(browser_page, "Watercolour", keyboard=True)
         assert prompt.evaluate("""input => {
             const files = new DataTransfer();
             files.items.add(new File(['example'], 'photo.png', {type: 'image/png'}));
@@ -1747,12 +1993,11 @@ def test_image_prompt_survives_shared_draft_refresh_and_rejected_submission(
             return input.dispatchEvent(paste) && !input.dispatchEvent(drag)
                 && files.dropEffect === 'none' && !input.dispatchEvent(drop);
         }""")
-        workflow = dialog.get_by_label("Workflow")
         _ = workflow.select_option(label="Portrait")
         browser_page.wait_for_function("() => document.getElementById('chat-fragment').dataset.draftRevision === '1'")
         dialog.get_by_role("button", name="Generate", exact=True).click()
         expect(dialog.get_by_role("alert")).to_have_text("Workflow changed")
-        expect(workflow).to_have_value("second")
+        expect(workflow).to_have_value(choices[1].key)
         expect(prompt).to_have_value("Watercolour")
         browser_page.keyboard.press("Escape")
         expect(dialog).not_to_be_visible()
@@ -1763,9 +2008,9 @@ def test_image_prompt_survives_shared_draft_refresh_and_rejected_submission(
 
 
 def test_image_prompt_survives_chat_deletion_in_another_tab(browser_page: Page) -> None:
-    with patch("jouzetsu.web.view_models._image_workflows", return_value=(ModelChoice("first", "Landscape"),)):
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(_image_choice("Landscape"),)):
         _open_chat_page(browser_page)
-        dialog, prompt = _open_image_prompt(browser_page, "Keep this prompt")
+        dialog, _, prompt = _open_image_prompt(browser_page, "Keep this prompt")
         _delete_current_chat_in_background(browser_page)
         expect(dialog.get_by_role("alert")).to_contain_text("chat was deleted")
         expect(prompt).to_have_value("Keep this prompt")
@@ -1775,22 +2020,21 @@ def test_image_prompt_survives_chat_deletion_in_another_tab(browser_page: Page) 
 def test_image_prompt_survives_another_tab_generating_and_refreshing_workflows(
     browser_page: Page, response_gates: ResponseGates
 ) -> None:
-    with patch("jouzetsu.web.view_models._image_workflows", return_value=(ModelChoice("old", "Old"),)) as choices:
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(_image_choice("Old"),)) as choices:
         _open_chat_page(browser_page)
         other = browser_page.context.new_page()
         other.goto(browser_page.url)
-        dialog, prompt = _open_image_prompt(browser_page, "Keep this prompt")
+        dialog, workflow, prompt = _open_image_prompt(browser_page, "Keep this prompt")
         submit = dialog.get_by_role("button", name="Generate", exact=True)
         other.get_by_test_id("message-input").fill("A separate request")
         other.get_by_test_id("send-message-button").click()
         expect(submit).to_be_disabled()
-        choices.return_value = (ModelChoice("new", "New"),)
+        choices.return_value = (_image_choice("New"),)
         response_gates.first_token.set()
         response_gates.response.set()
         response_gates.completion.set()
         expect(submit).to_be_enabled()
         expect(prompt).to_have_value("Keep this prompt")
-        workflow = dialog.get_by_label("Workflow")
         expect(workflow).to_have_value("")
         _ = workflow.select_option(label="New")
         expect(dialog.locator('input[name="revision"]')).to_have_value(

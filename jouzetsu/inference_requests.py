@@ -8,6 +8,7 @@ from uuid import uuid4
 from .backend_models import BackendConfig, BackendConfiguration, ChatInferenceSettings, ModelRef
 from .backend_protocol import GenerationRequest, InferenceMessage
 from .config import CONTINUE_PROMPT_CONTENT, GenerationSettings
+from .image_generation import ImageInputs
 from .inference_jobs import GenerationJob, GenerationMode
 from .models import CHAT_TITLE_MAX_LENGTH, Chat, Message
 from .sampling import SamplingParameters
@@ -47,7 +48,15 @@ def reasoning_fallback(chat: Chat, configuration: BackendConfiguration) -> ChatI
     return chat.inference.set_profile(replace(profile, reasoning="automatic"))
 
 
-def prepare_image_job(chat_id: str, config: BackendConfig, model: ModelRef, prompt: str) -> GenerationJob:
+def prepare_image_job(
+    chat_id: str,
+    config: BackendConfig,
+    model: ModelRef,
+    prompt: str,
+    inputs: ImageInputs = (),
+    *,
+    replacement_id: str | None = None,
+) -> GenerationJob:
     """Only the explicit prompt goes to the workflow, independent of the chat profile."""
     if not config.kind.generates_images or config.id != model.backend_id:
         raise ValueError("select an image generation backend")
@@ -59,6 +68,7 @@ def prepare_image_job(chat_id: str, config: BackendConfig, model: ModelRef, prom
         (InferenceMessage("user", prompt),),
         registered.descriptor.capabilities,
         config.parameter_support,
+        image_inputs=inputs,
     )
     return GenerationJob(
         uuid4().hex,
@@ -69,6 +79,7 @@ def prepare_image_job(chat_id: str, config: BackendConfig, model: ModelRef, prom
         GenerationMode.IMAGE,
         save_reasoning=False,
         replacements=(),
+        replacement_id=replacement_id,
     )
 
 

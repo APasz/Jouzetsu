@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
-from dataclasses import dataclass
+from collections.abc import AsyncGenerator, Mapping
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
+from types import MappingProxyType
 from typing import Final, Protocol, cast, runtime_checkable
 
 from .backend_models import BackendId, ModelRef, validate_model_descriptor
+from .image_generation import ImageGeneration, ImageInputs, WorkflowParameter, validate_image_inputs
 from .model_downloads import DownloadProgress, ModelDownloadRequest
 from .models import ImageAttachment, Role, validate_image_references
 from .runtime import (
@@ -124,8 +126,10 @@ class GenerationRequest:
     parameter_support: ParameterSupport
     parameters: SamplingParameters = DEFAULT_SAMPLING
     reasoning: ReasoningOption | None = None
+    image_inputs: ImageInputs = ()
 
     def __post_init__(self) -> None:
+        validate_image_inputs(self.image_inputs)
         if self.reasoning is not None and self.reasoning not in REASONING_OPTIONS:
             raise ValueError("unknown reasoning option")
         if not isinstance(cast(object, self.messages), tuple) or not all(
@@ -162,6 +166,9 @@ class ModelDiscovery:
     models: tuple[ModelDescriptor, ...] = ()
     server_version: str | None = None
     warnings: tuple[str, ...] = ()
+    workflow_parameters: Mapping[str, tuple[WorkflowParameter, ...]] = field(
+        default_factory=dict[str, tuple[WorkflowParameter, ...]], hash=False
+    )
 
     def __post_init__(self) -> None:
         if self.server_version is not None and (
@@ -184,9 +191,17 @@ class ModelDiscovery:
             raise ValueError("unsupported discovery cannot return model metadata")
         for model in self.models:
             validate_model_descriptor(model)
-        ids = [model.key for model in self.models]
-        if len(ids) != len(set(ids)):
+        ids = {model.key for model in self.models}
+        if len(ids) != len(self.models):
             raise ValueError("discovery returned duplicate model ids")
+        if not ids.issuperset(self.workflow_parameters):
+            raise ValueError("workflow controls must belong to discovered models")
+        for parameters in self.workflow_parameters.values():
+            if not isinstance(cast(object, parameters), tuple) or not all(
+                isinstance(cast(object, item), WorkflowParameter) for item in parameters
+            ):
+                raise TypeError("workflow controls must be immutable tuples of parameters")
+        object.__setattr__(self, "workflow_parameters", MappingProxyType(dict(self.workflow_parameters)))
 
 
 class ModelManagement(Protocol):
@@ -228,11 +243,14 @@ class ImageResult:
     """Terminal event for a completed, locally stored image batch."""
 
     images: tuple[ImageAttachment, ...]
+    generation: ImageGeneration
 
     def __post_init__(self) -> None:
         validate_image_references(self.images)
         if not self.images:
             raise ValueError("image generation must return at least one image")
+        if not isinstance(cast(object, self.generation), ImageGeneration):
+            raise TypeError("generated images require generation metadata")
 
 
 class InferenceBackend(Protocol):

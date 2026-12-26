@@ -45,6 +45,7 @@ from ..config import (
     ThemeColorway,
     ThemeSettings,
 )
+from ..image_generation import ImageInputs
 from ..inference import GenerationMode, RevisionConflict
 from ..model_downloads import ModelDownloadRequest, huggingface_repository
 from ..models import (
@@ -99,6 +100,7 @@ from .views.chat import (
 )
 from .views.context import PageContext
 from .views.dialogs import render_message_details_content
+from .views.images import PARAMETER_PREFIX
 from .views.pages import (
     render_empty_chat_page,
     render_launch_page,
@@ -108,6 +110,7 @@ from .views.pages import (
 
 log: logging.Logger = logging.getLogger(__name__)
 _NOTICE_MAXIMUM_LENGTH: Final[int] = 240
+_IMAGE_DRAFT_PATH: Final = "/chat/image-draft"
 _ASSET_DIRECTORY: Path = Path(__file__).resolve().parent / "static"
 
 type HttpMethod = Literal["GET", "POST"]
@@ -570,21 +573,41 @@ def _register_character_routes(context: RouteContext) -> None:
         )
 
 
+def _image_workflow(form: _FormValues) -> ModelRef:
+    backend_id, _, name = form.required_text("workflow").partition(":")
+    return ModelRef(BackendId(backend_id), name)
+
+
+def _image_inputs(form: _FormValues) -> ImageInputs:
+    return tuple(
+        (name.removeprefix(PARAMETER_PREFIX), form.text(name))
+        for name, _ in form.values.multi_items()
+        if name.startswith(PARAMETER_PREFIX)
+    )
+
+
 def _register_chat_routes(context: RouteContext) -> None:
     @context.route("POST", "/chats/new", "create_chat")
     async def create_chat(request: Request) -> Response:
         return await context.mutations.perform(request, context.state.new_chat, notice="New chat created")
 
     @context.route("POST", "/chat/draft", "save_draft")
+    @context.route("POST", _IMAGE_DRAFT_PATH, "save_image_draft")
     async def save_draft(request: Request) -> Response:
         _ = await context.access.require(request, require_csrf=True)
         form = await _form_values(request)
         try:
+            chat_id = form.required_text("chat_id")
+            workflow = _image_workflow(form) if request.url.path.endswith(_IMAGE_DRAFT_PATH) else None
+            if workflow is not None and not form.has("draft"):
+                raise ValueError("image draft requires a prompt field")
             revision = await context.state.inference.update_draft(
-                form.required_text("chat_id"),
+                chat_id,
                 _revision(form, "draft_revision"),
                 form.text("draft"),
-                images=context.state.session(form.required_text("chat_id")).chat.draft_images,
+                images=context.state.session(chat_id).chat.draft_images if workflow is None else (),
+                workflow=workflow,
+                image_inputs=_image_inputs(form) if workflow is not None else (),
             )
         except RevisionConflict as exc:
             return PlainTextResponse(str(exc), status_code=409)
@@ -603,10 +626,11 @@ def _register_chat_routes(context: RouteContext) -> None:
             revision = _revision(form)
             message_id = _path_text(request, "message_id", required=False) or form.text("message_id")
             if action == "generate-image":
-                backend_id, _, name = form.required_text("workflow").partition(":")
                 return await runtime.generate_image(
-                    chat_id, revision, ModelRef(BackendId(backend_id), name), form.text("prompt")
+                    chat_id, revision, _image_workflow(form), form.text("prompt"), _image_inputs(form)
                 )
+            if action == "regenerate-image":
+                return await runtime.regenerate_image(chat_id, revision, message_id)
             if action == "send":
                 return await runtime.send_message(
                     chat_id,
@@ -744,6 +768,7 @@ def _register_chat_routes(context: RouteContext) -> None:
                 "truncate",
                 "delete-following",
                 "regenerate",
+                "regenerate-image",
                 "continue",
                 "resend",
                 "fork",

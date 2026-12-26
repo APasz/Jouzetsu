@@ -28,11 +28,12 @@ from jouzetsu.config import ConfigStore
 from jouzetsu.image_storage import ImageLimits
 from jouzetsu.inference import ChatBusy, GenerationMode, JobPhase, RevisionConflict
 from jouzetsu.inference_requests import prepare_job
-from jouzetsu.models import ChatTitleSource
+from jouzetsu.models import ChatTitleSource, ImageDraft
 from jouzetsu.state import AppState
 from jouzetsu.storage import ChatStorage
 from jouzetsu.web.application import WebApplication
 from jouzetsu.web.view_models import chat_view
+from jouzetsu.web.views.images import workflow_key
 
 _WORKFLOW = "Sketch: ink"
 _OUTPUT = {"filename": "test #1.png", "type": "temp", "subfolder": "my folder"}
@@ -40,7 +41,8 @@ _OUTPUT = {"filename": "test #1.png", "type": "temp", "subfolder": "my folder"}
 
 def _graph(steps: int = 4) -> str:
     inputs = {"text": "{{prompt}}", "seed": "{{seed}}", "steps": steps}
-    return json.dumps({"1": {"class_type": "Example", "inputs": inputs}})
+    meta = {"jouzetsu": {"steps": {"min": 1, "max": 64}}}
+    return json.dumps({"1": {"class_type": "Example", "inputs": inputs, "_meta": meta}})
 
 
 async def _submission(req: web.Request) -> dict[str, object]:
@@ -90,11 +92,55 @@ def test_example_binds_only_designated_inputs_without_mutating_template() -> Non
     workflow = Workflow.load(path)
     prompt = 'café "{{seed}}" \n {"class_type": "other"}'
     first = workflow.bind(prompt)
-    second = workflow.bind("second")
+    second = workflow.bind("second", (("8.value", "768"), ("10.steps", "7"), ("seed", "0")))
     assert first["4"]["inputs"] == {"text": prompt, "clip": ["2", 0]}
     assert second["4"]["inputs"] == {"text": "second", "clip": ["2", 0]}
     assert type(first["6"]["inputs"]["noise_seed"]) is int
+    assert second["6"]["inputs"]["noise_seed"] == 0
+    assert second["8"]["inputs"]["value"] == 768
+    assert second["10"]["inputs"]["steps"] == 7
+    assert second["10"]["inputs"]["width"] == second["11"]["inputs"]["width"] == ["8", 0]
+    for key, invalid in (("8.value", "769"), ("11.batch_size", "0"), ("seed", "-1"), ("4.clip", "1")):
+        with pytest.raises(ValueError):
+            _ = workflow.bind(prompt, ((key, invalid),))
     assert workflow.graph == json.loads(path.read_text())
+
+
+def test_workflow_controls_override_detected_inputs_and_preserve_types(tmp_path: Path) -> None:
+    path = tmp_path / "custom.json"
+    controls = {
+        "cfg": {"label": "Guidance", "max": 12, "step": 0.1},
+        "denoise": False,
+        "sampler_name": {"choices": ["euler", "heun"]},
+        "enabled": {},
+    }
+    inputs = {"text": "{{prompt}}", "steps": 8, "cfg": 1.0, "denoise": 1.0, "sampler_name": "euler", "enabled": True}
+    node = {"class_type": "KSampler", "inputs": inputs, "_meta": {"title": "Sampler", "jouzetsu": controls}}
+    _ = path.write_text(json.dumps({"s": node}))
+    workflow = Workflow.load(path)
+    graph, settings = workflow.prepare("test", (("s.cfg", "2.3"), ("s.sampler_name", "heun"), ("s.enabled", "False")))
+    assert graph["s"].get("_meta") == {"title": "Sampler"}
+    assert {setting.label: setting.value for setting in settings} == {
+        "Steps": 8,
+        "Guidance": 2.3,
+        "Sampler Name": "heun",
+        "Enabled": False,
+    }
+    assert graph["s"]["inputs"]["enabled"] is False
+    assert graph["s"]["inputs"]["denoise"] == 1.0
+    for key, invalid in (
+        ("cfg", "2.31"),
+        ("cfg", "12.1"),
+        ("cfg", "NaN"),
+        ("denoise", "0"),
+        ("sampler_name", "other"),
+        ("enabled", "yes"),
+        ("steps", "2.2"),
+    ):
+        with pytest.raises(ValueError):
+            _ = workflow.bind("test", ((f"s.{key}", invalid),))
+    with pytest.raises(ValueError, match="duplicate"):
+        _ = workflow.bind("test", (("s.steps", "1"), ("s.steps", "2")))
 
 
 def test_shared_and_fixed_seeds_across_nodes(tmp_path: Path) -> None:
@@ -102,11 +148,31 @@ def test_shared_and_fixed_seeds_across_nodes(tmp_path: Path) -> None:
     inputs = {"prompt": "{{prompt}}", "seed": "{{seed}}", "fixed": 23}
     _ = path.write_text(json.dumps({key: {"class_type": "Test", "inputs": inputs} for key in ("1", "2")}))
     workflow = Workflow.load(path)
-    with patch("jouzetsu.comfyui_backend.secrets.randbits", side_effect=[7, 9]):
+    with patch("jouzetsu.image_generation.secrets.randbits", side_effect=[7, 9]):
         for seed in (7, 9):
             graph = workflow.bind("{{seed}}")
             for node in graph.values():
                 assert node["inputs"] == {"prompt": "{{seed}}", "seed": seed, "fixed": 23}
+
+
+def test_linked_controls_share_one_override_and_keep_unusual_constants_fixed(tmp_path: Path) -> None:
+    path = tmp_path / "linked.json"
+    meta = {"jouzetsu": {"width": {"label": "Canvas width", "step": 16}}}
+    latent = {"width": ["size", 0], "height": 512, "batch_size": 1}
+    graph = {
+        "a": {"class_type": "EmptyLatentImage", "inputs": latent, "_meta": meta},
+        "b": {"class_type": "Flux2Scheduler", "inputs": {"width": ["size", 0], "steps": 200}},
+        "size": {"class_type": "PrimitiveInt", "inputs": {"value": 768}},
+        "text": {"class_type": "CLIPTextEncode", "inputs": {"text": "{{prompt}}"}},
+    }
+    _ = path.write_text(json.dumps(graph))
+    workflow = Workflow.load(path)
+    assert [item.label for item in workflow.parameters] == ["Canvas width", "Height", "Batch size"]
+    with pytest.raises(ValueError, match="Canvas width"):
+        _ = workflow.bind("test", (("size.value", "776"),))
+    bound = workflow.bind("test", (("size.value", "784"),))
+    assert bound["size"]["inputs"]["value"] == 784
+    assert bound["b"]["inputs"] == {"width": ["size", 0], "steps": 200}
 
 
 @pytest.mark.parametrize(
@@ -119,6 +185,13 @@ def test_shared_and_fixed_seeds_across_nodes(tmp_path: Path) -> None:
         _graph().replace('"steps": 4', '"steps": 3, "steps": 4'),
         _graph().replace('"steps": 4', '"steps": NaN'),
         _graph().replace('"steps": 4', '"steps": 1e999'),
+        _graph().replace('"min": 1', '"minimum": 1'),
+        _graph().replace('"min": 1', r'"label": "bad\ud800"'),
+        _graph().replace('"steps": 4', '"steps": "a"').replace('"min": 1, "max": 64', '"choices": ["a", 2]'),
+        _graph().replace('"min": 1', '"min": 9'),
+        _graph().replace('"steps": 4', '"steps": ["2", 0]'),
+        _graph().replace('"steps": 4', '"steps": "four"'),
+        _graph().replace('"steps": {', '"seed": {'),
     ],
 )
 def test_rejects_malformed_or_unbound_workflow_files(tmp_path: Path, raw: str) -> None:
@@ -201,8 +274,8 @@ def test_image_web_request_preserves_draft_and_text_profile(tmp_path: Path) -> N
                 downloads.append(dict(req.query))
                 return web.Response(body=images[req.query["filename"]])
             await waiting.wait()
-            assert req.path.endswith(f"/api/jobs/{submitted[0]['prompt_id']}")
-            return _completed(req, *outputs)
+            assert req.path.endswith(f"/api/jobs/{submitted[-1]['prompt_id']}")
+            return _completed(req, *outputs) if len(submitted) == 1 else _completed(req, second)
 
         async with _app(tmp_path, handler) as (state, workflow):
             chat = await state.new_chat()
@@ -221,12 +294,17 @@ def test_image_web_request_preserves_draft_and_text_profile(tmp_path: Path) -> N
                     form = {
                         "chat_id": chat.id,
                         "revision": str(chat.revision),
-                        "workflow": f"{workflow.backend_id}:{_WORKFLOW}",
+                        "workflow": workflow_key(workflow.backend_id, workflow.model_id),
                         "prompt": prompt,
+                        "parameter.1.steps": "10",
+                        "parameter.seed": "1357924680",
                     }
                     url = "/chat/generate-image"
                     assert (await client.post(url, data=form)).status_code == 403
                     headers = csrf_headers(page)
+                    invalid_inputs = {**form, "parameter.1.steps": "65"}
+                    assert (await client.post(url, data=invalid_inputs, headers=headers)).status_code == 400
+                    assert runtime.job(chat.id) is None
                     for invalid in (
                         "../outside",
                         f"{workflow.backend_id}:../outside",
@@ -239,16 +317,18 @@ def test_image_web_request_preserves_draft_and_text_profile(tmp_path: Path) -> N
                     job = runtime.job(chat.id)
                     assert job is not None and job.mode is GenerationMode.IMAGE
                     assert (await client.post(url, data=form, headers=headers)).status_code == 409
+                    _ = await runtime.update_draft(chat.id, 0, "Next image", workflow=workflow)
                     waiting.set()
                     await job.wait()
                     assert job.phase is JobPhase.FINISHED
                     assert len(submitted) == 1
                     inputs = _inputs(submitted[0])
-                    assert inputs["text"] == prompt and type(inputs["seed"]) is int and inputs["steps"] == 4
+                    assert inputs == {"text": prompt, "seed": 1357924680, "steps": 10}
                     assert "private context" not in str(submitted) and "ongoing draft" not in str(submitted)
                     saved = state.storage.load_all()[0]
                     result = saved.messages[-1]
                     assert saved.inference.selected_model == selected and saved.draft == "ongoing draft"
+                    assert saved.image_draft == ImageDraft(workflow, "Next image", 1)
                     assert (
                         result.is_generated_image
                         and result.content == prompt
@@ -262,8 +342,24 @@ def test_image_web_request_preserves_draft_and_text_profile(tmp_path: Path) -> N
                         assert (await client.get(f"/images/{attachment.id}")).content == data
                     markup = (await client.get(f"/chats/{chat.id}")).text
                     assert "is-generated" in markup and "<b>flowers</b>" not in markup
+                    assert f'data-testid="regenerate-image-{result.id}"' in markup
+                    details = await client.get(f"/fragments/messages/{result.id}/details?chat_id={chat.id}")
+                    assert details.status_code == 200
+                    assert "Generation time" in details.text and "48 × 32" in details.text
+                    assert "Seed" in details.text and str(inputs["seed"]) in details.text
                     for action in ("edit-message", "regenerate-message", "continue-message", "merge-message"):
                         assert f'data-testid="{action}-{result.id}"' not in markup
+                    regenerate = f"/messages/{result.id}/regenerate-image"
+                    request_data = {"chat_id": chat.id, "revision": str(chat.revision), "prompt": "ignored"}
+                    waiting.clear()
+                    assert (await client.post(regenerate, data=request_data, headers=headers)).status_code == 303
+                    replacement = runtime.job(chat.id)
+                    assert replacement is not None and replacement.replacement_id == result.id
+                    assert chat.messages[-1] == result and chat_view(state, chat.id).live_response is None
+                    waiting.set()
+                    await replacement.wait()
+                    assert replacement.phase is JobPhase.FINISHED and _inputs(submitted[1])["text"] == prompt
+                    assert chat.messages[-1].id == result.id and chat.messages[-1].images == result.images[1:]
                     with pytest.raises(ValueError, match="cannot be edited"):
                         result.update_content("changed")
                     following = saved.add_message("assistant", "unrelated")
@@ -277,6 +373,70 @@ def test_image_web_request_preserves_draft_and_text_profile(tmp_path: Path) -> N
             finally:
                 waiting.set()
                 await close_web_application(web_app, state)
+
+    asyncio.run(exercise())
+
+
+def test_regeneration_replaces_only_the_original_batch_after_successful_save(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        submitted: list[dict[str, object]] = []
+
+        async def handler(req: web.Request) -> web.Response:
+            if req.path.endswith("/prompt"):
+                payload = await _submission(req)
+                submitted.append(_inputs(payload))
+                return web.json_response({"prompt_id": payload["prompt_id"]})
+            if req.path.endswith("/view"):
+                return web.Response(body=image_bytes(color="red" if len(submitted) == 1 else "blue"))
+            if len(submitted) == 2:
+                return web.json_response({"id": req.path.split("/")[-1], "status": "failed"})
+            return _completed(req)
+
+        async with _app(tmp_path, handler) as (state, workflow):
+            chat = await state.new_chat()
+            runtime = state.inference
+            inputs = (("1.steps", "12"), ("seed", "0"))
+            initial = await runtime.generate_image(chat.id, chat.revision, workflow, "original", inputs)
+            await initial.wait()
+            _ = await runtime.send_message(chat.id, chat.revision, "test", "later", generate=False)
+            _ = await runtime.update_draft(chat.id, 0, "another", workflow=workflow, image_inputs=(("1.steps", "6"),))
+            await runtime.flush_drafts()
+            before = chat.copy()
+            original, later = before.messages
+            with pytest.raises(ValueError, match="generated image"):
+                _ = await runtime.regenerate_image(chat.id, chat.revision, later.id)
+            with pytest.raises(RevisionConflict):
+                _ = await runtime.regenerate_image(chat.id, chat.revision - 1, original.id)
+            with patch("jouzetsu.image_generation.secrets.randbits", side_effect=[91, 92]):
+                failed = await runtime.regenerate_image(chat.id, chat.revision, original.id)
+                await failed.wait()
+                assert failed.phase is JobPhase.FAILED and chat == before
+                with patch.object(type(state.persistence), "save_chat_candidate", side_effect=OSError("full")):
+                    job = await runtime.regenerate_image(chat.id, chat.revision, original.id)
+                    await job.wait()
+                assert job.phase is JobPhase.SAVE_FAILED and chat == before == state.storage.load_all()[0]
+                await runtime.retry_save(chat.id)
+            assert submitted == [{"text": "original", "seed": seed, "steps": 12} for seed in (0, 91, 92)]
+            assert job.phase is JobPhase.FINISHED and chat.revision == before.revision + 1
+            assert state.storage.load_all()[0] == chat
+            assert chat.image_draft == before.image_draft
+            result, following = chat.messages
+            assert following == later
+            assert result.id == original.id and result.created_at == original.created_at
+            assert result.images != original.images and result.content == original.content
+            assert result.image_generation is not None and result.image_generation.duration_seconds >= 0
+            assert {item.key: item.value for item in result.image_generation.settings} == {"1.steps": 12, "seed": 92}
+            assert chat.fork_through(result.id).messages[0].image_generation == result.image_generation
+            path = state.config.paths.comfyui_directory / f"{_WORKFLOW}.json"
+            _ = path.write_text(_graph().replace('"max": 64', '"max": 8'))
+            await runtime.refresh_backend(workflow.backend_id)
+            with pytest.raises(ValueError, match="Steps"):
+                _ = await runtime.regenerate_image(chat.id, chat.revision, original.id)
+            _ = path.write_text(_graph().replace('"{{seed}}"', "23"))
+            await runtime.refresh_backend(workflow.backend_id)
+            with pytest.raises(ValueError, match="random seed"):
+                _ = await runtime.regenerate_image(chat.id, chat.revision, original.id)
+            assert len(submitted) == 3 and state.storage.load_all()[0] == chat
 
     asyncio.run(exercise())
 

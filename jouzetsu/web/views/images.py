@@ -4,8 +4,27 @@ from __future__ import annotations
 
 from typing import Final
 
+from ...backend_models import BackendId
+from ...image_generation import ImageInputs, WorkflowParameter
 from ...models import Chat, ImageAttachment, ImageMediaType
-from ..html import H2, HTML, A, Button, Dialog, Div, Form, Img, Input, Noscript, Option, P, Select, Small, Textarea
+from ..html import (
+    H2,
+    HTML,
+    A,
+    Button,
+    Dialog,
+    Div,
+    Fieldset,
+    Form,
+    Img,
+    Input,
+    Noscript,
+    Option,
+    P,
+    Select,
+    Small,
+    Textarea,
+)
 from .controls import close_dialog_button, field
 from .feedback import dialog_feedback
 from .icons import render_icon
@@ -13,10 +32,95 @@ from .model_controls import ModelChoice
 
 _IMAGE_UPLOAD_FORM_ID: Final[str] = "composer-image-upload"
 IMAGE_DIALOG_ID: Final[str] = "generate-image-dialog"
+PARAMETER_PREFIX: Final = "parameter."
 
 
-def render_generation_dialog(workflows: tuple[ModelChoice, ...]) -> HTML:
-    """Keep the private image prompt independent of the shared chat draft."""
+def workflow_key(backend_id: BackendId, model_id: str) -> str:
+    """Distinguish workflows with the same filename on different servers."""
+    return f"{backend_id}:{model_id}"
+
+
+def _parameter_field(parameter: WorkflowParameter, saved: str | None) -> HTML:
+    name = PARAMETER_PREFIX + parameter.key
+    default = parameter.form_default
+    value = default if saved is None else saved
+    if choices := parameter.options:
+        unavailable = value not in choices
+        control = Select(
+            Option("Previous choice unavailable", value="", data_unavailable_choice=value, disabled=True, selected=True)
+            if unavailable
+            else None,
+            *(Option(item, value=item, selected=item == value) for item in choices),
+            name=name,
+            required=unavailable,
+            data_parameter_default=default,
+        )
+    else:
+        control = Input(
+            name=name,
+            type="number",
+            value=value,
+            min=parameter.minimum,
+            max=parameter.maximum,
+            step=parameter.step if parameter.step is not None else "any",
+            required=parameter.default is not None,
+            placeholder="Random" if parameter.default is None else None,
+            data_parameter_default=default,
+        )
+    return field(parameter.label, control)
+
+
+def _workflow_controls(
+    workflows: tuple[ModelChoice, ...], selected: str, inputs: ImageInputs, *, unavailable: bool
+) -> HTML:
+    values = dict(inputs)
+    groups = [
+        Fieldset(
+            *(
+                _parameter_field(parameter, values.get(parameter.key) if item.key == selected else None)
+                for parameter in item.workflow_parameters
+            ),
+            cls="jouzetsu-form-grid jouzetsu-workflow-fields",
+            data_workflow_fields=item.key,
+            aria_label="Workflow settings",
+            disabled=item.key != selected,
+            hidden=item.key != selected,
+        )
+        for item in workflows
+        if item.workflow_parameters
+    ]
+    if unavailable and inputs:
+        groups.append(
+            Fieldset(
+                *(Input(type="hidden", name=PARAMETER_PREFIX + key, value=value) for key, value in inputs),
+                data_workflow_fields=selected,
+            )
+        )
+    return Div(
+        *groups,
+        data_workflow_controls="true",
+        hidden=not any(item.key == selected and item.workflow_parameters for item in workflows),
+    )
+
+
+def render_generation_dialog(chat: Chat, workflows: tuple[ModelChoice, ...]) -> HTML:
+    """Use the latest saved edit, including an intentionally cleared prompt."""
+    draft = chat.image_draft
+    prompt = ""
+    inputs: ImageInputs = ()
+    if draft is not None:
+        selected = workflow_key(draft.workflow.backend_id, draft.workflow.model_id)
+        prompt = draft.prompt
+        inputs = draft.parameters
+    elif previous := next((message for message in reversed(chat.messages) if message.is_generated_image), None):
+        model = previous.attributions[0].model
+        selected = workflow_key(model.backend_id, model.model_id)
+        prompt = previous.content
+        if previous.image_generation:
+            inputs = previous.image_generation.variation_inputs
+    else:
+        selected = workflows[0].key
+    unavailable = all(workflow.key != selected for workflow in workflows)
     return Dialog(
         Form(
             Div(
@@ -27,14 +131,25 @@ def render_generation_dialog(workflows: tuple[ModelChoice, ...]) -> HTML:
             field(
                 "Workflow",
                 Select(
-                    *(Option(workflow.label, value=workflow.key) for workflow in workflows),
+                    Option(
+                        "Previous workflow unavailable. Choose another." if workflows else "No workflows available.",
+                        value="",
+                        selected=True,
+                        disabled=True,
+                    )
+                    if unavailable
+                    else None,
+                    *(Option(item.label, value=item.key, selected=item.key == selected) for item in workflows),
                     name="workflow",
+                    data_unavailable_workflow=selected if unavailable else None,
                     required=True,
                 ),
             ),
             field(
                 "Image prompt",
                 Textarea(
+                    # HTML discards one initial newline in a textarea.
+                    "\n" + prompt if prompt.startswith(("\n", "\r")) else prompt,
                     name="prompt",
                     rows=5,
                     required=True,
@@ -42,13 +157,22 @@ def render_generation_dialog(workflows: tuple[ModelChoice, ...]) -> HTML:
                     placeholder="Describe the image you want…",
                 ),
             ),
+            _workflow_controls(workflows, selected, inputs, unavailable=unavailable),
             P(
-                "Only this prompt is sent to the workflow. The result and prompt will appear in this chat.",
+                "Edits are saved with this chat. Generate sends the prompt and settings to ComfyUI.",
                 cls="jouzetsu-form-help",
             ),
             dialog_feedback(always_render=True),
             Div(
-                Button("Generate", type="submit", cls="jouzetsu-button jouzetsu-button-primary"),
+                Button(
+                    "Reset settings",
+                    type="button",
+                    cls="jouzetsu-button jouzetsu-button-muted",
+                    data_reset_workflow="true",
+                ),
+                Button(
+                    "Generate", type="submit", cls="jouzetsu-button jouzetsu-button-primary", disabled=not workflows
+                ),
                 cls="jouzetsu-dialog-actions",
             ),
             action="/chat/generate-image",
@@ -58,6 +182,7 @@ def render_generation_dialog(workflows: tuple[ModelChoice, ...]) -> HTML:
         ),
         id=IMAGE_DIALOG_ID,
         data_image_dialog="true",
+        data_image_draft_revision=chat.image_draft_revision,
         cls="jouzetsu-dialog",
         aria_labelledby="generate-image-title",
     )

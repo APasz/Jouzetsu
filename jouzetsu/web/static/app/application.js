@@ -6,10 +6,10 @@ import { DeviceActivityController } from './device-activity.js';
 import { DraftController } from './drafts.js';
 import { byId, localizeMessageUpdatedTimes, rememberChat } from './dom.js';
 import { addCsrfToken, randomIdentifier, togglePasswordVisibility } from './forms.js';
-import { ImageController } from './images.js';
+import { createImageDrafts, ImageController, prepareWorkflowControls, showWorkflowControls } from './images.js';
 import { MessageController } from './messages.js';
 import { ModelPickerController } from './model-picker.js';
-import { NoticeController, RETRY_DRAFT_NOTICE_ACTION } from './notices.js';
+import { NoticeController, RETRY_DRAFT_NOTICE_ACTION, RETRY_IMAGE_DRAFT_NOTICE_ACTION } from './notices.js';
 import { PanelController } from './panels.js';
 
 const DRAFT_FLUSH_TIMEOUT_MS = 650;
@@ -105,13 +105,14 @@ export const startApplication = () => {
     const characters = new CharacterEditorController();
     const messages = new MessageController();
     const drafts = new DraftController(currentComposerDraft, notices.announce.bind(notices));
+    const imageDrafts = createImageDrafts(notices);
     const deviceActivity = new DeviceActivityController();
     const panels = new PanelController();
     const modelPickers = new ModelPickerController();
     const images = new ImageController({
         announce: notices.announce.bind(notices), syncPrimary: composer.syncPrimary.bind(composer), drafts,
     });
-    const chat = new ChatController({ composer, messages, drafts, notices, panels, images });
+    const chat = new ChatController({ composer, messages, drafts, imageDrafts, notices, panels, images });
     rememberChat();
     images.setRefresh(chat.replaceComposerFragment.bind(chat));
     panels.setRefreshPanel(chat.replacePanelFragment.bind(chat));
@@ -151,11 +152,12 @@ export const startApplication = () => {
             event.preventDefault();
             return;
         }
-        const noticeAction = target.closest('[data-notice-action]');
-        if (noticeAction?.dataset.noticeAction === RETRY_DRAFT_NOTICE_ACTION) {
+        const noticeAction = target.closest('[data-notice-action]')?.dataset.noticeAction;
+        if (noticeAction === RETRY_DRAFT_NOTICE_ACTION || noticeAction === RETRY_IMAGE_DRAFT_NOTICE_ACTION) {
             event.preventDefault();
             notices.dismiss();
-            void drafts.flush();
+            const pending = noticeAction === RETRY_IMAGE_DRAFT_NOTICE_ACTION ? imageDrafts : drafts;
+            void pending.flush();
             return;
         }
         if (noticeAction) return;
@@ -180,6 +182,7 @@ export const startApplication = () => {
             const dialog = byId(dialogTarget.dataset.dialogOpen || '');
             if (dialog instanceof HTMLDialogElement && !dialog.open) {
                 panels.close({ restoreFocus: false, refresh: false });
+                if (dialog.hasAttribute('data-image-dialog')) prepareWorkflowControls(dialog);
                 dialog.showModal();
             }
             return;
@@ -285,6 +288,12 @@ export const startApplication = () => {
     document.addEventListener('input', (event) => {
         const input = event.target;
         if (!(input instanceof Element)) return;
+        const imageDialog = input.closest('[data-image-dialog]');
+        if (imageDialog) {
+            if (input.matches('select[name="workflow"]')) showWorkflowControls(imageDialog);
+            imageDrafts.handleInput();
+            return;
+        }
         if (input.closest(EDITABLE_SURFACE_SELECTOR)) input.closest('form')?.setAttribute('data-local-dirty', 'true');
         characters.handleInput(input);
         if (
@@ -421,6 +430,7 @@ export const startApplication = () => {
         const dialog = event.target;
         if (!(dialog instanceof HTMLDialogElement)) return;
         if (dialog.id === 'message-details-dialog') messages.clearDetailsRequest();
+        if (dialog.hasAttribute('data-image-dialog')) void imageDrafts.preserve();
         dialog.querySelectorAll('form[data-reset-on-close]').forEach((form) => {
             form.reset();
             delete form.dataset.localDirty;
@@ -463,6 +473,7 @@ export const startApplication = () => {
     window.addEventListener('pagehide', () => {
         messages.saveScrollForNavigation();
         drafts.persistOnPageHide();
+        imageDrafts.persistOnPageHide();
     });
 
     bootstrapDeviceCookie();

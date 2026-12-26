@@ -10,8 +10,9 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Final, Literal, TypedDict, cast
 
-from .backend_models import ChatInferenceSettings, GenerationAttribution
+from .backend_models import ChatInferenceSettings, GenerationAttribution, ModelRef
 from .character_presets import CHARACTER_FIELD_KINDS, CharacterFieldKind
+from .image_generation import ImageGeneration, ImageInputs, ParameterValue, validate_image_inputs
 from .json_codec import FutureSchemaVersionError as FutureSchemaVersionError  # noqa: PLC0414
 from .submissions import Submission, SubmissionJSON
 
@@ -51,7 +52,7 @@ CHARACTER_STORY_PROMPT_CLOSING: str = (
     "unless they ask you to."
 )
 CHARACTER_CUSTOM_PROMPT_PREVIEW_EMPTY: str = "Enter a custom instruction."
-CHAT_SCHEMA_VERSION: Final[int] = 5
+CHAT_SCHEMA_VERSION: Final[int] = 7
 CHAT_TITLE_MAX_LENGTH: Final[int] = 48
 _TITLE_QUOTE_PAIRS: Final[tuple[tuple[str, str], ...]] = (('"', '"'), ("'", "'"), ("“", "”"), ("‘", "’"))
 CHARACTER_SCHEMA_VERSION: Final[int] = 1
@@ -104,6 +105,25 @@ class ImageAttachmentJSON(TypedDict):
     size_bytes: int
 
 
+class ImageDraftJSON(TypedDict):
+    backend_id: str
+    model_id: str
+    prompt: str
+    revision: int
+    parameters: dict[str, str]
+
+
+class ImageSettingJSON(TypedDict):
+    key: str
+    label: str
+    value: ParameterValue
+
+
+class ImageGenerationJSON(TypedDict):
+    settings: list[ImageSettingJSON]
+    duration_seconds: float
+
+
 class MessageJSON(TypedDict):
     id: str
     role: Role
@@ -113,6 +133,7 @@ class MessageJSON(TypedDict):
     created_at: float
     updated_at: float
     attributions: list[dict[str, object]]
+    image_generation: ImageGenerationJSON | None
 
 
 class CharacterChatBindingJSON(TypedDict):
@@ -136,6 +157,7 @@ class ChatJSON(TypedDict):
     save_reasoning: bool
     draft: str
     draft_images: list[ImageAttachmentJSON]
+    image_draft: ImageDraftJSON | None
     character_cast: list[CharacterChatBindingJSON]
     messages: list[MessageJSON]
     inference: dict[str, object]
@@ -712,6 +734,7 @@ class Message:
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     attributions: tuple[GenerationAttribution, ...] = ()
+    image_generation: ImageGeneration | None = None
 
     def __post_init__(self) -> None:
         if not self.id.strip():
@@ -723,6 +746,10 @@ class Message:
             raise TypeError("attributions must be an immutable tuple of generation attributions")
         if self.attributions and self.role != "assistant":
             raise ValueError("only assistant messages can have generation attribution")
+        if self.image_generation is not None and (
+            not self.is_generated_image or not isinstance(cast(object, self.image_generation), ImageGeneration)
+        ):
+            raise ValueError("only generated images can have image generation settings")
         if (
             self.images
             and self.role != "user"
@@ -757,6 +784,7 @@ class Message:
         self.reasoning = message.reasoning
         self.images = message.images
         self.attributions = message.attributions
+        self.image_generation = message.image_generation
         self.created_at = message.created_at
         self.updated_at = message.updated_at
 
@@ -780,6 +808,25 @@ class Message:
         return decode_message(raw)
 
 
+@dataclass(frozen=True, slots=True)
+class ImageDraft:
+    """The workflow and editable prompt last saved in a chat's image dialog."""
+
+    workflow: ModelRef
+    prompt: str
+    revision: int
+    parameters: ImageInputs = ()
+
+    def __post_init__(self) -> None:
+        validate_image_inputs(self.parameters)
+        if not isinstance(cast(object, self.workflow), ModelRef):
+            raise TypeError("image workflow must be a model reference")
+        if not isinstance(cast(object, self.prompt), str):
+            raise TypeError("image prompt must be text")
+        if type(self.revision) is not int or self.revision < 1:
+            raise ValueError("image draft revision must be a positive integer")
+
+
 @dataclass
 class Chat:
     """A single conversation thread.
@@ -800,6 +847,7 @@ class Chat:
     save_reasoning: bool = True
     draft: str = ""
     draft_images: tuple[ImageAttachment, ...] = ()
+    image_draft: ImageDraft | None = None
     character_cast: tuple[CharacterChatBinding, ...] = ()
     messages: list[Message] = field(default_factory=list)
     inference: ChatInferenceSettings = field(default_factory=ChatInferenceSettings)
@@ -821,6 +869,8 @@ class Chat:
         if len({receipt.id for receipt in self.submissions}) != len(self.submissions):
             raise ValueError("duplicate submission identifiers")
         validate_image_references(self.draft_images)
+        if self.image_draft is not None and not isinstance(cast(object, self.image_draft), ImageDraft):
+            raise TypeError("image_draft must be an ImageDraft or null")
         if not self.id.strip():
             raise ValueError("chat id cannot be empty")
         if not self.title.strip():
@@ -842,6 +892,10 @@ class Chat:
             raise TypeError("chat prompt mode must be a ChatPromptMode or null")
         elif not self.character_cast:
             raise ValueError("chat prompt mode requires a character cast")
+
+    @property
+    def image_draft_revision(self) -> int:
+        return self.image_draft.revision if self.image_draft is not None else 0
 
     @property
     def character(self) -> CharacterChatBinding | None:
@@ -894,6 +948,7 @@ class Chat:
         self.save_reasoning = chat.save_reasoning
         self.draft = chat.draft
         self.draft_images = chat.draft_images
+        self.image_draft = chat.image_draft
         self.character_cast = chat.character_cast
         self.inference = chat.inference
         self.revision = chat.revision
@@ -997,6 +1052,7 @@ class Chat:
                 reasoning=message.reasoning,
                 images=message.images,
                 attributions=message.attributions,
+                image_generation=message.image_generation,
                 created_at=message.created_at,
                 updated_at=message.updated_at,
             )

@@ -87,8 +87,9 @@ resolution is preserved. Draft attachments survive reloads, and forks retain the
 other chats and recoverable trash remain intact. Initial limits allow 32 images
 per message, 64 MiB per image, 512 MiB per upload, and 100 million pixels per
 image. The upload policy is centralised in `ImageLimits` for future settings.
-Chat documents use schema version 5, including backend profiles, generation
-attribution, independent committed/draft revisions, and submission receipts.
+Chat documents use schema version 7, including backend profiles, generation
+attribution, image settings, independent transcript and draft revisions,
+and submission receipts.
 Current chat and character documents reject unknown fields and incorrect JSON
 types, including nested messages, images, and profile fields. Historical chat
 versions and unversioned characters pass through explicit migrations before
@@ -116,6 +117,21 @@ Click an image to open the original. Generated entries are excluded from
 subsequent chat and title requests, so this works with a text-only chat
 model or without a chat backend.
 
+The dialog saves your selected workflow, prompt and settings with the chat
+across devices, even if you close it without generating. Without a draft,
+it starts with the chat's most recent generated image and a random seed.
+If the workflow is unavailable, your prompt stays editable. **Reset settings**
+restores the workflow defaults and leaves the prompt alone.
+
+**Message details** shows the workflow, output resolution, settings and
+actual seed used. Generation time includes ComfyUI queueing and execution
+and excludes downloads. **Regenerate image** uses the original prompt and
+recorded controls with a fresh seed. It replaces the entire batch in place
+only after the replacement is saved. The dialog draft stays unchanged.
+Regeneration requires the workflow to be available and use `{{seed}}`.
+It runs the currently installed graph. Older images without recorded
+settings use its defaults.
+
 To configure another installation, start a [ComfyUI server](https://github.com/Comfy-Org/ComfyUI)
 and follow these steps. Jouzetsu was tested with ComfyUI v0.50.0 and uses
 its client-supplied prompt IDs and per-job status and cancellation endpoints.
@@ -140,9 +156,9 @@ its client-supplied prompt IDs and per-job status and cancellation endpoints.
    ComfyUI checks installed nodes and weights when it receives a job.
 
 For custom workflows, set the entire value of a text input to
-`"{{prompt}}"`. To randomise a seed, use `"{{seed}}"` as the input value.
-Each run uses one fresh integer for all such seed inputs. Numeric seeds stay
-fixed. Set dimensions, sampler, batch size and other options in the graph.
+`"{{prompt}}"`. Set seed inputs to `"{{seed}}"` to expose one shared
+**Seed** field. Leave it blank for a random seed on each run or enter an
+integer from 0 to 9007199254740991. Numeric seeds in the graph stay fixed.
 Use **Preview Image** or **Save Image** to return results. Jouzetsu copies
 the output into its image store using the same validation and size limits
 as uploads. ComfyUI may also retain its own history and output files.
@@ -155,13 +171,46 @@ Afterwards, **Backends → ComfyUI → Free VRAM** requests that the idle
 server release all cached models, including those used by other clients.
 The next generation loads the models again.
 
+#### Workflow controls
+
+Jouzetsu detects width and height (64–4096 in steps of 8), batch size
+(1–32), steps (1–150), CFG (0–100) and denoise (0–1) on supported empty
+latent, KSampler and scheduler nodes. Shared `PrimitiveInt` or
+`PrimitiveFloat` inputs appear once and keep their graph connections.
+Values outside automatic ranges stay fixed unless you override the limits.
+
+Add `jouzetsu` inside a node's `_meta` to customise its inputs. For example,
+this fragment of a KSampler node narrows the step range, hides denoise
+and adds a sampler menu.
+
+```json
+{
+  "_meta": {
+    "jouzetsu": {
+      "steps": {"label": "Sampling steps", "min": 1, "max": 80, "step": 1},
+      "denoise": false,
+      "sampler_name": {"label": "Sampler", "choices": ["euler", "heun"]}
+    }
+  }
+}
+```
+
+Each key names an existing input. Its JSON value supplies the default
+and type. Use `{}` to expose a number or boolean, `false` to hide a
+control, and a list of `choices` containing the default for text. Use a
+decimal literal such as `1.0` for fractional values. Define a shared
+primitive once, on its `value` or a connected input. Refresh workflows
+after editing. Jouzetsu validates the defaults at discovery and the
+submitted values before queueing. It strips the local definitions before
+sending the graph to ComfyUI.
+
 ### Rewrite checkpoint: Gate 3 browser integration
 
 `InferenceRuntime` is now the sole owner of chat/configuration commands and
 inference jobs. The FastHTML browser application uses explicit chat IDs and
 committed revisions for every transcript/settings edit, and independent revisions
-for the shared draft. A stale edit is rejected; locally typed text remains in the
-browser for manual resolution. There is no automatic merge.
+for the message and image drafts. When a stale edit is rejected, locally typed
+text remains in the browser for manual resolution. There is no automatic merge.
 
 Each chat has a stable `/chats/<id>` URL. Selection, history, scroll position and
 open panels belong to the browser, and browsing never writes a global selection.

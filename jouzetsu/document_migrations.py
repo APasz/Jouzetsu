@@ -1,8 +1,9 @@
 """Intentional conversions for historical chat and character documents.
 
 Chat v2 added images, v3 added inference profiles and receipts, v4 retired the
-single-backend fields, and v5 added generated titles. Older documents receive
-their historical defaults here; current documents bypass these conversions.
+single-backend fields, v5 added generated titles, v6 added image drafts and
+v7 added workflow controls and image generation metadata.
+Only historical documents receive defaults here.
 """
 
 from __future__ import annotations
@@ -31,6 +32,19 @@ def migrate_chat(raw: object) -> JsonObject:
     values = decoder.mapping(raw, path="chat")
     version = decoder.document_version(values, path="chat", supported=CHAT_SCHEMA_VERSION)
     if version == CHAT_SCHEMA_VERSION:
+        return values
+    if version in (5, 6):
+        values["schema_version"] = CHAT_SCHEMA_VERSION
+        if version == 5:
+            values["image_draft"] = None
+        elif values.get("image_draft") is not None:
+            draft = decoder.mapping(values["image_draft"], path="chat.image_draft")
+            values["image_draft"] = {**draft, "parameters": {}}
+        values["messages"] = [
+            {**decoder.mapping(message, path=f"chat.messages[{index}]"), "image_generation": None}
+            for index, message in enumerate(decoder.list(values.get("messages"), path="chat.messages"))
+        ]
+        decoder.raise_if_invalid()
         return values
 
     now = time.time()

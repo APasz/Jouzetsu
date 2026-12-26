@@ -18,6 +18,7 @@ from fasthtml.common import (  # pyright: ignore[reportMissingTypeStubs]
     Details as _Details,
     Dialog as _Dialog,
     Div as _Div,
+    Fieldset as _Fieldset,
     Footer as _Footer,
     Form as _Form,
     Header as _Header,
@@ -74,6 +75,7 @@ Button: HtmlTag = _tag(_Button)
 Details: HtmlTag = _tag(_Details)
 Dialog: HtmlTag = _tag(_Dialog)
 Div: HtmlTag = _tag(_Div)
+Fieldset: HtmlTag = _tag(_Fieldset)
 Footer: HtmlTag = _tag(_Footer)
 Form: HtmlTag = _tag(_Form)
 H1: HtmlTag = _tag(_H1)

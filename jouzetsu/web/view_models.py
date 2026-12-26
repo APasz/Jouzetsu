@@ -12,6 +12,7 @@ from ..state import AppState
 from .icon import app_icon_url
 from .views.chat import ChatSettingsView, ChatView, NavigationView
 from .views.context import PageContext
+from .views.images import workflow_key
 from .views.model_controls import ModelChoice, model_choices, model_label
 
 
@@ -25,9 +26,16 @@ def _image_workflows(state: AppState) -> tuple[ModelChoice, ...]:
             state.inference.health(backend.id).state is BackendReachability.OFFLINE
         ):
             continue
-        available = {model.key for model in state.inference.inventory(backend.id)}
+        discovery = state.inference.discovery(backend.id)
+        if discovery is None:
+            continue
+        available = {model.key for model in discovery.models}
         choices.extend(
-            ModelChoice(f"{backend.id}:{model.descriptor.key}", f"{backend.name} / {model_label(model)}")
+            ModelChoice(
+                workflow_key(backend.id, model.descriptor.key),
+                f"{backend.name} / {model_label(model)}",
+                workflow_parameters=discovery.workflow_parameters.get(model.descriptor.key, ()),
+            )
             for model in backend.models
             if model.descriptor.key in available
         )

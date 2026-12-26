@@ -11,6 +11,11 @@ from typing import Final, Literal, cast
 _SURROGATES: Final[re.Pattern[str]] = re.compile(r"[\ud800-\udfff]")
 
 
+def is_utf8_text(value: str) -> bool:
+    """JSON escapes can decode to unpaired surrogates that cannot be saved or rendered."""
+    return value.isascii() or _SURROGATES.search(value) is None
+
+
 def validate_document_id(document_id: str, *, document_name: Literal["chat", "character"]) -> None:
     """Require an identity that can name one persisted document inside its directory."""
 
@@ -110,7 +115,7 @@ class JsonDecoder:
 
     def string(self, raw: object, *, path: str, default: str) -> str:
         if isinstance(raw, str):
-            if raw.isascii() or _SURROGATES.search(raw) is None:
+            if is_utf8_text(raw):
                 return raw
             self.issue(path, "must be valid UTF-8 text")
         else:

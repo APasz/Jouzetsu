@@ -1,0 +1,146 @@
+"""Workflow controls, draft form values and the settings of a completed image batch."""
+
+from __future__ import annotations
+
+import math
+import secrets
+from dataclasses import dataclass
+from fractions import Fraction
+from typing import Final, NamedTuple, cast
+
+from .json_codec import is_utf8_text
+
+# ComfyUI's browser editor must be able to represent every generated seed exactly.
+_SEED_BITS: Final = 53
+_MAX_SEED: Final = 2**_SEED_BITS - 1
+_BOOLEAN_OPTIONS: Final = ("True", "False")
+SEED_KEY: Final = "seed"
+
+type ImageInputs = tuple[tuple[str, str], ...]
+type ParameterValue = int | float | str | bool
+
+
+def validate_image_inputs(inputs: ImageInputs) -> None:
+    """Keep incomplete form edits as text until the selected workflow validates them."""
+    if not isinstance(cast(object, inputs), tuple):
+        raise TypeError("image inputs must be an immutable sequence")
+    if not inputs:
+        return
+    for pair in inputs:
+        if not isinstance(cast(object, pair), tuple) or len(pair) != 2:
+            raise TypeError("image inputs must be key and value pairs")
+        if not all(isinstance(cast(object, item), str) for item in pair) or not pair[0].strip():
+            raise ValueError("image inputs require named text fields")
+    if len(dict(inputs)) != len(inputs):
+        raise ValueError("duplicate workflow input")
+
+
+class ImageSetting(NamedTuple):
+    key: str
+    label: str
+    value: ParameterValue
+
+
+@dataclass(frozen=True, slots=True)
+class ImageGeneration:
+    """Effective settings and elapsed server request time, independent of the live graph."""
+
+    settings: tuple[ImageSetting, ...]
+    duration_seconds: float
+
+    def __post_init__(self) -> None:
+        if not isinstance(cast(object, self.settings), tuple) or not all(
+            isinstance(cast(object, item), ImageSetting) for item in self.settings
+        ):
+            raise TypeError("image settings must be an immutable tuple of ImageSetting values")
+        if (
+            type(self.duration_seconds) not in (int, float)
+            or not math.isfinite(self.duration_seconds)
+            or self.duration_seconds < 0
+        ):
+            raise ValueError("invalid image generation duration")
+        if len({item.key for item in self.settings}) != len(self.settings):
+            raise ValueError("duplicate image setting")
+        for key, label, value in self.settings:
+            if not key.strip() or not label.strip() or type(value) not in (int, float, str, bool):
+                raise ValueError("invalid image setting")
+            if isinstance(value, float) and not math.isfinite(value):
+                raise ValueError("non-finite image setting")
+            if key == SEED_KEY and (type(value) is not int or not 0 <= value <= _MAX_SEED):
+                raise ValueError("invalid image seed")
+
+    @property
+    def variation_inputs(self) -> ImageInputs:
+        """Preserve the original controls but let the workflow choose a fresh seed."""
+        return tuple((item.key, str(item.value)) for item in self.settings if item.key != SEED_KEY)
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowParameter:
+    """One allowed input. The literal in the graph determines its wire type."""
+
+    key: str
+    label: str
+    default: ParameterValue | None
+    minimum: int | float | None = None
+    maximum: int | float | None = None
+    step: int | float | None = None
+    choices: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not all(text.strip() and is_utf8_text(text) for text in (self.label, self.key)):
+            raise ValueError("invalid parameter label or key")
+        if (self.default is None) != (self.key == SEED_KEY):
+            raise ValueError("only a random seed can have no default")
+        if not isinstance(cast(object, self.choices), tuple) or not all(
+            isinstance(cast(object, item), str) and is_utf8_text(item) for item in self.choices
+        ):
+            raise TypeError("parameter choices must be an immutable tuple of UTF-8 strings")
+        if isinstance(self.default, (str, bool)):
+            if any(value is not None for value in (self.minimum, self.maximum, self.step)):
+                raise ValueError("choice parameters cannot have numeric limits")
+            if isinstance(self.default, str) and self.default not in self.choices:
+                raise ValueError("choices must include the workflow default")
+            if isinstance(self.default, bool) and self.choices:
+                raise ValueError("boolean parameters cannot have choices")
+            if len(set(self.choices)) != len(self.choices):
+                raise ValueError("duplicate parameter choice")
+        elif self.choices or (self.step is not None and self.step <= 0):
+            raise ValueError("invalid numeric parameter constraints")
+        if self.default is not None:
+            _ = self.resolve(self.form_default)
+
+    @property
+    def form_default(self) -> str:
+        return "" if self.default is None else str(self.default)
+
+    @property
+    def options(self) -> tuple[str, ...]:
+        return _BOOLEAN_OPTIONS if isinstance(self.default, bool) else self.choices
+
+    def resolve(self, raw: str | None) -> ParameterValue:
+        """Apply the same type, range and step constraints used by the form."""
+        if raw is None or (self.key == SEED_KEY and raw == ""):
+            return self.default if self.default is not None else secrets.randbits(_SEED_BITS)
+        if isinstance(self.default, (str, bool)):
+            if raw not in self.options:
+                raise ValueError(f"Invalid choice for {self.label}.")
+            return raw == "True" if isinstance(self.default, bool) else raw
+        try:
+            number = float(raw) if isinstance(self.default, float) else int(raw)
+        except ValueError as exc:
+            raise ValueError(f"Enter a valid number for {self.label}.") from exc
+        if (
+            (isinstance(number, float) and not math.isfinite(number))
+            or (self.minimum is not None and number < self.minimum)
+            or (self.maximum is not None and number > self.maximum)
+        ):
+            raise ValueError(f"{self.label} is outside the permitted range.")
+        if self.step is not None and not (type(number) is int and self.step == 1):
+            base = self.minimum if self.minimum is not None else self.default or 0
+            if (Fraction(str(number)) - Fraction(str(base))) % Fraction(str(self.step)):
+                raise ValueError(f"Invalid increment for {self.label}.")
+        return number
+
+
+SEED_PARAMETER: Final = WorkflowParameter(SEED_KEY, "Seed", None, 0, _MAX_SEED, 1)

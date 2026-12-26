@@ -4,6 +4,7 @@ import { createIcon } from './icons.js';
 const FEEDBACK_SURFACE_SELECTOR = 'dialog, [data-utility-page]';
 
 export const RETRY_DRAFT_NOTICE_ACTION = 'retry-draft';
+export const RETRY_IMAGE_DRAFT_NOTICE_ACTION = 'retry-image-draft';
 
 const NOTICE_DISMISS_DELAY_MS = 3600;
 const ERROR_NOTICE_DISMISS_DELAY_MS = 8000;
@@ -21,30 +22,22 @@ export class NoticeController {
     announce(message, isError = false, action = '') {
         const area = byId('notice-area');
         if (!area || !message) return;
-        const notice = this.#build(message, isError);
-        if (action === RETRY_DRAFT_NOTICE_ACTION) {
-            const retry = document.createElement('button');
-            retry.type = 'button';
-            retry.className = 'jouzetsu-notice-action';
-            retry.dataset.noticeAction = action;
-            retry.textContent = 'Retry';
-            notice.append(retry);
-        }
+        const notice = this.#build(message, isError, action);
         this.dismiss();
         area.prepend(notice);
         this.scheduleDismissal(notice, isError);
     }
 
-    announceForForm(form, message, isError = false) {
+    announceForForm(form, message, isError = false, action = '') {
         const dialog = this.#dialogForForm(form);
-        if (!dialog) { this.announce(message, isError); return; }
+        if (!dialog) { this.announce(message, isError, action); return; }
         let feedback = this.#dialogFeedback(dialog);
         if (!feedback) {
             feedback = document.createElement('div');
             feedback.dataset.dialogFeedback = 'true';
             dialog.firstElementChild?.prepend(feedback);
         }
-        const notice = this.#build(message, isError);
+        const notice = this.#build(message, isError, action);
         feedback.replaceChildren(...notice.childNodes);
         feedback.className = `jouzetsu-dialog-feedback${isError ? ' is-error' : ''}`;
         feedback.setAttribute('role', isError ? 'alert' : 'status');
@@ -98,7 +91,7 @@ export class NoticeController {
         }
     }
 
-    #build(message, isError) {
+    #build(message, isError, action) {
         const notice = document.createElement('div');
         notice.className = isError ? 'jouzetsu-notice jouzetsu-notice-error' : 'jouzetsu-notice';
         notice.dataset.noticeKind = isError ? 'error' : 'success';
@@ -109,6 +102,14 @@ export class NoticeController {
         text.className = 'jouzetsu-notice-message';
         text.textContent = message;
         notice.append(text);
+        if (action) {
+            const retry = document.createElement('button');
+            retry.type = 'button';
+            retry.className = 'jouzetsu-notice-action';
+            retry.dataset.noticeAction = action;
+            retry.textContent = 'Retry';
+            notice.append(retry);
+        }
         return notice;
     }
 }

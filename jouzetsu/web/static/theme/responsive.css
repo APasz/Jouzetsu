@@ -63,6 +63,10 @@
         grid-template-columns: 1fr;
     }
 
+    .jouzetsu-form-grid.jouzetsu-workflow-fields {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
     .jouzetsu-form-grid.is-chat-sampling-grid > :last-child,
     .jouzetsu-chat-metadata-item:last-child {
         grid-column: auto;

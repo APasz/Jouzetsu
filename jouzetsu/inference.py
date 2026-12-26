@@ -47,6 +47,7 @@ from .backends import create_backend
 from .config import AppConfig
 from .controllers import PersistenceController
 from .huggingface import inspect_huggingface_model
+from .image_generation import SEED_KEY, ImageInputs
 from .image_storage import ImageStorage
 from .inference_backends import BackendRuntime
 from .inference_jobs import ChatBusy, GenerationJob, GenerationMode, JobPhase
@@ -58,7 +59,7 @@ from .model_downloads import (
     ModelDownloadJob,
     ModelDownloadRequest,
 )
-from .models import Chat, ChatTitleSource, ImageAttachment, Message, generated_chat_title
+from .models import Chat, ChatTitleSource, ImageAttachment, ImageDraft, Message, generated_chat_title
 from .runtime import (
     ModelDescriptor,
     ModelLoadProgress,
@@ -364,6 +365,7 @@ class InferenceRuntime:
                 or candidate.draft != chat.draft
                 or candidate.draft_images != chat.draft_images
                 or candidate.draft_revision != chat.draft_revision
+                or candidate.image_draft != chat.image_draft
                 or candidate.submissions != chat.submissions
             ):
                 raise ValueError("committed edits cannot change chat identity or draft")
@@ -428,26 +430,34 @@ class InferenceRuntime:
         expected_revision: int,
         content: str,
         images: tuple[ImageAttachment, ...] = (),
+        *,
+        workflow: ModelRef | None = None,
+        image_inputs: ImageInputs = (),
     ) -> int:
+        """Save either the composer or workflow draft under its own revision."""
         async with self._lock(chat_id):
             if self._closing:
                 raise RuntimeError("runtime is shutting down")
             chat = self.registry.get(chat_id).chat
             if type(expected_revision) is not int or expected_revision < 0:
                 raise ValueError("draft revision must be a nonnegative integer")
-            if chat.draft_revision != expected_revision:
+            revision = chat.draft_revision if workflow is None else chat.image_draft_revision
+            if revision != expected_revision:
                 raise RevisionConflict("shared draft revision changed")
-            candidate = replace(
-                chat,
-                draft=content,
-                draft_images=images,
-                draft_revision=chat.draft_revision + 1,
-            )
+            revision += 1
+            if workflow is None:
+                if image_inputs:
+                    raise ValueError("workflow parameters require an image draft")
+                candidate = replace(chat, draft=content, draft_images=images, draft_revision=revision)
+            else:
+                if images:
+                    raise ValueError("an image generation draft cannot contain attachments")
+                candidate = replace(chat, image_draft=ImageDraft(workflow, content, revision, image_inputs))
             # Drafts deliberately publish before their coalesced disk write.
             chat.apply(candidate)
             self.persistence.queue_chat_changes((chat,))
             await self._notify(ChangeKind.DRAFT, chat_id)
-            return chat.draft_revision
+            return revision
 
     @_command
     async def flush_drafts(self) -> None:
@@ -523,17 +533,38 @@ class InferenceRuntime:
 
     @_command
     async def generate_image(
-        self, chat_id: str, expected_revision: int, workflow: ModelRef, prompt: str
+        self, chat_id: str, expected_revision: int, workflow: ModelRef, prompt: str, inputs: ImageInputs = ()
     ) -> GenerationJob:
         async with self._lock(chat_id), self._config_lock:
             self._editable(chat_id, expected_revision)
-            try:
-                config = self.configuration.backend(workflow.backend_id)
-                job = prepare_image_job(chat_id, config, workflow, prompt)
-            except KeyError as exc:
-                raise ValueError("the image workflow is no longer registered") from exc
-            self._enqueue(job, config)
+            job = self._enqueue_image(chat_id, workflow, prompt, inputs)
         await self._notify(ChangeKind.STATUS, chat_id)
+        return job
+
+    @_command
+    async def regenerate_image(self, chat_id: str, expected_revision: int, message_id: str) -> GenerationJob:
+        """Resolve the original generation under the chat lock, independently of the current draft."""
+        async with self._lock(chat_id), self._config_lock:
+            chat = self._editable(chat_id, expected_revision)
+            message = chat.find_message(message_id)
+            if message is None or not message.is_generated_image:
+                raise ValueError("select a generated image to regenerate")
+            settings = message.image_generation.variation_inputs if message.image_generation else ()
+            # Require the captured graph to accept a new seed, including for legacy messages.
+            inputs = (*settings, (SEED_KEY, ""))
+            job = self._enqueue_image(chat_id, message.attributions[0].model, message.content, inputs, message.id)
+        await self._notify(ChangeKind.STATUS, chat_id)
+        return job
+
+    def _enqueue_image(
+        self, chat_id: str, workflow: ModelRef, prompt: str, inputs: ImageInputs, replacement_id: str | None = None
+    ) -> GenerationJob:
+        try:
+            config = self.configuration.backend(workflow.backend_id)
+            job = prepare_image_job(chat_id, config, workflow, prompt, inputs, replacement_id=replacement_id)
+        except KeyError as exc:
+            raise ValueError("the image workflow is no longer registered") from exc
+        self._enqueue(job, config)
         return job
 
     def _accept(self, chat: Chat, mode: GenerationMode) -> GenerationJob | None:
@@ -832,6 +863,7 @@ class InferenceRuntime:
                 job.preview,
                 content=job.request.messages[0].content if job.image_output else job.preview.content,
                 images=job.image_output.images if job.image_output else (),
+                image_generation=job.image_output.generation if job.image_output else None,
                 updated_at=time.time(),
                 reasoning=job.reasoning if job.save_reasoning else "",
                 attributions=(attribution,),
@@ -842,8 +874,10 @@ class InferenceRuntime:
                 candidate.messages.append(response)
             else:
                 original = candidate.find_message(job.replacement_id)
-                if original is None or candidate.messages[-1].id != original.id:
+                if original is None or original.is_generated_image != (job.mode is GenerationMode.IMAGE):
                     raise RuntimeError("generation replacement target changed while locked")
+                if not original.is_generated_image and candidate.messages[-1] is not original:
+                    raise RuntimeError("text generation can only replace the latest message")
                 response.id = original.id
                 response.created_at = original.created_at
                 original.apply(response)
@@ -1227,7 +1261,7 @@ class InferenceRuntime:
                         runtime.health = BackendHealth(BackendReachability.ONLINE, datetime.now(UTC))
                         runtime.discovery_error = None
                         runtime.pending_model_deletions.clear()
-                        if config_changed:
+                        if config_changed or (changed and current.kind.generates_images):
                             await self._notify(ChangeKind.CONFIG)
 
                     await complete_before_cancelling(publish_discovery())

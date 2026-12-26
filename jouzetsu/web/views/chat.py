@@ -13,6 +13,7 @@ from urllib.parse import urlencode
 from ...backend_models import BackendConfiguration, GenerationProfile
 from ...backend_protocol import BackendError, ModelAvailability
 from ...config import GenerationSettings, MessageActionStyle, StarterPrompt
+from ...image_generation import SEED_PARAMETER
 from ...markdown import render_markdown
 from ...models import Chat, Message
 from ...runtime import GenerationMetrics, ReasoningOption, RuntimePhase, RuntimeStatus
@@ -60,6 +61,7 @@ from .images import (
     render_image_gallery,
     render_image_upload,
     render_image_upload_control,
+    workflow_key,
 )
 from .model_controls import ModelChoice, render_model_availability, render_model_picker
 
@@ -88,6 +90,11 @@ class ChatView:
     reasoning_default: ReasoningOption | None = None
     reasoning_unavailable: bool = False
     model_availability: ModelAvailability = ModelAvailability.UNKNOWN
+
+    @property
+    def show_image_dialog(self) -> bool:
+        """Keep a saved prompt editable while the backend is unavailable."""
+        return not self.generating and (bool(self.image_workflows) or self.chat.image_draft is not None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -999,6 +1006,21 @@ def render_message(view: ChatView, messages: list[Message], index: int, *, editi
                     chat_mutation=True,
                 )
             )
+    if can_change and message.is_generated_image:
+        workflow = message.attributions[0].model
+        key = workflow_key(workflow.backend_id, workflow.model_id)
+        if any(item.key == key and SEED_PARAMETER in item.workflow_parameters for item in view.image_workflows):
+            actions.append(
+                _post_button(
+                    _icon("refresh"),
+                    action=f"/messages/{message.id}/regenerate-image",
+                    marker=f"regenerate-image-{message.id}",
+                    classes="jouzetsu-message-action is-regenerate",
+                    title="Replace this image batch using a new seed",
+                    aria_label="Regenerate image",
+                    chat_mutation=True,
+                )
+            )
     if can_change and is_last_assistant:
         actions.append(
             _post_button(
@@ -1228,7 +1250,7 @@ def render_composer(view: ChatView, *, edit_message_id: str, editing_message: Me
             aria_label="Resize composer",
             data_testid="composer-resize-handle",
         ),
-        render_generation_dialog(view.image_workflows) if view.image_workflows and not editing else None,
+        render_generation_dialog(view.chat, view.image_workflows) if view.show_image_dialog and not editing else None,
         _render_generation_reasoning(view.generation_reasoning),
         (render_image_gallery(editing_message.images) if editing_message.images else None)
         if editing_message is not None
@@ -1433,7 +1455,7 @@ def _render_composer_menu(
                 cls="jouzetsu-button jouzetsu-composer-menu-item",
                 data_testid="generate-image-button",
             )
-            if view.image_workflows and not view.generating
+            if view.show_image_dialog
             else None,
             render_image_upload_control(),
             role="group",

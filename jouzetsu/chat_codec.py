@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from .backend_codec import decode_attribution, decode_inference, encode_attribution, encode_inference
+from .backend_models import BackendId, ModelRef
 from .document_migrations import migrate_chat
+from .image_generation import ImageGeneration, ImageSetting
 from .json_codec import JsonDecoder, validate_document_id
 from .models import (
     CHAT_SCHEMA_VERSION,
@@ -15,7 +17,11 @@ from .models import (
     ChatTitleSource,
     ImageAttachment,
     ImageAttachmentJSON,
+    ImageDraft,
+    ImageDraftJSON,
+    ImageGenerationJSON,
     ImageMediaType,
+    ImageSettingJSON,
     Message,
     MessageJSON,
     Role,
@@ -51,6 +57,7 @@ def decode_chat(raw: object) -> Chat:
     draft_revision = decoder.integer(values.get("draft_revision"), path=f"{path}.draft_revision", default=0)
     decoder.raise_if_invalid()
     draft_images = _decode_images(decoder, values.get("draft_images"), path=f"{path}.draft_images")
+    image_draft = _decode_image_draft(decoder, values["image_draft"], path=f"{path}.image_draft")
     character_cast = tuple(
         decode_character_binding(item, path=f"{path}.character_cast[{index}]")
         for index, item in enumerate(decoder.list(values.get("character_cast"), path=f"{path}.character_cast"))
@@ -80,6 +87,7 @@ def decode_chat(raw: object) -> Chat:
             save_reasoning=save_reasoning,
             draft=draft,
             draft_images=draft_images,
+            image_draft=image_draft,
             character_cast=character_cast,
             messages=messages,
             inference=inference,
@@ -91,6 +99,47 @@ def decode_chat(raw: object) -> Chat:
     )
     decoder.construct(chat.message_index, path=f"{path}.messages")
     return chat
+
+
+def _decode_image_draft(decoder: JsonDecoder, raw: object, *, path: str) -> ImageDraft | None:
+    if raw is None:
+        return None
+    values = decoder.object(raw, path=path, required=ImageDraftJSON.__required_keys__)
+    backend_id = decoder.string(values.get("backend_id"), path=f"{path}.backend_id", default="")
+    model_id = decoder.string(values.get("model_id"), path=f"{path}.model_id", default="")
+    prompt = decoder.string(values.get("prompt"), path=f"{path}.prompt", default="")
+    revision = decoder.integer(values.get("revision"), path=f"{path}.revision", default=0)
+    parameters = tuple(
+        (
+            decoder.string(key, path=f"{path}.parameters", default=""),
+            decoder.string(value, path=f"{path}.parameters.{key}", default=""),
+        )
+        for key, value in decoder.mapping(values.get("parameters"), path=f"{path}.parameters").items()
+    )
+    return decoder.construct(
+        lambda: ImageDraft(ModelRef(BackendId(backend_id), model_id), prompt, revision, parameters), path=path
+    )
+
+
+def _decode_generation(decoder: JsonDecoder, raw: object, *, path: str) -> ImageGeneration | None:
+    if raw is None:
+        return None
+    values = decoder.object(raw, path=path, required=ImageGenerationJSON.__required_keys__)
+    seconds = decoder.number(values.get("duration_seconds"), path=f"{path}.duration_seconds", default=0)
+    settings: list[ImageSetting] = []
+    for index, item in enumerate(decoder.list(values.get("settings"), path=f"{path}.settings")):
+        location = f"{path}.settings[{index}]"
+        fields = decoder.object(item, path=location, required=ImageSettingJSON.__required_keys__)
+        key = decoder.string(fields.get("key"), path=f"{location}.key", default="")
+        label = decoder.string(fields.get("label"), path=f"{location}.label", default="")
+        value = fields.get("value")
+        if isinstance(value, str):
+            value = decoder.string(value, path=f"{location}.value", default="")
+        elif not isinstance(value, (int, float)):
+            decoder.issue(f"{location}.value", "must be a scalar")
+            continue
+        settings.append(ImageSetting(key, label, value))
+    return decoder.construct(lambda: ImageGeneration(tuple(settings), seconds), path=path)
 
 
 def decode_message(raw: object, *, path: str = "message") -> Message:
@@ -105,6 +154,7 @@ def decode_message(raw: object, *, path: str = "message") -> Message:
     updated_at = decoder.timestamp(values.get("updated_at"), path=f"{path}.updated_at")
     decoder.raise_if_invalid()
     images = _decode_images(decoder, values.get("images"), path=f"{path}.images")
+    generation = _decode_generation(decoder, values["image_generation"], path=f"{path}.image_generation")
     attributions = tuple(
         decode_attribution(item, path=f"{path}.attributions[{index}]")
         for index, item in enumerate(decoder.list(values.get("attributions"), path=f"{path}.attributions"))
@@ -119,6 +169,7 @@ def decode_message(raw: object, *, path: str = "message") -> Message:
             updated_at=updated_at,
             images=images,
             attributions=attributions,
+            image_generation=generation,
         ),
         path=path,
     )
@@ -177,6 +228,7 @@ def encode_image_attachment(image_attachment: ImageAttachment) -> ImageAttachmen
 
 
 def encode_message(message: Message) -> MessageJSON:
+    generation = message.image_generation
     return {
         "id": message.id,
         "role": message.role,
@@ -186,6 +238,12 @@ def encode_message(message: Message) -> MessageJSON:
         "created_at": message.created_at,
         "updated_at": message.updated_at,
         "attributions": [encode_attribution(item) for item in message.attributions],
+        "image_generation": {
+            "duration_seconds": generation.duration_seconds,
+            "settings": [{"key": item.key, "label": item.label, "value": item.value} for item in generation.settings],
+        }
+        if generation
+        else None,
     }
 
 
@@ -204,6 +262,15 @@ def encode_chat(chat: Chat) -> ChatJSON:
         "save_reasoning": chat.save_reasoning,
         "draft": chat.draft,
         "draft_images": [encode_image_attachment(image) for image in chat.draft_images],
+        "image_draft": {
+            "backend_id": chat.image_draft.workflow.backend_id,
+            "model_id": chat.image_draft.workflow.model_id,
+            "prompt": chat.image_draft.prompt,
+            "revision": chat.image_draft.revision,
+            "parameters": dict(chat.image_draft.parameters),
+        }
+        if chat.image_draft is not None
+        else None,
         "character_cast": [encode_character_binding(binding) for binding in chat.character_cast],
         "messages": [encode_message(message) for message in chat.message_index().values()],
         "inference": encode_inference(chat.inference),

@@ -16,6 +16,7 @@ from jouzetsu.backend_protocol import (
     InferenceMessage,
     ModelDiscovery,
 )
+from jouzetsu.image_generation import SEED_PARAMETER, WorkflowParameter
 from jouzetsu.models import ImageAttachment, ImageMediaType
 from jouzetsu.runtime import ModelCapabilities, ModelDescriptor
 from jouzetsu.sampling import (
@@ -116,6 +117,19 @@ def test_discovery_unsupported_empty_and_invalid_are_distinct() -> None:
         ModelDiscovery(True, (descriptor, descriptor))
     with pytest.raises(TypeError, match="boolean"):
         ModelDiscovery(cast(bool, 1))
+
+
+def test_workflow_discovery_is_an_immutable_snapshot() -> None:
+    descriptor = ModelDescriptor("ink", "Ink")
+    controls = {"ink": (SEED_PARAMETER,)}
+    discovery = ModelDiscovery(True, (descriptor,), workflow_parameters=controls)
+    controls.clear()
+    assert discovery.workflow_parameters == {"ink": (SEED_PARAMETER,)}
+    assert len({discovery, replace(discovery, workflow_parameters={})}) == 2
+    with pytest.raises(ValueError, match="discovered models"):
+        _ = replace(discovery, models=())
+    with pytest.raises(TypeError, match="immutable"):
+        _ = replace(discovery, workflow_parameters={"ink": cast(tuple[WorkflowParameter, ...], [])})
 
 
 @pytest.mark.parametrize("version", ["", "0.1\nsecret", " 0.1", 1])

@@ -80,7 +80,7 @@ def render_message_details_dialog() -> HTML:
                 cls="jouzetsu-modal-title",
             ),
             P(
-                "Timestamps, model, and saved reasoning.",
+                "Timestamps and generation details.",
                 id="message-details-dialog-description",
                 cls="jouzetsu-dialog-description",
             ),
@@ -99,19 +99,25 @@ def render_message_details_dialog() -> HTML:
     )
 
 
-def render_message_details_content(message: Message | None = None) -> HTML:
-    """Render one message's detailed metadata, fetched only when requested."""
+def _detail_row(label: str, value: str, *, marker: str | None = None) -> HTML:
+    return Div(
+        Span(label, cls="jouzetsu-message-detail-label"),
+        Pre(value, cls="jouzetsu-message-detail-value"),
+        cls="jouzetsu-message-detail-row",
+        data_testid=marker,
+    )
 
-    if message is None:
-        return Div(
-            P(
-                "Select a message to view its details.",
-                cls="jouzetsu-message-details-status",
-            ),
-            id="message-details-content",
-            data_testid="message-details-content",
-        )
 
+def _image_details(message: Message) -> tuple[HTML, ...]:
+    sizes = dict.fromkeys(f"{image.width} × {image.height}" for image in message.images)
+    rows = [_detail_row("Resolution", ", ".join(sizes))]
+    if generation := message.image_generation:
+        rows.append(_detail_row("Generation time", f"{generation.duration_seconds:.2f} s"))
+        rows.extend(_detail_row(item.label, str(item.value)) for item in generation.settings)
+    return tuple(rows)
+
+
+def _reasoning_details(message: Message) -> HTML:
     reasoning: HTML = (
         Pre(
             message.reasoning,
@@ -125,51 +131,51 @@ def render_message_details_content(message: Message | None = None) -> HTML:
             data_testid="message-details-reasoning-empty",
         )
     )
-    model_detail: HTML | None = (
-        Div(
-            Span("Workflow" if message.is_generated_image else "Model", cls="jouzetsu-message-detail-label"),
-            Pre(
-                "\n".join(
-                    f"{item.backend_name} / {item.model_name} ({item.model.backend_id} / {item.model.model_id})"
-                    for item in message.attributions
-                )
-                or "Not recorded",
-                cls="jouzetsu-message-detail-value",
+    return Div(
+        Span("Reasoning", cls="jouzetsu-message-detail-label"),
+        reasoning,
+        cls="jouzetsu-message-detail-row is-reasoning",
+    )
+
+
+def render_message_details_content(message: Message | None = None) -> HTML:
+    """Render one message's detailed metadata, fetched only when requested."""
+
+    if message is None:
+        return Div(
+            P(
+                "Select a message to view its details.",
+                cls="jouzetsu-message-details-status",
             ),
-            cls="jouzetsu-message-detail-row",
-            data_testid="message-details-model",
+            id="message-details-content",
+            data_testid="message-details-content",
+        )
+
+    return Div(
+        _detail_row("Message ID", message.id),
+        _detail_row(
+            "Workflow" if message.is_generated_image else "Model",
+            "\n".join(
+                f"{item.backend_name} / {item.model_name} ({item.model.backend_id} / {item.model.model_id})"
+                for item in message.attributions
+            )
+            or "Not recorded",
+            marker="message-details-model",
         )
         if message.role == "assistant"
-        else None
-    )
-    return Div(
-        Div(
-            Span("Message ID", cls="jouzetsu-message-detail-label"),
-            Pre(message.id, cls="jouzetsu-message-detail-value"),
-            cls="jouzetsu-message-detail-row",
-        ),
-        model_detail,
-        Div(
-            Span("Reasoning level", cls="jouzetsu-message-detail-label"),
-            Pre(
-                "\n".join(item.reasoning.title() if item.reasoning else "Not recorded" for item in message.attributions)
-                or "Not recorded",
-                cls="jouzetsu-message-detail-value",
-            ),
-            cls="jouzetsu-message-detail-row",
-            data_testid="message-details-reasoning-level",
+        else None,
+        *(_image_details(message) if message.is_generated_image else ()),
+        _detail_row(
+            "Reasoning level",
+            "\n".join(item.reasoning.title() if item.reasoning else "Not recorded" for item in message.attributions)
+            or "Not recorded",
+            marker="message-details-reasoning-level",
         )
         if message.role == "assistant" and not message.is_generated_image
         else None,
         _message_timestamp_row("Created", message.created_at),
         _message_timestamp_row("Updated", message.updated_at),
-        Div(
-            Span("Reasoning", cls="jouzetsu-message-detail-label"),
-            reasoning,
-            cls="jouzetsu-message-detail-row is-reasoning",
-        )
-        if not message.is_generated_image
-        else None,
+        None if message.is_generated_image else _reasoning_details(message),
         id="message-details-content",
         cls="jouzetsu-message-details",
         data_testid="message-details-content",

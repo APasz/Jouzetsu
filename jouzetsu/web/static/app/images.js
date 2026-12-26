@@ -1,4 +1,67 @@
 import { csrfHeaders } from './forms.js';
+import { DraftController } from './drafts.js';
+import { RETRY_IMAGE_DRAFT_NOTICE_ACTION } from './notices.js';
+
+const imageDialog = () => document.querySelector('[data-image-dialog]');
+
+export const imageWorkflow = (select) => select.value || select.dataset.unavailableWorkflow;
+
+export const prepareWorkflowControls = (root) => {
+    // Without a minimum, the browser anchors step validation to the value attribute.
+    for (const input of root.querySelectorAll('input[data-parameter-default]:not([min], [step="any"])')) {
+        if (input.defaultValue === input.dataset.parameterDefault) continue;
+        const edit = input.value;
+        input.defaultValue = input.dataset.parameterDefault;
+        input.value = edit;
+    }
+};
+
+export const showWorkflowControls = (dialog) => {
+    const selected = imageWorkflow(dialog.querySelector('select[name="workflow"]'));
+    const controls = dialog.querySelector('[data-workflow-controls]');
+    for (const group of controls.querySelectorAll('[data-workflow-fields]')) {
+        group.disabled = group.hidden = group.dataset.workflowFields !== selected;
+    }
+    controls.hidden = !controls.querySelector('[data-workflow-fields]:enabled [data-parameter-default]');
+};
+
+const activeParameters = (dialog) => dialog.querySelectorAll('[data-workflow-fields]:enabled [name]');
+
+const currentImageDraft = () => {
+    const dialog = imageDialog();
+    if (!dialog) return null;
+    const fields = dialog.querySelector('form').elements;
+    const parameters = new URLSearchParams();
+    for (const control of activeParameters(dialog)) {
+        const unavailable = control.selectedOptions?.[0]?.dataset.unavailableChoice;
+        parameters.append(control.name, unavailable ?? control.value);
+    }
+    return {
+        chatId: fields.namedItem('chat_id').value,
+        revision: Number(dialog.dataset.imageDraftRevision),
+        value: fields.namedItem('prompt').value,
+        workflow: imageWorkflow(fields.namedItem('workflow')),
+        parameters: parameters.toString(),
+    };
+};
+
+export const createImageDrafts = (notices) => new DraftController(currentImageDraft, (message, isError, action) => {
+    const form = imageDialog()?.querySelector('form');
+    if (form) notices.announceForForm(form, message, isError, action);
+    else notices.announce(message, isError, action);
+}, {
+    url: '/chat/image-draft',
+    retryAction: RETRY_IMAGE_DRAFT_NOTICE_ACTION,
+    onSaved(chatId, revision) {
+        const dialog = imageDialog();
+        if (dialog?.closest('#chat-fragment')?.dataset.chatId === chatId) {
+            dialog.dataset.imageDraftRevision = String(revision);
+            if (dialog.querySelector(`[data-notice-action="${RETRY_IMAGE_DRAFT_NOTICE_ACTION}"]`)) {
+                notices.clearForForm(dialog.querySelector('form'));
+            }
+        }
+    },
+});
 
 export class ImageController {
     #announce;
@@ -79,6 +142,14 @@ export class ImageController {
     }
 
     handleClick(target) {
+        const reset = target.closest('[data-reset-workflow]');
+        if (reset) {
+            for (const control of activeParameters(reset.closest('dialog'))) {
+                control.value = control.dataset.parameterDefault;
+            }
+            reset.dispatchEvent(new Event('input', { bubbles: true }));
+            return true;
+        }
         const button = target.closest('[data-image-picker]');
         if (!(button instanceof HTMLButtonElement)) return false;
         const input = button.parentElement?.querySelector('input[type="file"]');
