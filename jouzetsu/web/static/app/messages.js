@@ -8,11 +8,34 @@ const DOUBLE_SWIPE_DELAY_MS = 1000;
 const SWIPE_MIN_DISTANCE_PX = 40;
 const SWIPE_MAX_HORIZONTAL_DISTANCE_PX = 72;
 const CONTINUE_SWIPE_BOTTOM_THRESHOLD_PX = 160;
-const BOTTOM_THRESHOLD_PX = 24;
+const SCROLL_TOLERANCE_PX = 1;
 const MESSAGE_SCROLL_STATE_KEY = 'jouzetsu-message-scroll-v1';
 const MESSAGE_REMOVAL_FADE_MS = 180;
 const MESSAGE_REMOVAL_COLLAPSE_MS = 150;
 const ACTIVE_MESSAGE_SELECTOR = '[data-message-id]:not(.is-removing)';
+const STREAMING_MESSAGE_ID = 'streaming-message';
+
+/** @typedef {{messageId: string, relativeTop: number | null}} ReplyAnchor */
+
+/** @param {string} chatId */
+const scrollKey = (chatId) => `${MESSAGE_SCROLL_STATE_KEY}-${chatId}`;
+
+/**
+ * A regenerated preview takes the original message's ID when committed.
+ * @param {HTMLElement} reply
+ * @returns {string}
+ */
+const replyId = (reply) => {
+    const id = reply.dataset.replacementId || reply.dataset.messageId;
+    if (!id) throw new Error('A reply must have a message ID.');
+    return id;
+};
+
+/** @param {HTMLElement} messages */
+const bottomOf = (messages) => messages.scrollHeight - messages.clientHeight;
+
+/** @param {HTMLElement} messages */
+const isNearBottom = (messages, threshold = SCROLL_TOLERANCE_PX) => bottomOf(messages) - messages.scrollTop <= threshold;
 
 export class MessageController {
     #lastTouchedId = '';
@@ -30,18 +53,36 @@ export class MessageController {
     #lastSwipeAt = 0;
     #continueArmTimer = 0;
     #armedContinueControl = null;
-    #streamingScrollId = '';
-    #streamingScrollReachedMessageTop = false;
+    /** @type {HTMLElement | null} */
     #scrollContainer = null;
-    #scrollContainerPinned = false;
+    /** @type {ResizeObserver | null} */
     #scrollContainerObserver = null;
-    #bottomSnapFrame = 0;
-    #scrollRestoreFrame = 0;
+    #lastScrollTop = 0;
+    /** @type {number | null} Requested reading offset, even while unloaded images make it unreachable. */
+    #readingTop = null;
+    /** @type {string | null} Reply the reader explicitly scrolled past the first line to follow. */
+    #followThroughId = null;
     #detailsRequest = 0;
+    /** @type {Map<string, number | null>} */
     #scrollPositions = new Map();
 
-    #handleScrollContainerScroll = () => {
-        this.#recordScrollContainerPosition(this.#scrollContainer);
+    #recordScroll = () => {
+        const messages = this.#scrollContainer;
+        if (!messages) return;
+        const top = messages.scrollTop;
+        // Ignore our own delayed scroll events, including writes clamped by the browser.
+        if (top === this.#lastScrollTop) return;
+        const movedDown = top > this.#lastScrollTop;
+        this.#lastScrollTop = top;
+        if (!isNearBottom(messages)) {
+            this.#readingTop = top;
+            this.#followThroughId = null;
+        } else if (movedDown) {
+            this.#readingTop = null;
+            const reply = byId(STREAMING_MESSAGE_ID);
+            this.#followThroughId = reply && this.#relativeMessageTop(messages, reply) < -SCROLL_TOLERANCE_PX
+                ? replyId(reply) : null;
+        }
     };
 
     /**
@@ -86,133 +127,130 @@ export class MessageController {
     watchScrollContainer() {
         const messages = byId('message-list');
         if (messages === this.#scrollContainer) return;
-        if (this.#scrollContainer instanceof HTMLElement) {
-            this.#scrollContainer.removeEventListener('scroll', this.#handleScrollContainerScroll);
-        }
+        this.#scrollContainer?.removeEventListener('scroll', this.#recordScroll);
         this.#scrollContainerObserver?.disconnect();
         this.#scrollContainerObserver = null;
-        this.#scrollContainer = messages instanceof HTMLElement ? messages : null;
-        this.#recordScrollContainerPosition(this.#scrollContainer);
-        if (!(messages instanceof HTMLElement)) return;
-        messages.addEventListener('scroll', this.#handleScrollContainerScroll, { passive: true });
-        const ResizeObserverConstructor = window.ResizeObserver;
-        if (typeof ResizeObserverConstructor !== 'function') return;
-        this.#scrollContainerObserver = new ResizeObserverConstructor(() => {
-            if (this.#scrollContainerPinned && this.#scrollContainer === messages) {
-                this.scrollListToBottom(messages);
-            }
+        this.#scrollContainer = messages;
+        if (!messages) return;
+        this.#lastScrollTop = messages.scrollTop;
+        messages.addEventListener('scroll', this.#recordScroll, { passive: true });
+        if (typeof window.ResizeObserver !== 'function') return;
+        const transcript = messages.querySelector('.jouzetsu-messages');
+        if (!transcript) throw new Error('The message viewport has no transcript.');
+        this.#scrollContainerObserver = new ResizeObserver(() => {
+            if (this.#scrollContainer !== messages) return;
+            this.#recordScroll();
+            if (this.#readingTop === null) this.#followLatest(messages);
+            else if (this.#readingTop > this.#lastScrollTop) this.#setScrollTop(messages, this.#readingTop);
         });
         this.#scrollContainerObserver.observe(messages);
+        // Lazy images can change the height of the transcript without resizing its viewport.
+        this.#scrollContainerObserver.observe(transcript);
     }
 
-    isNearBottom(messages, threshold = BOTTOM_THRESHOLD_PX) {
-        return messages instanceof HTMLElement
-            && messages.scrollHeight - messages.clientHeight - messages.scrollTop <= threshold;
+    resumeFollowing() {
+        this.#readingTop = null;
+        this.#followThroughId = null;
+        this.#lastScrollTop = this.#scrollContainer?.scrollTop ?? 0;
     }
 
-    captureStreamingMessageAnchor(messages) {
-        const message = this.#streamingMessage(messages);
-        if (!message) return null;
+    /** @returns {ReplyAnchor | null} */
+    captureStreamingMessageAnchor() {
+        this.#recordScroll();
+        const reply = byId(STREAMING_MESSAGE_ID);
+        if (!reply || !this.#scrollContainer) return null;
         return {
-            messageId: message.dataset.messageId,
-            relativeTop: this.#relativeMessageTop(messages, message),
+            messageId: replyId(reply),
+            relativeTop: this.#readingTop === null ? null : this.#relativeMessageTop(this.#scrollContainer, reply),
         };
     }
 
-    scrollListToBottom(messages) {
-        this.#cancelScrollRestore();
-        if (!(messages instanceof HTMLElement)) return;
-        messages.scrollTop = messages.scrollHeight;
-        this.#recordScrollContainerPosition(messages);
+    /** @param {ReplyAnchor | null} anchor */
+    reconcileScroll(anchor) {
+        const messages = this.#scrollContainer;
+        if (!messages) return;
+        // The final chunk can arrive after the streaming marker has gone.
+        const reply = byId(STREAMING_MESSAGE_ID) || (anchor && this.#messageById(anchor.messageId));
+        if (this.#readingTop === null) {
+            this.#followLatest(messages, reply);
+            return;
+        }
+        if (anchor && anchor.relativeTop !== null && anchor.relativeTop <= SCROLL_TOLERANCE_PX
+            && reply && replyId(reply) === anchor.messageId) {
+            this.#readingTop = messages.scrollTop + this.#relativeMessageTop(messages, reply) - anchor.relativeTop;
+        }
+        this.#setScrollTop(messages, this.#readingTop);
     }
 
-    snapListToBottom(messages) {
-        this.#cancelBottomSnap();
-        this.scrollListToBottom(messages);
-        if (!(messages instanceof HTMLElement)) return;
-        this.#bottomSnapFrame = window.requestAnimationFrame(() => {
-            this.#bottomSnapFrame = 0;
-            if (!messages.isConnected) return;
-            this.scrollListToBottom(messages);
-        });
-    }
-
-    restoreScroll(messages, scrollTop, messageAnchor = null) {
-        this.#cancelBottomSnap();
-        this.#cancelScrollRestore();
-        if (!(messages instanceof HTMLElement) || scrollTop === null) return;
-        const suppressBottomPinning = messageAnchor !== null;
-        const restored = this.#restoreScrollPosition(messages, scrollTop, messageAnchor);
-        this.#recordScrollContainerPosition(messages, suppressBottomPinning);
-        if (!restored && !messageAnchor) return;
-        this.#scrollRestoreFrame = window.requestAnimationFrame(() => {
-            this.#scrollRestoreFrame = 0;
-            if (!messages.isConnected) return;
-            this.#restoreScrollPosition(messages, scrollTop, messageAnchor);
-            this.#recordScrollContainerPosition(messages, suppressBottomPinning);
-        });
+    /**
+     * Follow a text reply to its first line unless the reader explicitly chose its tail.
+     * @param {HTMLElement} messages
+     * @param {HTMLElement | null} reply
+     */
+    #followLatest(messages, reply = byId(STREAMING_MESSAGE_ID)) {
+        const bottom = bottomOf(messages);
+        const followThrough = reply !== null && this.#followThroughId === replyId(reply);
+        const streaming = reply?.id === STREAMING_MESSAGE_ID;
+        if (!streaming || !followThrough) this.#followThroughId = null;
+        // Closing Thinking can move an aligned reply back below the top.
+        const target = reply && !followThrough && !reply.dataset.generatedImage
+            ? Math.min(bottom, messages.scrollTop + this.#relativeMessageTop(messages, reply))
+            : bottom;
+        this.#setScrollTop(messages, target);
+        this.#readingTop = !streaming && !isNearBottom(messages) ? this.#lastScrollTop : null;
     }
 
     saveScrollForNavigation() {
-        const messages = byId('message-list');
-        const form = document.querySelector('.jouzetsu-composer-form');
-        if (!(messages instanceof HTMLElement) || !(form instanceof HTMLFormElement) || !form.dataset.chatId) return;
-        this.#scrollPositions.set(form.dataset.chatId, messages.scrollTop);
+        const messages = this.#scrollContainer;
+        const chatId = byId('chat-fragment')?.dataset.chatId;
+        if (!messages || !chatId) return;
+        this.#recordScroll();
+        const top = this.#readingTop ?? (isNearBottom(messages) ? null : messages.scrollTop);
+        this.#scrollPositions.set(chatId, top);
         try {
-            window.sessionStorage.setItem(
-                `${MESSAGE_SCROLL_STATE_KEY}-${form.dataset.chatId}`,
-                String(messages.scrollTop),
-            );
+            if (top === null) window.sessionStorage.removeItem(scrollKey(chatId));
+            else window.sessionStorage.setItem(scrollKey(chatId), String(top));
         } catch {
             // Navigation is still safe if browser storage is unavailable.
         }
     }
 
     restoreScrollAfterNavigation() {
-        const form = document.querySelector('.jouzetsu-composer-form');
-        const messages = byId('message-list');
-        if (!(form instanceof HTMLFormElement) || !form.dataset.chatId) return false;
-        let scrollTop = this.#scrollPositions.get(form.dataset.chatId);
-        if (scrollTop === undefined) {
+        const messages = this.#scrollContainer;
+        const chatId = byId('chat-fragment')?.dataset.chatId;
+        if (!messages || !chatId) return;
+        let top = this.#scrollPositions.get(chatId);
+        if (top === undefined) {
             try {
-                const saved = window.sessionStorage.getItem(`${MESSAGE_SCROLL_STATE_KEY}-${form.dataset.chatId}`);
-                if (saved !== null) scrollTop = Number(saved);
+                const saved = window.sessionStorage.getItem(scrollKey(chatId));
+                if (saved !== null) top = Number(saved);
             } catch { /* In-memory positions still work when browser storage is unavailable. */ }
         }
-        if (!Number.isFinite(scrollTop) || scrollTop < 0) return false;
-        this.restoreScroll(messages, scrollTop);
-        return true;
+        this.#followThroughId = null;
+        if (typeof top === 'number' && Number.isFinite(top) && top >= 0) {
+            this.#readingTop = top;
+            this.#setScrollTop(messages, top);
+        } else this.#followLatest(messages);
     }
 
-    syncStreamingContent(message, content) {
-        const text = content.dataset.liveStreamingText ?? '';
-        if (!message.dataset.streamingText && message.querySelector('[data-streaming-pending]')) message.replaceChildren();
-        if (message.innerHTML !== content.innerHTML) {
-            message.replaceChildren(...Array.from(content.childNodes, (child) => child.cloneNode(true)));
-        }
+    /**
+     * @param {HTMLElement} content
+     * @returns {boolean} Whether the update belongs to the rendered reply.
+     */
+    syncStreamingContent(content) {
+        const reply = byId(STREAMING_MESSAGE_ID);
+        const message = reply?.querySelector('[data-streaming-message-id]');
+        if (!(message instanceof HTMLElement)
+            || message.dataset.streamingMessageId !== content.dataset.liveStreamingMessageId) return false;
+        const text = content.dataset.liveStreamingText;
+        if (!text || text === message.dataset.streamingText) return true;
+        message.replaceChildren(...content.childNodes);
         message.dataset.streamingText = text;
-    }
-
-    scrollStreamingMessageUntilTop(messages, message) {
-        if (!(messages instanceof HTMLElement) || !(message instanceof HTMLElement)) return;
-        const messageId = message.dataset.messageId || '';
-        if (!messageId) return;
-        if (this.#streamingScrollId !== messageId) {
-            this.#streamingScrollId = messageId;
-            this.#streamingScrollReachedMessageTop = false;
+        // ResizeObserver follows actual height changes once per layout, even for simultaneous composer updates.
+        if (!this.#scrollContainerObserver && this.#scrollContainer && this.#readingTop === null) {
+            this.#followLatest(this.#scrollContainer, reply);
         }
-        if (this.#streamingScrollReachedMessageTop) return;
-        const desiredScrollTop = messages.scrollHeight - messages.clientHeight;
-        if (desiredScrollTop <= messages.scrollTop) return;
-        const messageTop = message.getBoundingClientRect().top;
-        const messageListTop = messages.getBoundingClientRect().top;
-        const scrollRoomBeforeMessageTop = Math.max(0, messageTop - messageListTop);
-        const nextScrollTop = Math.min(desiredScrollTop, messages.scrollTop + scrollRoomBeforeMessageTop);
-        this.#cancelBottomSnap();
-        this.#cancelScrollRestore();
-        messages.scrollTop = nextScrollTop;
-        if (nextScrollTop < desiredScrollTop) this.#streamingScrollReachedMessageTop = true;
-        this.#recordScrollContainerPosition(messages);
+        return true;
     }
 
     closeContextMenu() {
@@ -255,7 +293,7 @@ export class MessageController {
     async copySelectedMessage() {
         const menu = byId('message-context-menu');
         if (!(menu instanceof HTMLElement)) return false;
-        const message = this.#messageById(menu.dataset.messageId || '');
+        const message = this.#messageById(menu.dataset.messageId);
         const content = message?.querySelector('.jouzetsu-message-text');
         this.closeContextMenu();
         if (!(content instanceof HTMLElement)) return false;
@@ -348,7 +386,7 @@ export class MessageController {
             !messageId
             || !this.#isLastMessage(message, messages)
             || !this.#continueControl(message)
-            || (!this.isNearBottom(messages, CONTINUE_SWIPE_BOTTOM_THRESHOLD_PX) && !continuingSwipe)
+            || (!isNearBottom(messages, CONTINUE_SWIPE_BOTTOM_THRESHOLD_PX) && !continuingSwipe)
         ) {
             this.#clearSwipeStart();
             this.#clearSwipeSequence();
@@ -438,18 +476,11 @@ export class MessageController {
         return message instanceof HTMLElement ? message : null;
     }
 
-    #messageById(messageId) {
-        if (!messageId) return null;
-        for (const message of document.querySelectorAll(ACTIVE_MESSAGE_SELECTOR)) {
-            if (message instanceof HTMLElement && message.dataset.messageId === messageId) return message;
-        }
-        return null;
-    }
-
     #scrollMessageTo(message, block) {
-        this.#cancelBottomSnap();
-        this.#cancelScrollRestore();
-        if (this.#scrollContainer?.contains(message)) this.#scrollContainerPinned = false;
+        if (this.#scrollContainer?.contains(message)) {
+            this.#readingTop = this.#scrollContainer.scrollTop;
+            this.#followThroughId = null;
+        }
         const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
         message.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block, inline: 'nearest' });
     }
@@ -596,68 +627,27 @@ export class MessageController {
         this.#pendingScrollTarget = null;
     }
 
-    #cancelScrollRestore() {
-        if (this.#scrollRestoreFrame) window.cancelAnimationFrame(this.#scrollRestoreFrame);
-        this.#scrollRestoreFrame = 0;
+    /** @param {string | undefined} messageId */
+    #messageById(messageId) {
+        if (!messageId) return null;
+        const selector = `${ACTIVE_MESSAGE_SELECTOR}[data-message-id="${CSS.escape(messageId)}"]`;
+        const message = this.#scrollContainer?.querySelector(selector);
+        return message instanceof HTMLElement ? message : null;
     }
 
-    #cancelBottomSnap() {
-        if (this.#bottomSnapFrame) window.cancelAnimationFrame(this.#bottomSnapFrame);
-        this.#bottomSnapFrame = 0;
+    /**
+     * @param {HTMLElement} messages
+     * @param {number} top
+     */
+    #setScrollTop(messages, top) {
+        if (Math.abs(messages.scrollTop - top) >= SCROLL_TOLERANCE_PX) messages.scrollTop = top;
+        this.#lastScrollTop = messages.scrollTop;
     }
 
-    #recordScrollContainerPosition(messages, suppressBottomPinning = false) {
-        if (messages === this.#scrollContainer) {
-            this.#scrollContainerPinned = (
-                !suppressBottomPinning
-                && !this.#isStreamingMessageTopLocked(messages)
-                && this.isNearBottom(messages)
-            );
-        }
-    }
-
-    #isStreamingMessageTopLocked(messages) {
-        return this.#streamingMessage(messages) !== null;
-    }
-
-    #streamingMessage(messages) {
-        if (
-            !this.#streamingScrollReachedMessageTop
-            || !(messages instanceof HTMLElement)
-        ) return null;
-        const streamingMessage = messages.querySelector(
-            ':scope > .is-streaming[data-message-id]',
-        );
-        if (
-            !(streamingMessage instanceof HTMLElement)
-            || streamingMessage.dataset.messageId !== this.#streamingScrollId
-        ) return null;
-        return streamingMessage;
-    }
-
-    #restoreScrollPosition(messages, scrollTop, messageAnchor) {
-        if (messageAnchor) {
-            const message = this.#messageWithId(messages, messageAnchor.messageId);
-            if (message) {
-                const relativeTop = this.#relativeMessageTop(messages, message);
-                const anchoredScrollTop = messages.scrollTop + relativeTop - messageAnchor.relativeTop;
-                if (Math.abs(messages.scrollTop - anchoredScrollTop) < 1) return false;
-                messages.scrollTop = anchoredScrollTop;
-                return true;
-            }
-        }
-        if (Math.abs(messages.scrollTop - scrollTop) < 1) return false;
-        messages.scrollTop = scrollTop;
-        return true;
-    }
-
-    #messageWithId(messages, messageId) {
-        for (const child of messages.children) {
-            if (child instanceof HTMLElement && child.matches(ACTIVE_MESSAGE_SELECTOR) && child.dataset.messageId === messageId) return child;
-        }
-        return null;
-    }
-
+    /**
+     * @param {HTMLElement} messages
+     * @param {HTMLElement} message
+     */
     #relativeMessageTop(messages, message) {
         return message.getBoundingClientRect().top - messages.getBoundingClientRect().top;
     }

@@ -461,7 +461,7 @@ export const startApplication = () => {
     const initialForm = document.querySelector('.jouzetsu-composer-form');
     const initialInput = initialForm?.querySelector('.jouzetsu-message-input');
     if (initialForm instanceof HTMLFormElement && initialForm.dataset.composerMode === 'edit') composer.focusInput(initialInput);
-    if (!messages.restoreScrollAfterNavigation()) messages.scrollListToBottom(byId('message-list'));
+    messages.restoreScrollAfterNavigation();
 
     window.addEventListener('resize', () => composer.scheduleViewportReconciliation());
     window.addEventListener('resize', () => characters.handleViewportChange());

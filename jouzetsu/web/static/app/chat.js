@@ -48,7 +48,10 @@ const syncRevisions = (current, next) => {
     for (const name of ['revision', 'draft_revision']) {
         const selector = `input[name="${name}"]`;
         const value = next.querySelector(selector)?.value;
-        if (value !== undefined) current.querySelectorAll(selector).forEach((input) => { input.value = value; });
+        if (value === undefined) continue;
+        for (const input of current.querySelectorAll(selector)) {
+            if (input.value !== value) input.value = value;
+        }
     }
 };
 
@@ -152,19 +155,6 @@ const reconcileComposerMarkup = (current, next, composer, imageDraftDirty, retai
     return true;
 };
 
-const matchesServerMessageMarkup = (current, next) => {
-    const stable = (element) => {
-        const clone = element.cloneNode(true);
-        if (!(clone instanceof HTMLElement)) return '';
-        clone.querySelectorAll('[data-message-updated-at]').forEach((timestamp) => timestamp.replaceChildren());
-        clone.querySelectorAll('input[name="revision"], input[name="draft_revision"]').forEach((input) => input.setAttribute('value', ''));
-        return clone.outerHTML;
-    };
-    if (stable(current) !== stable(next)) return false;
-    syncRevisions(current, next);
-    return true;
-};
-
 const formKey = (form) => form.id || `${new URL(form.getAttribute('action') || location.href, location.origin).href}|${form.elements.namedItem('chat_id')?.value || ''}|${form.elements.namedItem('model_id')?.value || ''}`;
 
 const discardDependentEdits = (form) => {
@@ -257,7 +247,7 @@ export class ChatController {
         }
     }
 
-    async replaceFragment({ followLatest = false } = {}) {
+    async replaceFragment() {
         const current = byId('chat-fragment');
         if (!(current instanceof HTMLElement)) return;
         this.#messages.closeContextMenu();
@@ -282,11 +272,10 @@ export class ChatController {
                 next.setAttribute('aria-hidden', 'true');
             }
             if (!current.isConnected) return;
-            this.#reconcileFragment(current, next, followLatest);
+            localizeMessageUpdatedTimes(next);
+            this.#reconcileFragment(current, next);
             rememberChat();
             this.#images.synchronize();
-            this.#messages.watchScrollContainer();
-            localizeMessageUpdatedTimes();
             this.#messages.refreshOpenDetails();
         } catch {
             // Keep the working page in place through a temporary reconnect.
@@ -407,7 +396,9 @@ export class ChatController {
         if (form.dataset.chatMutationSaving === 'true') return;
         const action = new URL(form.action, window.location.origin).pathname;
         const generateImage = action === '/chat/generate-image';
-        const followLatest = action === '/chat/send' || generateImage || LATEST_MESSAGE_ACTION_PATTERN.test(action);
+        const followLatest = action === '/chat/send'
+            || (action === '/messages/edit' && form.dataset.editingRole === 'user')
+            || generateImage || LATEST_MESSAGE_ACTION_PATTERN.test(action);
         const flushDraft = !generateImage && !action.endsWith('/regenerate-image') && action !== '/chat/stop';
         const openedPanel = form.closest('.jouzetsu-panel.is-open');
         const sourcePath = window.location.pathname;
@@ -489,7 +480,9 @@ export class ChatController {
                 this.#panels.close({ restoreFocus: false, refresh: false });
             }
             form.closest('dialog')?.close();
-            await Promise.all([this.replaceFragment({ followLatest: followLatest && sourcePath === window.location.pathname }), this.refreshPanels()]);
+            // Either this refresh or an overlapping SSE refresh can render the submitted change first.
+            if (followLatest && sourcePath === window.location.pathname) this.#messages.resumeFollowing();
+            await Promise.all([this.replaceFragment(), this.refreshPanels()]);
             const notice = resultUrl.searchParams.get('notice');
             if (notice) this.#notices.announce(notice);
         } catch {
@@ -680,63 +673,39 @@ export class ChatController {
         this.scheduleRefresh(COMPOSER_REFRESH);
     }
 
-    #reconcileFragment(current, next, followLatest) {
+    #reconcileFragment(current, next) {
         const currentTopbar = current.querySelector(':scope > .jouzetsu-topbar');
         const nextTopbar = next.querySelector(':scope > .jouzetsu-topbar');
-        const currentMessages = current.querySelector('#message-list');
-        const nextMessages = next.querySelector('#message-list');
+        const currentList = current.querySelector('.jouzetsu-messages');
+        const nextList = next.querySelector('.jouzetsu-messages');
         const currentComposer = current.querySelector(':scope > .jouzetsu-composer');
         const nextComposer = next.querySelector(':scope > .jouzetsu-composer');
         if (
             !(currentTopbar instanceof HTMLElement)
             || !(nextTopbar instanceof HTMLElement)
-            || !(currentMessages instanceof HTMLElement)
-            || !(nextMessages instanceof HTMLElement)
+            || !(currentList instanceof HTMLElement)
+            || !(nextList instanceof HTMLElement)
             || !(currentComposer instanceof HTMLElement)
             || !(nextComposer instanceof HTMLElement)
         ) {
             current.replaceWith(next);
+            this.#messages.watchScrollContainer();
+            this.#messages.restoreScrollAfterNavigation();
             return;
         }
         const sameChat = current.dataset.chatId === next.dataset.chatId;
         if (!sameChat) this.#messages.saveScrollForNavigation();
-        const messageScrollTop = sameChat ? currentMessages.scrollTop : null;
-        const nextStreaming = nextMessages.querySelector('article.is-streaming[data-message-id]');
-        const streamingMessageAnchor = sameChat
-            ? this.#messages.captureStreamingMessageAnchor(currentMessages)
-            : null;
-        const stickToBottom = (
-            sameChat
-            && !streamingMessageAnchor
-            && this.#messages.isNearBottom(currentMessages)
-        );
+        const anchor = sameChat ? this.#messages.captureStreamingMessageAnchor() : null;
         syncElementAttributes(current, next);
         if (currentTopbar.outerHTML !== nextTopbar.outerHTML) {
             const focusedPanel = currentTopbar.contains(document.activeElement) ? document.activeElement.dataset.panelOpen : '';
             currentTopbar.replaceWith(nextTopbar);
             if (focusedPanel) nextTopbar.querySelector(`[data-panel-open="${CSS.escape(focusedPanel)}"]`)?.focus({ preventScroll: true });
         }
-        this.#reconcileMessageList(currentMessages, nextMessages, sameChat && !(nextStreaming instanceof HTMLElement));
+        this.#reconcileMessageList(currentList, nextList, sameChat && !nextList.querySelector('.is-streaming'));
         this.#reconcileComposer(currentComposer, nextComposer, next.dataset.draftRevision);
-        if (sameChat && nextStreaming instanceof HTMLElement && (followLatest || stickToBottom)) {
-            this.#messages.restoreScroll(currentMessages, messageScrollTop, streamingMessageAnchor);
-            window.requestAnimationFrame(() => {
-                if (!currentMessages.isConnected || current.dataset.chatId !== next.dataset.chatId) return;
-                const message = currentMessages.querySelector('article.is-streaming');
-                if (message?.dataset.messageId === nextStreaming.dataset.messageId) {
-                    this.#messages.scrollStreamingMessageUntilTop(currentMessages, message);
-                }
-            });
-        } else if (!sameChat) {
-            if (!this.#messages.restoreScrollAfterNavigation()) this.#messages.snapListToBottom(currentMessages);
-        } else if (followLatest || stickToBottom) this.#messages.snapListToBottom(currentMessages);
-        else {
-            this.#messages.restoreScroll(
-                currentMessages,
-                messageScrollTop,
-                streamingMessageAnchor,
-            );
-        }
+        if (sameChat) this.#messages.reconcileScroll(anchor);
+        else this.#messages.restoreScrollAfterNavigation();
     }
 
     #reconcileComposer(currentComposer, nextComposer, draftRevision) {
@@ -839,10 +808,10 @@ export class ChatController {
 
     #reconcileMessageList(current, next, animateRemovals) {
         syncElementAttributes(current, next);
-        const nextMessages = messageChildren(next);
+        const nextChildren = Array.from(next.children);
         const currentById = new Map(messageChildren(current).map((message) => [message.dataset.messageId, message]));
-        const nextIds = new Set(nextMessages.map((message) => message.dataset.messageId));
-        for (const message of messageChildren(current)) {
+        const nextIds = new Set(nextChildren.map((message) => message.dataset.messageId));
+        for (const message of currentById.values()) {
             if (nextIds.has(message.dataset.messageId)) continue;
             if (
                 animateRemovals
@@ -851,26 +820,19 @@ export class ChatController {
             ) this.#messages.animateRemoval(message);
             else message.remove();
         }
-        for (const nextMessage of nextMessages) {
-            const messageId = nextMessage.dataset.messageId;
-            const existing = currentById.get(messageId);
-            if (
-                existing instanceof HTMLElement
-                && existing.isConnected
-                && !matchesServerMessageMarkup(existing, nextMessage)
-            ) {
-                const replacement = nextMessage.cloneNode(true);
-                existing.replaceWith(replacement);
-                currentById.set(messageId, replacement);
-            }
-        }
         let insertionPoint = skipRemovingMessages(current.firstElementChild);
-        for (const nextChild of next.children) {
-            const messageId = nextChild.dataset.messageId;
-            const existing = currentById.get(messageId);
-            const message = existing instanceof HTMLElement && existing.isConnected ? existing
-                : insertionPoint?.isEqualNode(nextChild) ? insertionPoint : nextChild.cloneNode(true);
-            if (messageId) currentById.set(messageId, message);
+        for (const nextChild of nextChildren) {
+            const existing = currentById.get(nextChild.dataset.messageId);
+            let message = nextChild;
+            if (existing) {
+                // A new revision alone should not replace a message or reload its images.
+                syncRevisions(existing, nextChild);
+                if (existing.isEqualNode(nextChild)) message = existing;
+                else {
+                    existing.replaceWith(nextChild);
+                    if (insertionPoint === existing) insertionPoint = nextChild;
+                }
+            } else if (insertionPoint?.isEqualNode(nextChild)) message = insertionPoint;
             if (message !== insertionPoint) current.insertBefore(message, insertionPoint);
             insertionPoint = skipRemovingMessages(message.nextElementSibling);
         }
@@ -953,25 +915,9 @@ export class ChatController {
                 return;
             }
             const nextMessage = next.querySelector('[data-live-streaming-message-id]');
-            if (!(nextMessage instanceof HTMLElement)) return;
-            const messageId = nextMessage.dataset.liveStreamingMessageId;
-            const currentContent = Array.from(current.querySelectorAll('[data-streaming-message-id]')).find(
-                (item) => item instanceof HTMLElement && item.dataset.streamingMessageId === messageId,
-            );
-            if (!(currentContent instanceof HTMLElement)) {
+            if (nextMessage instanceof HTMLElement && !this.#messages.syncStreamingContent(nextMessage)) {
                 this.scheduleFullRefresh();
-                return;
             }
-            if (!nextMessage.dataset.liveStreamingText) return;
-            const currentMessage = currentContent.closest('[data-message-id]');
-            if (!(currentMessage instanceof HTMLElement)) {
-                this.scheduleFullRefresh();
-                return;
-            }
-            const messageList = byId('message-list');
-            const stickToBottom = this.#messages.isNearBottom(messageList);
-            this.#messages.syncStreamingContent(currentContent, nextMessage);
-            if (stickToBottom) this.#messages.scrollStreamingMessageUntilTop(messageList, currentMessage);
         } catch {
             // A full refresh on the next event safely heals transient failures.
         }

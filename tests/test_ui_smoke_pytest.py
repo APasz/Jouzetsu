@@ -257,28 +257,14 @@ def test_character_field_labels_use_a_fixed_vertical_rail() -> None:
     assert "transform: translate(-50%, -50%) rotate(-90deg);" in workspace_styles
 
 
-def test_chat_client_anchors_new_and_live_chats_to_bottom() -> None:
-    script: str = _chat_client_source()
-
-    assert "isNearBottom(messages, threshold = BOTTOM_THRESHOLD_PX)" in script
-    assert "scrollListToBottom(messages)" in script
-    assert "snapListToBottom(messages)" in script
-    assert "scrollStreamingMessageUntilTop(messages, message)" in script
-    assert "const scrollRoomBeforeMessageTop" in script
-    assert "const currentMessage = currentContent.closest('[data-message-id]');" in script
-    assert "if (stickToBottom) this.#messages.scrollStreamingMessageUntilTop(messageList, currentMessage);" in script
-    assert "if (!messages.restoreScrollAfterNavigation()) messages.scrollListToBottom(byId('message-list'));" in script
-
-
 def test_chat_client_follows_explicit_generation_actions_without_disrupting_passive_updates() -> None:
     script: str = _chat_client_source()
 
     assert "LATEST_MESSAGE_ACTION_PATTERN" in script
     assert "const generateImage = action === '/chat/generate-image';" in script
-    assert (
-        "const followLatest = action === '/chat/send' || generateImage || LATEST_MESSAGE_ACTION_PATTERN.test(action);"
-        in script
-    )
+    assert "const followLatest = action === '/chat/send'" in script
+    assert "action === '/messages/edit' && form.dataset.editingRole === 'user'" in script
+    assert "|| generateImage || LATEST_MESSAGE_ACTION_PATTERN.test(action)" in script
 
 
 def test_chat_client_ignores_stale_full_and_live_fragment_responses() -> None:
@@ -304,56 +290,6 @@ def test_chat_client_keeps_the_stop_generation_control_enabled() -> None:
     assert "primary.disabled = !isGenerating && (" in script
 
 
-def test_chat_client_settles_message_snaps_before_streaming_follows() -> None:
-    script: str = _chat_client_source()
-    streaming_scroll: int = script.index("scrollStreamingMessageUntilTop(messages, message)")
-
-    assert "snapListToBottom(messages)" in script
-    assert "#bottomSnapFrame = 0;" in script
-    assert "if (!messages.isConnected) return;" in script
-    assert script.index("this.#cancelBottomSnap();", streaming_scroll) < script.index(
-        "messages.scrollTop = nextScrollTop;", streaming_scroll
-    )
-
-
-def test_chat_client_preserves_message_scroll_when_generation_completion_replaces_the_composer() -> None:
-    script: str = _chat_client_source()
-
-    scroll_capture: int = script.index("const messageScrollTop = sameChat ? currentMessages.scrollTop : null;")
-    composer_replacement: int = script.index(
-        "this.#reconcileComposer(currentComposer, nextComposer, next.dataset.draftRevision);"
-    )
-    scroll_restore: int = script.index("this.#messages.restoreScroll(")
-
-    assert "const streamingMessageAnchor = sameChat" in script
-    assert "captureStreamingMessageAnchor(currentMessages)" in script
-    assert "streamingMessageAnchor," in script
-    assert "#restoreScrollPosition(messages, scrollTop, messageAnchor)" in script
-    assert "&& !streamingMessageAnchor" in script
-    assert "#recordScrollContainerPosition(messages, suppressBottomPinning = false)" in script
-    assert "!suppressBottomPinning" in script
-    assert scroll_capture < composer_replacement < scroll_restore
-
-
-def test_chat_client_cancels_stale_scroll_restoration_before_explicit_navigation() -> None:
-    script: str = _chat_client_source()
-
-    assert "#scrollRestoreFrame = 0;" in script
-    assert "this.#cancelScrollRestore();" in script
-    assert "window.cancelAnimationFrame(this.#scrollRestoreFrame);" in script
-
-
-def test_chat_client_keeps_a_pinned_message_list_at_bottom_when_its_viewport_resizes() -> None:
-    script: str = _chat_client_source()
-
-    assert "watchScrollContainer()" in script
-    assert "const ResizeObserverConstructor = window.ResizeObserver;" in script
-    assert "new ResizeObserverConstructor(() => {" in script
-    assert "this.#scrollContainerPinned && this.#scrollContainer === messages" in script
-    assert "messages.addEventListener('scroll', this.#handleScrollContainerScroll, { passive: true });" in script
-    assert "this.#messages.watchScrollContainer();" in script
-
-
 def test_chat_client_respects_reduced_motion_for_message_navigation() -> None:
     script: str = _chat_client_source()
 
@@ -364,7 +300,7 @@ def test_chat_client_respects_reduced_motion_for_message_navigation() -> None:
 def test_message_list_contains_overscroll_to_the_chat_surface() -> None:
     styles: str = _theme_styles()
 
-    message_list_styles: str = styles.split(".jouzetsu-messages {", maxsplit=1)[1].split("}", maxsplit=1)[0]
+    message_list_styles: str = styles.split(".jouzetsu-main-content {", maxsplit=1)[1].split("}", maxsplit=1)[0]
     assert "overscroll-behavior: contain;" in message_list_styles
 
 
@@ -379,7 +315,7 @@ def test_chat_client_continues_the_last_message_after_a_double_touch_swipe() -> 
     assert "#invokeContinue(message)" in script
     assert "document.addEventListener('touchstart'" in script
     assert "verticalDistance >= SWIPE_MIN_DISTANCE_PX" in script
-    assert "this.isNearBottom(messages, CONTINUE_SWIPE_BOTTOM_THRESHOLD_PX)" in script
+    assert "isNearBottom(messages, CONTINUE_SWIPE_BOTTOM_THRESHOLD_PX)" in script
     assert "#armContinueSwipe(control)" in script
     assert "control.classList.add('is-swipe-armed');" in script
     assert "if (this.#invokeContinue(message)) event.preventDefault();" in script
@@ -480,7 +416,6 @@ def test_streaming_feedback_uses_a_rail_scan_and_pending_indicator() -> None:
     assert ".jouzetsu-message:is(.is-streaming, .is-regenerating) .jouzetsu-message-surface::before" in styles
     assert "@keyframes jouzetsu-streaming-rail-scan" in styles
     assert ".jouzetsu-streaming-pending-dot" in styles
-    assert "message.querySelector('[data-streaming-pending]')" in script
     assert "form.dataset.composerGenerating !== 'true'" in script
 
 

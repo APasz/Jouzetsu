@@ -42,7 +42,7 @@ def _render_message(
     generating: bool = False,
     message_action_style: MessageActionStyle = MessageActionStyle.UNIFORM,
 ) -> str:
-    return str(
+    return repr(
         render_message(
             _chat_view(
                 Chat(id="chat-message-test", messages=messages),
@@ -219,6 +219,8 @@ def test_regeneration_keeps_the_original_visible_until_replacement_text(phase: R
     streaming_markup = repr(render_chat_fragment(replace(view, live_response=replacement)))
 
     assert 'class="jouzetsu-message is-assistant is-streaming"' in streaming_markup
+    assert 'data-replacement-id="original-reply"' in streaming_markup
+    assert 'data-streaming-message-id="replacement-reply"' in streaming_markup
     assert "is-regenerating" not in streaming_markup
     assert original.content not in streaming_markup
     assert replacement.content in streaming_markup
@@ -377,6 +379,7 @@ def test_streaming_message_exposes_its_unmodified_text_for_incremental_animation
         generating=True,
     )
 
+    assert 'id="streaming-message"' in markup
     assert 'data-streaming-message-id="assistant-stream"' in markup
     assert 'data-streaming-text="First words"' in markup
     assert "data-streaming-pending" not in markup
@@ -445,6 +448,7 @@ def test_editing_composer_marks_the_auto_sized_edit_mode() -> None:
     markup: str = str(render_composer(view, edit_message_id=editing_message.id, editing_message=editing_message))
 
     assert 'data-composer-mode="edit"' in markup
+    assert 'data-editing-role="user"' in markup
     assert 'data-testid="save-edit-button"' in markup
     assert 'title="Save edit (Shift+Enter / Cmd+Enter)"' in markup
     assert 'data-composer-input="true"' in markup

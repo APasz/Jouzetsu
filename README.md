@@ -233,6 +233,12 @@ The Thinking disclosure keeps its open/closed state while reasoning updates and
 resets when generation ends. Pending replies show pulsing dots. Regeneration
 keeps the existing reply visible with a rail pulse that reverses direction until
 replacement text starts streaming.
+
+Sending a message or saving an edit to a user message returns you to the
+bottom. A streaming reply scrolls up until its first line reaches the top of
+the chat. Scroll to the bottom to keep following new text, or scroll up to
+hold your place.
+
 Right-click a message on desktop, or press and hold it on a touchscreen, to open
 Copy, Message details, and Fork chat. Moving a touch cancels the long press so
 scrolling remains available.

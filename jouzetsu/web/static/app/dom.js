@@ -43,8 +43,9 @@ export const formatTimestamp = (value, fallback, includeDate) => {
         : `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${time}`;
 };
 
-export const localizeMessageUpdatedTimes = () => {
-    document.querySelectorAll('[data-message-updated-at]').forEach((timestamp) => {
+/** @param {ParentNode} root */
+export const localizeMessageUpdatedTimes = (root = document) => {
+    root.querySelectorAll('[data-message-updated-at]').forEach((timestamp) => {
         if (timestamp instanceof HTMLElement) {
             timestamp.textContent = formatTimestamp(timestamp.dataset.messageUpdatedAt, '', false);
         }

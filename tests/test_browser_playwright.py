@@ -64,7 +64,7 @@ _BROWSER_ACTION_TIMEOUT_MS: Final[float] = 5_000
 _LONG_MESSAGE: Final[str] = " ".join(
     "This deliberately long browser-test message keeps the transcript scrollable." for _ in range(20)
 )
-_STREAMING_RESPONSE: Final[str] = "\n\n".join((_LONG_MESSAGE, _LONG_MESSAGE, " ".join("extra" for _ in range(70))))
+_STREAMING_RESPONSE: Final[str] = "\n\n".join((_LONG_MESSAGE,) * 3)
 pytestmark = pytest.mark.browser
 
 
@@ -232,14 +232,166 @@ def test_message_scroll_stays_pinned_or_restores_its_position(
     assert restored["maximum"] - restored["top"] > 100
 
 
-def _pause_message_removals(page: Page) -> None:
-    """Expose live refreshes and hold removal animations for deterministic interaction checks."""
+@pytest.mark.parametrize("role", ("user", "assistant"))
+def test_saving_a_user_edit_returns_to_the_bottom(
+    browser_page: Page, browser_server: BrowserServer, role: Literal["user", "assistant"]
+) -> None:
+    message = browser_server.state.chats[0].add_message(role, "Original")
+    _seed_scrollable_transcript(browser_server)
+    _open_chat_page(browser_page)
+    browser_page.get_by_test_id(f"edit-message-{message.id}").click()
+    expect(browser_page.get_by_test_id("save-edit-button")).to_be_visible()
+    browser_page.get_by_test_id("message-input").fill("Revised")
+    _set_message_scroll_top(browser_page, 0)
+    browser_page.get_by_test_id("save-edit-button").click()
+    expect(browser_page.get_by_test_id("send-message-button")).to_be_visible()
+    _wait_for_message_text(browser_page, message.id, "Revised")
+    _wait_for_animation_frames(browser_page)
+
+    metrics = _scroll_metrics(browser_page)
+    expected = metrics["maximum"] if role == "user" else 0
+    assert abs(metrics["top"] - expected) <= _SCROLL_RESTORE_TOLERANCE_PX
+
+
+def _seed_gallery(server: BrowserServer, *, generated: bool) -> int:
+    _seed_scrollable_transcript(server)
+    images = tuple(
+        server.state.images.store(image_bytes(size=(540, 360), color=color), f"{color}.png")
+        for color in ("red", "green", "blue")
+    )
+    chat = server.state.chats[0]
+    if generated:
+        chat.messages.append(
+            Message(
+                role="assistant",
+                content="A gallery",
+                images=images,
+                attributions=(GenerationAttribution(ModelRef(new_backend_id(), "Ink"), "Studio", "Ink"),),
+            )
+        )
+    else:
+        chat.messages.extend(Message(role="user", content=image.name, images=(image,)) for image in images)
+    return len(images)
+
+
+def _wait_for_loaded_images(page: Page, count: int) -> None:
+    page.wait_for_function(
+        "count => [...document.querySelectorAll('#message-list img')].filter(img => img.naturalWidth).length === count",
+        arg=count,
+    )
+    _wait_for_animation_frames(page)
+
+
+@pytest.mark.parametrize("generated", [False, True])
+def test_delayed_gallery_images_follow_only_a_pinned_reader(
+    browser_page: Page, browser_server: BrowserServer, generated: bool
+) -> None:
+    image_count = _seed_gallery(browser_server, generated=generated)
+    pending: list[Route] = []
+    browser_page.route("**/images/*", lambda route: pending.append(route))
+    _open_chat_page(browser_page)
+    previous = _scroll_metrics(browser_page)
+    assert len(pending) == image_count
+    for index, route in enumerate(pending):
+        reading_history = index == image_count - 1
+        if reading_history:
+            _set_message_scroll_top(browser_page, previous["maximum"] / 2)
+        route.continue_()
+        _wait_for_loaded_images(browser_page, index + 1)
+        current = _scroll_metrics(browser_page)
+        assert current["maximum"] > previous["maximum"]
+        expected = previous["maximum"] / 2 if reading_history else current["maximum"]
+        assert abs(current["top"] - expected) <= _SCROLL_RESTORE_TOLERANCE_PX
+        previous = current
+
+
+@pytest.mark.parametrize("move_before_load", [False, True])
+def test_reload_restores_a_position_inside_a_late_gallery_unless_the_reader_moves(
+    browser_page: Page, browser_server: BrowserServer, move_before_load: bool
+) -> None:
+    image_count = _seed_gallery(browser_server, generated=True)
+    _open_chat_page(browser_page)
+    _wait_for_loaded_images(browser_page, image_count)
+    expected = _scroll_metrics(browser_page)["maximum"] - 200
+    _set_message_scroll_top(browser_page, expected)
+    pending: list[Route] = []
+    browser_page.route("**/images/*", lambda route: pending.append(route))
+    with browser_page.expect_response("**/fragments/chat?*") as response:
+        browser_page.reload()
+    _ = response.value.body()
+    _wait_for_animation_frames(browser_page)
+    unloaded = _scroll_metrics(browser_page)
+    assert unloaded["maximum"] < expected
+    if move_before_load:
+        expected = unloaded["maximum"] / 2
+        _set_message_scroll_top(browser_page, expected)
+    for route in pending:
+        route.continue_()
+    _wait_for_loaded_images(browser_page, image_count)
+    assert abs(_scroll_metrics(browser_page)["top"] - expected) <= _SCROLL_RESTORE_TOLERANCE_PX
+
+
+def _expose_event_source(page: Page) -> None:
+    """Allow a test to issue a refresh at a known point in a mutation."""
 
     page.add_init_script("""(() => {
         const EventSourceConstructor = window.EventSource;
         window.EventSource = class extends EventSourceConstructor {
             constructor(...args) { super(...args); window.testEventSource = this; }
         };
+    })();""")
+
+
+def _refresh_chat_from_event(page: Page, kind: Literal["full", "stream"] = "full") -> None:
+    path = "/fragments/chat/live" if kind == "stream" else "/fragments/chat"
+    with page.expect_response(f"**{path}?*") as refreshed:
+        page.evaluate(
+            """kind => window.testEventSource.dispatchEvent(
+                new MessageEvent('state', {data: JSON.stringify({kind})}),
+            )""",
+            kind,
+        )
+    assert refreshed.value.ok
+    _ = refreshed.value.body()
+    _wait_for_animation_frames(page)
+
+
+@pytest.mark.parametrize(("send_only", "scroll_during_refresh"), [(False, False), (True, False), (False, True)])
+@pytest.mark.usefixtures("response_gates")
+def test_live_refresh_overtaking_a_send_respects_the_latest_scroll(
+    browser_page: Page, browser_server: BrowserServer, send_only: bool, scroll_during_refresh: bool
+) -> None:
+    _seed_scrollable_transcript(browser_server)
+    _expose_event_source(browser_page)
+    _open_chat_page(browser_page)
+    browser_page.evaluate("window.testEventSource.close()")
+    _set_message_scroll_top(browser_page, 0)
+    browser_page.get_by_test_id("message-input").fill("New turn")
+    pending: list[Route] = []
+    browser_page.route("**/fragments/chat?*", lambda route: pending.append(route), times=1)
+    with browser_page.expect_request("**/fragments/chat?*"):
+        if send_only:
+            _send_only(browser_page)
+        else:
+            browser_page.get_by_test_id("send-message-button").click()
+    reading = _scroll_metrics(browser_page)["maximum"] / 2
+    if scroll_during_refresh:
+        _set_message_scroll_top(browser_page, reading)
+    _refresh_chat_from_event(browser_page)
+    expect(browser_page.get_by_test_id("message-list")).to_contain_text("New turn")
+    with browser_page.expect_response("**/fragments/chat?*"):
+        pending[0].continue_()
+    _wait_for_animation_frames(browser_page)
+    metrics = _scroll_metrics(browser_page)
+    expected = reading if scroll_during_refresh else metrics["maximum"]
+    assert abs(metrics["top"] - expected) <= _SCROLL_RESTORE_TOLERANCE_PX
+
+
+def _pause_message_removals(page: Page) -> None:
+    """Expose live refreshes and hold removal animations for deterministic interaction checks."""
+
+    _expose_event_source(page)
+    page.add_init_script("""(() => {
         const animate = Element.prototype.animate;
         Element.prototype.animate = function (...args) {
             const animation = animate.apply(this, args);
@@ -287,13 +439,7 @@ def test_message_deletion_fades_then_collapses_after_confirmation(
     expect(message).to_have_attribute("inert", "")
     expect(message).to_have_attribute("aria-hidden", "true")
     assert chat.find_message(deleted.id) is None
-    with browser_page.expect_response("**/fragments/chat?*") as refreshed:
-        browser_page.evaluate("""() => window.testEventSource.dispatchEvent(
-            new MessageEvent('state', {data: JSON.stringify({kind: 'full'})}),
-        )""")
-    assert refreshed.value.ok
-    _ = refreshed.value.body()
-    _wait_for_animation_frames(browser_page)
+    _refresh_chat_from_event(browser_page)
     assert message.evaluate("element => element.getAnimations().length") == 1
 
     message.evaluate("""element => {
@@ -527,6 +673,80 @@ def test_new_messages_snap_to_bottom_then_stream_to_top_on_narrow_viewport(
         assert abs(completed["message_top"] - manual_position["message_top"]) <= _SCROLL_RESTORE_TOLERANCE_PX
     finally:
         completion_gate.set()
+
+
+@pytest.mark.parametrize("follow_tail", [False, True])
+def test_regenerated_reply_keeps_the_readers_position_through_completion(
+    browser_page: Page, browser_server: BrowserServer, response_gates: ResponseGates, follow_tail: bool
+) -> None:
+    original_id = _seed_scrollable_transcript(browser_server)
+    browser_server.client.response_content = _STREAMING_RESPONSE
+    _open_chat_page(browser_page)
+    browser_page.get_by_test_id(f"regenerate-message-{original_id}").click()
+    expect(browser_page.locator("article.is-regenerating")).to_be_visible()
+    response_gates.first_token.set()
+    response_gates.response.set()
+    expect(browser_page.locator("article.is-streaming")).to_contain_text("deliberately long")
+    _wait_for_animation_frames(browser_page)
+    streaming = _message_position_metrics(browser_page, "article.is-streaming")
+    assert abs(streaming["message_top"]) <= _SCROLL_RESTORE_TOLERANCE_PX
+    assert streaming["gap"] > _MANUAL_SCROLL_OFFSET_PX
+    if follow_tail:
+        _set_message_scroll_top(browser_page, streaming["top"] + streaming["gap"])
+    _append_reply_chunk(browser_server, _LONG_MESSAGE)
+    response_gates.completion.set()
+    expect(browser_page.locator("article.is-streaming")).to_have_count(0)
+    _wait_for_animation_frames(browser_page)
+    completed = _message_position_metrics(browser_page, _message_selector(original_id))
+    assert abs(completed["gap"] if follow_tail else completed["message_top"]) <= _SCROLL_RESTORE_TOLERANCE_PX
+
+
+def _append_reply_chunk(server: BrowserServer, content: str) -> None:
+    """Publish another chunk while the browser test backend is paused at its completion gate."""
+    job = server.state.inference.job(server.state.chats[0].id)
+    assert job is not None
+    job.text_fragments.append(f"\n{content}")
+    job.publish_preview(job.text)
+
+
+def test_scrolling_to_the_bottom_follows_the_stream_until_scrolling_up(
+    browser_page: Page, browser_server: BrowserServer, response_gates: ResponseGates
+) -> None:
+    _seed_scrollable_transcript(browser_server)
+    browser_server.client.response_content = _STREAMING_RESPONSE
+    _expose_event_source(browser_page)
+    _open_chat_page(browser_page)
+    browser_page.get_by_test_id("message-input").fill("Keep writing")
+    browser_page.get_by_test_id("send-message-button").click()
+    expect(browser_page.locator("[data-streaming-pending]")).to_be_visible()
+    # Finish the send refresh before issuing events that can coalesce with it.
+    _refresh_chat_from_event(browser_page)
+    response_gates.first_token.set()
+    response_gates.response.set()
+    expect(browser_page.locator("article.is-streaming")).to_contain_text("deliberately long")
+    _wait_for_animation_frames(browser_page)
+    initial = _scroll_metrics(browser_page)
+    assert initial["maximum"] > initial["top"] + _MANUAL_SCROLL_OFFSET_PX
+    browser_page.locator("article.is-streaming p").first.evaluate("p => getSelection().selectAllChildren(p)")
+    _refresh_chat_from_event(browser_page, "stream")
+    assert "deliberately long" in browser_page.evaluate("getSelection().toString()")
+
+    _set_message_scroll_top(browser_page, initial["maximum"])
+    _append_reply_chunk(browser_server, _LONG_MESSAGE)
+    _refresh_chat_from_event(browser_page, "stream")
+    followed = _scroll_metrics(browser_page)
+    assert followed["maximum"] > initial["maximum"]
+    assert followed["maximum"] - followed["top"] <= _SCROLL_RESTORE_TOLERANCE_PX
+
+    reading = followed["top"] - _MANUAL_SCROLL_OFFSET_PX
+    _set_message_scroll_top(browser_page, reading)
+    _append_reply_chunk(browser_server, _LONG_MESSAGE)
+    _refresh_chat_from_event(browser_page, "stream")
+    assert abs(_scroll_metrics(browser_page)["top"] - reading) <= _SCROLL_RESTORE_TOLERANCE_PX
+    response_gates.completion.set()
+    expect(browser_page.locator("article.is-streaming")).to_have_count(0)
+    _wait_for_animation_frames(browser_page)
+    assert abs(_scroll_metrics(browser_page)["top"] - reading) <= _SCROLL_RESTORE_TOLERANCE_PX
 
 
 @pytest.mark.parametrize("continuation", (False, True))
@@ -1046,6 +1266,46 @@ def test_thinking_disclosure_stays_open_through_reasoning_and_draft_refreshes(
         gate.set()
 
 
+@pytest.mark.parametrize("last_chunk_at_completion", [False, True])
+def test_stream_resumes_following_after_thinking_closes(
+    browser_page: Page, browser_server: BrowserServer, response_gates: ResponseGates, last_chunk_at_completion: bool
+) -> None:
+    """The partial reply fits only with Thinking closed. More text should bring it back to the top."""
+
+    _seed_scrollable_transcript(browser_server)
+    browser_server.client.response_reasoning = _LONG_MESSAGE
+    browser_server.client.response_content = "\n".join(f"Line {index}" for index in range(20))
+    _expose_event_source(browser_page)
+    _open_chat_page(browser_page)
+    browser_page.get_by_test_id("message-input").fill("A long answer please")
+    browser_page.get_by_test_id("send-message-button").click()
+    response_gates.first_token.set()
+    summary = browser_page.get_by_test_id("generation-reasoning").locator("summary")
+    summary.click()
+    _wait_for_animation_frames(browser_page)
+    response_gates.response.set()
+    reply = "article.is-streaming"
+    expect(browser_page.locator(reply)).to_contain_text("Line 19")
+    _wait_for_animation_frames(browser_page)
+    assert abs(_message_position_metrics(browser_page, reply)["message_top"]) <= _SCROLL_RESTORE_TOLERANCE_PX
+
+    summary.click()
+    _wait_for_animation_frames(browser_page)
+    assert _message_position_metrics(browser_page, reply)["message_top"] > _MANUAL_SCROLL_OFFSET_PX
+    _append_reply_chunk(browser_server, _STREAMING_RESPONSE)
+    if not last_chunk_at_completion:
+        _refresh_chat_from_event(browser_page, "stream")
+        expect(browser_page.locator(reply)).to_contain_text("deliberately long")
+        assert abs(_message_position_metrics(browser_page, reply)["message_top"]) <= _SCROLL_RESTORE_TOLERANCE_PX
+
+    response_gates.completion.set()
+    expect(browser_page.locator(reply)).to_have_count(0)
+    expect(browser_page.locator("article.is-assistant:last-child")).to_contain_text("deliberately long")
+    _wait_for_animation_frames(browser_page)
+    completed = _message_position_metrics(browser_page, "article.is-assistant:last-child")
+    assert abs(completed["message_top"]) <= _SCROLL_RESTORE_TOLERANCE_PX
+
+
 @pytest.mark.parametrize("stop_generation", [False, True])
 def test_thinking_disclosure_resets_when_generation_ends(
     browser_page: Page, browser_server: BrowserServer, stop_generation: bool
@@ -1164,6 +1424,7 @@ def test_fragment_replacement_reconciles_unchanged_messages(browser_page: Page, 
             ).find((message) => message.dataset.messageId === stableId);
             window.__browserTestMessageList = messageList;
             window.__browserTestStableMessage = stableMessage;
+            window.stableTime = stableMessage.querySelector('[data-message-updated-at]').firstChild;
             return Boolean(messageList && stableMessage);
         }""",
         stable.id,
@@ -1181,11 +1442,14 @@ def test_fragment_replacement_reconciles_unchanged_messages(browser_page: Page, 
             return {
                 messageList: document.getElementById('message-list') === window.__browserTestMessageList,
                 stableMessage: stableMessage === window.__browserTestStableMessage,
+                timestamp: stableMessage.querySelector('[data-message-updated-at]').firstChild === window.stableTime,
             };
         }""",
         stable.id,
     )
-    assert identities_retained == {"messageList": True, "stableMessage": True}
+    assert identities_retained == {"messageList": True, "stableMessage": True, "timestamp": True}
+    action = browser_page.get_by_test_id(f"delete-message-{stable.id}").locator("..")
+    expect(action.locator('input[name="revision"]')).to_have_value(str(browser_server.state.chats[0].revision))
 
 
 def _open_chat_page(page: Page) -> None:
@@ -4762,33 +5026,33 @@ def test_lost_send_response_can_retry_the_same_submission(
     assert not browser_server.client.requests
 
 
+@pytest.mark.parametrize("pinned", [False, True])
 def test_chat_history_and_reload_restore_browser_scroll_positions(
-    browser_page: Page, browser_server: BrowserServer
+    browser_page: Page, browser_server: BrowserServer, pinned: bool
 ) -> None:
     _seed_scrollable_transcript(browser_server)
     _open_chat_page(browser_page)
     first_url = browser_page.url
+    first_id = browser_server.state.chats[0].id
     _create_chat_in_background(browser_page)
     second = browser_server.state.chats[0]
-    expected_top = _scroll_metrics(browser_page)["maximum"] * 0.3
+    maximum = _scroll_metrics(browser_page)["maximum"]
+    expected_top = maximum if pinned else maximum * 0.3
     _set_message_scroll_top(browser_page, expected_top)
     browser_page.get_by_test_id("open-nav-button").click()
     browser_page.locator(f'a[href="/chats/{second.id}"]').click()
-    browser_page.wait_for_function(
-        "id => document.getElementById('chat-fragment').dataset.chatId === id",
-        arg=second.id,
-    )
-    browser_page.go_back()
-    expect(browser_page).to_have_url(first_url)
-    browser_page.wait_for_function(
-        "top => Math.abs(document.getElementById('message-list').scrollTop - top) <= 2",
-        arg=expected_top,
-    )
-    browser_page.reload()
-    browser_page.wait_for_function(
-        "top => Math.abs(document.getElementById('message-list').scrollTop - top) <= 2",
-        arg=expected_top,
-    )
+    fragment = browser_page.locator("#chat-fragment")
+    expect(fragment).to_have_attribute("data-chat-id", second.id)
+    browser_page.set_viewport_size({"width": 390, "height": 720})
+    for navigate in (browser_page.go_back, browser_page.reload):
+        navigate()
+        expect(browser_page).to_have_url(first_url)
+        expect(fragment).to_have_attribute("data-chat-id", first_id)
+        _wait_for_animation_frames(browser_page)
+        metrics = _scroll_metrics(browser_page)
+        assert metrics["maximum"] > maximum
+        expected = metrics["maximum"] if pinned else expected_top
+        assert abs(metrics["top"] - expected) <= _SCROLL_RESTORE_TOLERANCE_PX
 
 
 def test_appearance_changes_refresh_another_browsers_styles(

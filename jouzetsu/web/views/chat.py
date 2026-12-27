@@ -795,7 +795,9 @@ def render_chat_fragment(
             ),
             Main(
                 render_message_list(view, editing_message_id=edit_message_id),
+                id="message-list",
                 cls="jouzetsu-main-content",
+                data_testid="message-list",
             ),
             render_composer(view, edit_message_id=edit_message_id, editing_message=editing_message),
             id="chat-fragment",
@@ -943,9 +945,7 @@ def render_message_list(view: ChatView, *, editing_message_id: str) -> HTML:
         )
         if view.save_failed
         else None,
-        id="message-list",
         cls="jouzetsu-messages",
-        data_testid="message-list",
     )
 
 
@@ -1127,8 +1127,11 @@ def render_message(view: ChatView, messages: list[Message], index: int, *, editi
             ),
             cls="jouzetsu-message-surface",
         ),
+        id="streaming-message" if is_streaming else None,
         cls=" ".join(classes),
         data_message_id=message.id,
+        data_replacement_id=view.replacement_id if is_streaming else None,
+        data_generated_image="true" if message.is_generated_image else None,
     )
 
 
@@ -1314,6 +1317,7 @@ def render_composer(view: ChatView, *, edit_message_id: str, editing_message: Me
             data_chat_id=view.chat.id,
             data_composer_generating="true" if generating else "false",
             data_composer_mode="edit" if editing else "compose",
+            data_editing_role=editing_message.role if editing_message else None,
             data_has_images="true" if has_images else "false",
             data_generation_blocked="false",
             data_chat_mutation="true",
