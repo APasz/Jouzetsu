@@ -183,7 +183,10 @@ export const startApplication = () => {
             const dialog = byId(dialogTarget.dataset.dialogOpen || '');
             if (dialog instanceof HTMLDialogElement && !dialog.open) {
                 panels.close({ restoreFocus: false, refresh: false });
-                if (dialog.hasAttribute('data-image-dialog')) prepareWorkflowControls(dialog);
+                if (dialog.hasAttribute('data-image-dialog')) {
+                    prepareWorkflowControls(dialog);
+                    showWorkflowControls(dialog);
+                }
                 dialog.showModal();
             }
             return;
@@ -448,7 +451,7 @@ export const startApplication = () => {
         }
         panels.removeTransientParameters();
         const feedback = dialog.querySelector('.jouzetsu-dialog-feedback');
-        if (feedback instanceof HTMLElement && feedback.textContent) {
+        if (feedback instanceof HTMLElement && !feedback.hidden && feedback.textContent) {
             notices.announce(feedback.textContent, feedback.classList.contains('is-error'));
         }
     }, true);

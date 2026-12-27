@@ -252,8 +252,21 @@
     min-width: 0;
 }
 
-[data-workflow-controls][hidden] ~ .jouzetsu-dialog-actions [data-reset-workflow] {
+[data-image-dialog]:has([data-workflow-controls][hidden]) [data-reset-workflow] {
     display: none;
+}
+
+[data-memory-actions],
+[data-memory-actions] > [data-memory-backend] {
+    display: contents;
+}
+
+[data-memory-actions] .jouzetsu-dialog-feedback {
+    flex: 1 0 100%;
+}
+
+[data-memory-actions] form {
+    margin-right: auto;
 }
 
 .jouzetsu-workflow-fields .jouzetsu-field:has([name="parameter.seed"]) {
@@ -464,6 +477,13 @@
     font-size: 16px;
     line-height: 1.4;
     overscroll-behavior: contain;
+}
+
+@media (pointer: coarse) {
+    /* Chrome checks the textarea host for keyboard image support. Its inner editor stays plain text. */
+    .jouzetsu-message-input[data-draft-sync] {
+        -webkit-user-modify: read-write;
+    }
 }
 
 .jouzetsu-composer.is-resized .jouzetsu-message-input {

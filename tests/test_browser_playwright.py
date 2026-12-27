@@ -32,7 +32,7 @@ from playwright.sync_api import (
 )
 
 from jouzetsu.backend_codec import backend_fingerprint
-from jouzetsu.backend_models import GenerationAttribution, ModelRef, RegisteredModel, new_backend_id
+from jouzetsu.backend_models import BackendConfig, GenerationAttribution, ModelRef, RegisteredModel, new_backend_id
 from jouzetsu.backend_protocol import BackendError, BackendErrorCategory, ModelDownloads
 from jouzetsu.config import (
     CONTINUE_PROMPT_CONTENT,
@@ -430,8 +430,10 @@ def test_fullscreen_viewer_stays_in_one_message_and_downloads_the_selected_origi
     expect(image).to_have_attribute("alt", "red.png")
     page.keyboard.press("ArrowLeft")
     expect(image).to_have_attribute("alt", "blue.png")
+    download = viewer.get_by_role("link", name="Download")
+    expect(download.locator('svg use[href$="#download"]')).to_be_visible()
     with page.expect_download() as saved:
-        viewer.get_by_role("link", name="Download").click()
+        download.click()
     assert saved.value.suggested_filename == result.images[-1].name
     assert saved.value.path().read_bytes() == browser_server.state.images.path_for(result.images[-1]).read_bytes()
     page.keyboard.press("Escape")
@@ -446,7 +448,7 @@ def test_fullscreen_viewer_stays_in_one_message_and_downloads_the_selected_origi
     _refresh_chat_from_event(page)
     expect(image).to_have_attribute("alt", upload.images[0].name)
     with page.expect_download() as renamed:
-        viewer.get_by_role("link", name="Download").click()
+        download.click()
     assert renamed.value.suggested_filename == upload.images[0].name
     upload.images = result.images[1:]
     _refresh_chat_from_event(page)
@@ -471,11 +473,15 @@ def test_viewer_confirms_and_deletes_only_the_selected_image(
     remove.tap()
     expect(viewer.get_by_role("img")).to_have_attribute("alt", selected.name)
     expect(tiles).to_have_count(3)
+    viewer.get_by_role("button", name="Zoom in").tap()
     page.once("dialog", lambda dialog: dialog.accept())
     with page.expect_response("**/images/*/*/delete") as response:
         remove.tap()
     assert response.value.ok
-    expect(viewer).to_be_hidden()
+    expect(viewer.get_by_role("img")).to_have_attribute("alt", last.name)
+    expect(viewer.locator("[data-viewer-position]")).to_have_text("2 / 2")
+    expect(viewer.get_by_role("button", name="Fit to screen")).to_be_disabled()
+    expect(viewer.get_by_role("link", name="Download")).to_have_attribute("download", last.name)
     expect(tiles).to_have_count(2)
     assert message.images == (first, last)
     assert not state.images.path_for(selected).exists()
@@ -485,11 +491,56 @@ def test_viewer_confirms_and_deletes_only_the_selected_image(
     assert state.storage.load_all()[0].messages[-1].images == message.images
 
 
+def test_viewer_wraps_after_deleting_the_last_tile_and_closes_when_empty(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    _seed_gallery(browser_server, generated=True)
+    page = browser_page
+    message = browser_server.state.chats[0].messages[-1]
+    first, second, _ = message.images
+    _open_chat_page(page)
+    page.locator(_message_selector(message.id)).get_by_role("link").last.click()
+    viewer = page.get_by_role("dialog", name="Image viewer")
+    remove = viewer.get_by_role("button", name="Delete image")
+    page.on("dialog", lambda dialog: dialog.accept())
+    for remaining, image in ((2, first), (1, second)):
+        remove.click()
+        expect(viewer.get_by_role("img")).to_have_attribute("alt", image.name)
+        expect(viewer.locator("[data-viewer-position]")).to_have_text(f"1 / {remaining}")
+    expect(viewer.get_by_role("button", name="Next image")).to_be_hidden()
+    remove.click()
+    expect(viewer).to_be_hidden()
+    assert not message.images
+
+
+def test_deleting_the_first_of_two_identical_images_resets_zoom_for_the_next_copy(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    page = browser_page
+    image = browser_server.state.images.store(image_bytes(), "copy.png")
+    message = browser_server.state.chats[0].add_message("user", "Two copies")
+    message.images = (image, image)
+    _open_chat_page(page)
+    tile = page.locator(_message_selector(message.id)).get_by_role("link").first
+    tile.click()
+    viewer = page.get_by_role("dialog", name="Image viewer")
+    viewer.get_by_role("button", name="Zoom in").click()
+    page.once("dialog", lambda dialog: dialog.accept())
+    viewer.get_by_role("button", name="Delete image").click()
+    expect(viewer.locator("[data-viewer-position]")).to_have_text("1 / 1")
+    expect(viewer.get_by_role("button", name="Fit to screen")).to_be_disabled()
+    expect(viewer.get_by_role("link", name="Download")).to_be_visible()
+    expect(viewer.get_by_text("The shared file is still in use.", exact=False)).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(tile).to_be_focused()
+
+
+@pytest.mark.parametrize("same_message", [True, False])
 @pytest.mark.parametrize("accepted", [True, False])
 def test_late_delete_response_does_not_close_or_report_errors_in_a_reopened_viewer(
-    browser_page: Page, browser_server: BrowserServer, accepted: bool
+    browser_page: Page, browser_server: BrowserServer, accepted: bool, same_message: bool
 ) -> None:
-    _seed_gallery(browser_server, generated=False)
+    _seed_gallery(browser_server, generated=same_message)
     page = browser_page
     _open_chat_page(page)
     tiles = page.locator(".jouzetsu-image-grid a")
@@ -503,12 +554,16 @@ def test_late_delete_response_does_not_close_or_report_errors_in_a_reopened_view
     page.keyboard.press("Escape")
     tiles.nth(1).click()
     expect(viewer.get_by_role("img")).to_have_attribute("alt", "green.png")
+    viewer.get_by_role("button", name="Zoom in").click()
     if accepted:
         pending[0].continue_()
     else:
         pending[0].fulfill(status=409, body="Outdated image")
     page.wait_for_function("() => !document.querySelector('#image-viewer form[aria-busy]')")
     expect(viewer.get_by_role("img")).to_have_attribute("alt", "green.png")
+    expect(viewer.get_by_role("button", name="Fit to screen")).to_be_enabled()
+    if same_message and accepted:
+        expect(viewer.locator("[data-viewer-position]")).to_have_text("1 / 2")
     expect(viewer.get_by_role("alert")).to_have_count(0)
     expect(viewer.get_by_role("button", name="Delete image")).to_be_enabled()
 
@@ -1192,6 +1247,40 @@ def _open_vision_chat(page: Page) -> None:
     page.goto("/chats")
 
 
+def test_mobile_keyboard_paste_attaches_an_unnamed_image_without_disturbing_the_draft(
+    touch_browser_page: Page, browser_server: BrowserServer
+) -> None:
+    page = touch_browser_page
+    page.add_init_script("Object.defineProperty(navigator, 'clipboard', {value: undefined})")
+    _open_chat_page(page)
+    field = page.get_by_test_id("message-input")
+    expect(field).to_have_css("-webkit-user-modify", "read-write")
+    caption = "Desribe this\nimage"
+    field.fill(caption)
+    data = image_bytes(format="JPEG")
+    assert field.evaluate(
+        """(field, bytes) => {
+            field.setSelectionRange(3, 3);
+            const clipboardData = new DataTransfer();
+            clipboardData.items.add(new File([new Uint8Array(bytes)], '', {type: 'image/jpeg'}));
+            const paste = new ClipboardEvent('paste', {bubbles: true, cancelable: true, clipboardData});
+            return !field.dispatchEvent(paste);
+        }""",
+        list(data),
+    )
+    expect(page.get_by_test_id("remove-draft-image")).to_have_accessible_name("Remove image.jpeg")
+    expect(field).to_be_focused()
+    expect(field).to_have_value(caption)
+    expect(field).to_have_js_property("selectionStart", 3)
+    page.keyboard.insert_text("c")
+    _send_only(page)
+    expect(page.locator(_MESSAGE_SELECTOR)).to_have_count(1)
+    message = browser_server.state.chats[0].messages[0]
+    assert message.content == "Describe this\nimage"
+    (attached,) = message.images
+    assert browser_server.state.images.path_for(attached).read_bytes() == data
+
+
 def test_uploads_keep_send_disabled_through_fragment_refreshes(
     browser_page: Page,
     browser_server: BrowserServer,
@@ -1286,15 +1375,18 @@ def test_cancel_edit_returns_to_the_chat_and_preserves_the_unsent_draft(
     message = chat.add_message("user", "Original message")
     _ = chat.add_message("assistant", "Original reply")
     _open_chat_page(browser_page)
-    browser_page.get_by_test_id("message-input").fill("Unsent draft")
+    field = browser_page.get_by_test_id("message-input")
+    expect(field).to_have_js_property("spellcheck", False)
+    field.fill("Unsent draft")
     browser_page.get_by_test_id(f"edit-message-{message.id}").click()
     expect(browser_page.get_by_role("textbox", name="Edit message", exact=True)).to_have_value("Original message")
-    browser_page.get_by_test_id("message-input").fill("Discard this edit")
+    expect(field).to_have_js_property("spellcheck", False)
+    field.fill("Discard this edit")
     browser_page.get_by_test_id("cancel-edit-button").click()
     expect(browser_page).to_have_url(f"{browser_server.base_url}/chats/{chat.id}")
-    expect(browser_page.get_by_test_id("message-input")).to_have_value("Unsent draft")
+    expect(field).to_have_value("Unsent draft")
     browser_page.reload()
-    expect(browser_page.get_by_test_id("message-input")).to_have_value("Unsent draft")
+    expect(field).to_have_value("Unsent draft")
     assert message.content == "Original message"
 
 
@@ -2251,6 +2343,99 @@ def _open_image_prompt(
     return dialog, dialog.get_by_role("combobox", name="Workflow"), prompt
 
 
+def _configure_comfyui_backend(browser_server: BrowserServer) -> BackendConfig:
+    from jouzetsu.backend_models import BackendKind
+
+    config = browser_server.state.config
+    studio = replace(config.backends.backends[0], kind=BackendKind.COMFYUI, name="Studio")
+    config.backends = replace(config.backends, backends=(studio,), default_backend_id=None)
+    return studio
+
+
+def test_free_vram_targets_the_selected_workflow_without_submitting_the_prompt(
+    touch_browser_page: Page, browser_server: BrowserServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = touch_browser_page
+    studio = _configure_comfyui_backend(browser_server)
+    other = replace(studio, id=new_backend_id(), name="Other")
+    release = AsyncMock(side_effect=[ValueError("ComfyUI is busy"), None])
+    monkeypatch.setattr(browser_server.client, "free_memory", release, raising=False)
+    choices = tuple(
+        ModelChoice(
+            workflow_key(backend.id, "Ink"),
+            f"{backend.name} / Ink",
+            workflow_parameters=(SEED_PARAMETER,),
+            memory_release_backend=backend,
+        )
+        for backend in (other, studio)
+    )
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=choices) as available:
+        _expose_event_source(page)
+        _open_chat_page(page)
+        dialog, workflow, prompt = _open_image_prompt(page)
+        free = dialog.get_by_role("button", name="Free VRAM")
+        page.once("dialog", lambda confirmation: confirmation.dismiss())
+        free.tap()
+        release.assert_not_awaited()
+        _ = workflow.select_option(choices[1].key)
+        page.on("dialog", lambda confirmation: confirmation.accept())
+        free.tap()
+        expect(dialog.get_by_role("alert")).to_have_text("ComfyUI is busy")
+        release.assert_awaited_once()
+        prompt.fill("Keep my prompt")
+        seed = dialog.get_by_role("spinbutton", name="Seed")
+        seed.fill("123")
+        with page.expect_request(f"**/settings/backends/{studio.id}/free-memory") as request:
+            free.tap()
+        assert "prompt=" not in (request.value.post_data or "")
+        expect(dialog.get_by_role("status")).to_have_text("VRAM release requested")
+        assert release.await_count == 2
+        expect(prompt).to_have_value("Keep my prompt")
+        expect(seed).to_have_value("123")
+        expect(workflow).to_have_value(choices[1].key)
+        expect(free).to_be_enabled()
+        assert dialog.evaluate("d => d.scrollWidth === d.clientWidth")
+        available.return_value = choices[1:]
+        _refresh_chat_from_event(page)
+        expect(dialog.get_by_role("status")).to_have_text("VRAM release requested")
+        available.return_value = choices[:1]
+        _refresh_chat_from_event(page)
+        expect(workflow).to_have_value("")
+        expect(free).to_be_hidden()
+        assert not browser_server.state.chats[0].messages
+
+
+def test_free_vram_preserves_pending_image_draft_retry(
+    browser_page: Page, browser_server: BrowserServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jouzetsu.backend_protocol import ModelDiscovery
+
+    page = browser_page
+    backend = _configure_comfyui_backend(browser_server)
+    monkeypatch.setattr(browser_server.client, "free_memory", AsyncMock(), raising=False)
+    discovery = ModelDiscovery(True, browser_server.client.descriptors)
+    with patch.object(browser_server.state.inference, "discovery", return_value=discovery):
+        _expose_event_source(page)
+        _open_chat_page(page)
+        dialog, _, prompt = _open_image_prompt(page)
+        pending: list[Route] = []
+        page.route(f"**/settings/backends/{backend.id}/free-memory", lambda route: pending.append(route))
+        page.once("dialog", lambda confirmation: confirmation.accept())
+        dialog.get_by_role("button", name="Free VRAM").click()
+        _refresh_chat_from_event(page)
+        expect(dialog.get_by_role("button", name="Requesting…")).to_be_disabled()
+        page.route("**/chat/image-draft", lambda route: route.fulfill(status=503), times=1)
+        prompt.fill("Recover this")
+        retry = dialog.get_by_role("button", name="Retry", exact=True)
+        expect(retry).to_be_visible()
+        pending[0].continue_()
+        expect(dialog.get_by_role("status")).to_have_text("VRAM release requested")
+        retry.click()
+        expect(retry).to_be_hidden()
+        draft = browser_server.state.chats[0].image_draft
+        assert draft and draft.prompt == "Recover this"
+
+
 def test_image_draft_syncs_without_generation_and_survives_reload(
     browser_page: Page, browser_server: BrowserServer, chromium_browser: Browser
 ) -> None:
@@ -2981,12 +3166,9 @@ def test_lmstudio_responses_transport_can_be_selected_and_saved(
 def test_comfyui_queue_refreshes_only_while_visible(
     browser_page: Page, browser_server: BrowserServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from jouzetsu.backend_models import BackendKind
     from jouzetsu.backend_protocol import QueueJob
 
-    config = browser_server.state.config
-    backend = replace(config.backends.backends[0], kind=BackendKind.COMFYUI)
-    config.backends = replace(config.backends, backends=(backend,), default_backend_id=None)
+    _configure_comfyui_backend(browser_server)
     jobs = AsyncMock(
         return_value=(
             QueueJob("external", running=True, priority=0, submitted_at=1700000000),

@@ -63,6 +63,7 @@ class ModelChoice:
     capabilities: ModelCapabilities | None = None
     availability: ModelAvailability = ModelAvailability.UNKNOWN
     workflow_parameters: tuple[WorkflowParameter, ...] = ()
+    memory_release_backend: BackendConfig | None = None
 
 
 def model_label(model: RegisteredModel) -> str:

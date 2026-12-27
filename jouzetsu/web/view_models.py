@@ -30,11 +30,13 @@ def _image_workflows(state: AppState) -> tuple[ModelChoice, ...]:
         if discovery is None:
             continue
         available = {model.key for model in discovery.models}
+        release_backend = backend if state.inference.supports_memory_release(backend.id) else None
         choices.extend(
             ModelChoice(
                 workflow_key(backend.id, model.descriptor.key),
                 f"{backend.name} / {model_label(model)}",
                 workflow_parameters=discovery.workflow_parameters.get(model.descriptor.key, ()),
+                memory_release_backend=release_backend,
             )
             for model in backend.models
             if model.descriptor.key in available

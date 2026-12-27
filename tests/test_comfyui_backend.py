@@ -290,6 +290,7 @@ def test_image_web_request_preserves_draft_and_text_profile(tmp_path: Path) -> N
                 async with _client(web_app) as client:
                     page = await client.get(f"/chats/{chat.id}")
                     assert "Generate image" in page.text and "Studio / Sketch: ink" in page.text
+                    assert f"/settings/backends/{workflow.backend_id}/free-memory" in page.text
                     form = {
                         "chat_id": chat.id,
                         "revision": str(chat.revision),

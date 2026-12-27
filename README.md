@@ -82,15 +82,21 @@ user message in later requests, regeneration, continuations. User attachments re
 switching to a text-only model blocks generation until a compatible model is
 selected. Editing a caption preserves its images.
 
+On Android, tap the message box and select an image from Gboard's clipboard.
+Chrome needs **Enable IME media insertion** for keyboard images. If Gboard
+rejects the paste, check `chrome://flags/#enable-android-media-insertion`
+or use **+ → Add images**.
+
 Uploaded and generated images share a grid of square, centre-cropped previews.
 Select a preview to see the uncropped original in a full-screen viewer.
 Swipe or use the arrow keys to cycle through that message's images.
 Tap, pinch, scroll or use **+** and **−** to zoom, then drag to pan.
 **Fit** resets the view. **Download** saves the selected original.
 The trash button beside **Download** asks for confirmation before removing
-the selected image from that message. Deleting the last image keeps the
-caption or removes an empty message. For generated images, the prompt then
-becomes a normal assistant message included in future requests.
+the selected image from that message. The viewer advances to the next image,
+wrapping to the first if needed. Deleting the only remaining image closes the
+viewer and keeps the caption or removes an empty message. For generated images,
+the prompt then becomes a normal assistant message included in future requests.
 Press **Esc** or use **Close** to return to the conversation.
 
 Originals and small previews live in `data/images/`. Identical uploads and
@@ -191,8 +197,9 @@ Jobs still waiting locally in Jouzetsu appear once submitted to ComfyUI.
 
 **Stop** cancels just the selected job. Unloading is manual. If your chat
 model occupies most of the GPU, unload it before generating an image.
-Afterwards, **Backends → ComfyUI → Free VRAM** requests that the idle
-server release all cached models, including those used by other clients.
+Use **Free VRAM** in **Generate image** for the selected workflow's server
+or under **Backends → ComfyUI**. This asks the idle server to release all
+cached models, including those used by other clients.
 The next generation loads the models again.
 
 #### Workflow controls

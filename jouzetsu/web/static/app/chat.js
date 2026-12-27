@@ -10,7 +10,7 @@ import { addCsrfToken, liveFormBody, preservePasswordVisibility, randomIdentifie
 import { synchronizeBackendControls } from './backends.js';
 import { synchronizeModelPickers } from './model-picker.js';
 import { COMPOSER_MENU_SELECTOR } from './composer.js';
-import { imageWorkflow, prepareWorkflowControls, showWorkflowControls } from './images.js';
+import { imageForm, imageWorkflow, prepareWorkflowControls, showWorkflowControls } from './images.js';
 
 const FULL_REFRESH = 'full';
 const COMPOSER_REFRESH = 'composer';
@@ -55,11 +55,24 @@ const syncRevisions = (current, next) => {
     }
 };
 
+const syncMemoryActions = (actions, next) => {
+    // Retain focus, pending requests and feedback for each unchanged server.
+    if (!actions.childElementCount && !next.childElementCount) return;
+    const fingerprint = (group) => group.querySelector('[name="backend_fingerprint"]').value;
+    const incoming = new Map(Array.from(next.children, group => [fingerprint(group), group]));
+    for (const group of Array.from(actions.children)) {
+        if (!incoming.delete(fingerprint(group))) group.remove();
+    }
+    for (const group of incoming.values()) actions.append(group);
+};
+
 const syncImageDialog = (dialog, next, dirty) => {
     // Another client can start a job or remove the selected workflow while the prompt is being typed.
     const select = dialog.querySelector('select[name="workflow"]');
     const choices = next?.querySelector('select[name="workflow"]');
-    dialog.querySelector('button[type="submit"]').disabled = next?.querySelector('button[type="submit"]').disabled ?? true;
+    dialog.querySelector('[data-generate-image]').disabled = next?.querySelector('[data-generate-image]').disabled ?? true;
+    const actions = dialog.querySelector('[data-memory-actions]');
+    actions.hidden = !choices;
     if (!choices) return;
     syncRevisions(dialog, next);
     const revision = Number(dialog.dataset.imageDraftRevision);
@@ -83,6 +96,7 @@ const syncImageDialog = (dialog, next, dirty) => {
             select.value = '';
         }
     }
+    syncMemoryActions(actions, next.querySelector('[data-memory-actions]'));
     const controls = dialog.querySelector('[data-workflow-controls]');
     const updated = next.querySelector('[data-workflow-controls]');
     prepareWorkflowControls(updated);
@@ -236,9 +250,11 @@ export class ChatController {
 
     #handleDeletedChat(current, requestId) {
         if (!current.isConnected || requestId !== this.#latestFullRefreshRequest) return;
-        const form = current.querySelector('[data-image-dialog][open] form');
+        const dialog = current.querySelector('[data-image-dialog][open]');
+        const form = imageForm(dialog);
         if (form?.elements.namedItem('prompt')?.value) {
-            form.querySelector('button[type="submit"]').disabled = true;
+            dialog.querySelector('[data-generate-image]').disabled = true;
+            dialog.querySelector('[data-memory-actions]').hidden = true;
             this.#notices.announceForForm(form, 'This chat was deleted. Copy your image prompt before leaving.', true);
         } else if (this.#drafts.isDirty || current.querySelector('[data-composer-mode=edit]')) {
             this.#notices.announce('This chat was deleted. Copy your local text before leaving.', true);
@@ -489,12 +505,13 @@ export class ChatController {
             if (openedPanel instanceof HTMLElement && sourcePath === window.location.pathname) {
                 this.#panels.close({ restoreFocus: false, refresh: false });
             }
-            if (!closed) dialog?.close();
+            if (!closed && dialog?.dataset.keepOpenOnSuccess !== 'true') dialog?.close();
             // Either this refresh or an overlapping SSE refresh can render the submitted change first.
             if (followLatest && sourcePath === window.location.pathname) this.#messages.resumeFollowing();
             await Promise.all([this.replaceFragment(), this.refreshPanels()]);
             const notice = resultUrl.searchParams.get('notice');
-            if (notice) this.#notices.announce(notice);
+            if (notice && !closed && dialog?.open) this.#notices.announceForForm(form, notice);
+            else if (notice) this.#notices.announce(notice);
         } catch {
             reportError('Could not save this change');
         } finally {
@@ -530,7 +547,7 @@ export class ChatController {
             const response = await window.fetch(action, {
                 method,
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'HX-Request': 'true' },
-                body: liveFormBody(form, submitter),
+                body: submitted,
                 cache: 'no-store',
             });
             if (response.status === 403) {

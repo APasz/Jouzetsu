@@ -31,7 +31,7 @@ export class NoticeController {
     announceForForm(form, message, isError = false, action = '') {
         const dialog = this.#dialogForForm(form);
         if (!dialog) { this.announce(message, isError, action); return; }
-        let feedback = this.#dialogFeedback(dialog);
+        let feedback = this.#dialogFeedback(dialog, form);
         if (!feedback) {
             feedback = document.createElement('div');
             feedback.dataset.dialogFeedback = 'true';
@@ -46,7 +46,7 @@ export class NoticeController {
 
     clearForForm(form) {
         const dialog = this.#dialogForForm(form);
-        const feedback = dialog && this.#dialogFeedback(dialog);
+        const feedback = dialog && this.#dialogFeedback(dialog, form);
         if (feedback) { feedback.replaceChildren(); feedback.hidden = true; }
     }
 
@@ -71,9 +71,11 @@ export class NoticeController {
         return null;
     }
 
-    #dialogFeedback(dialog) {
-        return Array.from(dialog.querySelectorAll('[data-dialog-feedback]')).find(
-            (feedback) => feedback.closest(FEEDBACK_SURFACE_SELECTOR) === dialog,
+    #dialogFeedback(dialog, form = null) {
+        const group = form?.closest('[data-feedback-group]') ?? null;
+        return Array.from((group ?? dialog).querySelectorAll('[data-dialog-feedback]')).find(
+            (feedback) => feedback.closest(FEEDBACK_SURFACE_SELECTOR) === dialog
+                && feedback.closest('[data-feedback-group]') === group,
         );
     }
 

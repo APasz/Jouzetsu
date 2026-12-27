@@ -133,8 +133,20 @@ def _action(
         cls="jouzetsu-inline-form",
         id=marker or None,
         data_live_notice=notice or None,
+        data_live_backends_only="true" if action == "free-memory" else None,
         data_live_discard_edits=f"backend-{backend.id}" if action == "remove" else None,
         data_live_close_dialog=close_dialog or None,
+    )
+
+
+def render_memory_release(backend: BackendConfig, *, fingerprint: str) -> HTML:
+    """Request memory release on one idle server without submitting generation settings."""
+    return _action(
+        "Free VRAM",
+        backend,
+        "free-memory",
+        fingerprint=fingerprint,
+        confirm=f"Unload all cached models on {backend.name}? Other clients share this cache.",
     )
 
 
@@ -343,13 +355,7 @@ def _backend_panel(state: AppState, backend: BackendConfig) -> HTML:
         )
         if backend.enabled and state.inference.supports_queue_inspection(backend.id)
         else None,
-        _action(
-            "Free VRAM",
-            backend,
-            "free-memory",
-            fingerprint=fingerprint,
-            confirm="Unload all cached models on this ComfyUI server? Other clients share this cache.",
-        )
+        render_memory_release(backend, fingerprint=fingerprint)
         if backend.enabled and state.inference.supports_memory_release(backend.id)
         else None,
         _model_download_controls(state, backend, fingerprint=fingerprint),

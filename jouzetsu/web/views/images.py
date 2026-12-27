@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Final, Literal
 
+from ...backend_codec import backend_fingerprint
 from ...backend_models import BackendId
 from ...image_generation import ImageInputs, WorkflowParameter
 from ...models import Chat, ImageAttachment, ImageMediaType
@@ -26,6 +27,7 @@ from ..html import (
     Span,
     Textarea,
 )
+from .backends import render_memory_release
 from .controls import close_dialog_button, field, post_button
 from .feedback import dialog_feedback
 from .icons import IconName, render_icon
@@ -33,6 +35,7 @@ from .model_controls import ModelChoice
 
 _IMAGE_UPLOAD_FORM_ID: Final[str] = "composer-image-upload"
 IMAGE_DIALOG_ID: Final[str] = "generate-image-dialog"
+_GENERATION_FORM_ID: Final = "generate-image-form"
 _VIEWER_ID: Final = "image-viewer"
 PARAMETER_PREFIX: Final = "parameter."
 
@@ -105,6 +108,52 @@ def _workflow_controls(
     )
 
 
+def _workflow_selector(workflows: tuple[ModelChoice, ...], selected: str, *, unavailable: bool) -> HTML:
+    return field(
+        "Workflow",
+        Select(
+            Option(
+                "Previous workflow unavailable. Choose another." if workflows else "No workflows available.",
+                value="",
+                selected=True,
+                disabled=True,
+            )
+            if unavailable
+            else None,
+            *(
+                Option(
+                    item.label,
+                    value=item.key,
+                    selected=item.key == selected,
+                    data_memory_backend=item.memory_release_backend.id if item.memory_release_backend else None,
+                )
+                for item in workflows
+            ),
+            name="workflow",
+            data_unavailable_workflow=selected if unavailable else None,
+            required=True,
+        ),
+    )
+
+
+def _memory_actions(workflows: tuple[ModelChoice, ...]) -> HTML:
+    """Keep one independent release form per server, shared by all its workflows."""
+    backends = {backend.id: backend for item in workflows if (backend := item.memory_release_backend)}
+    return Div(
+        *(
+            Div(
+                dialog_feedback(always_render=True),
+                render_memory_release(backend, fingerprint=backend_fingerprint(backend)),
+                data_memory_backend=backend.id,
+                data_feedback_group="true",
+                hidden=True,
+            )
+            for backend in backends.values()
+        ),
+        data_memory_actions="true",
+    )
+
+
 def render_generation_dialog(chat: Chat, workflows: tuple[ModelChoice, ...]) -> HTML:
     """Use the latest saved edit, including an intentionally cleared prompt."""
     draft = chat.image_draft
@@ -124,48 +173,39 @@ def render_generation_dialog(chat: Chat, workflows: tuple[ModelChoice, ...]) -> 
         selected = workflows[0].key
     unavailable = all(workflow.key != selected for workflow in workflows)
     return Dialog(
-        Form(
-            Div(
-                H2("Generate image", cls="jouzetsu-modal-title", id="generate-image-title"),
-                close_dialog_button(IMAGE_DIALOG_ID),
-                cls="jouzetsu-dialog-heading",
-            ),
-            field(
-                "Workflow",
-                Select(
-                    Option(
-                        "Previous workflow unavailable. Choose another." if workflows else "No workflows available.",
-                        value="",
-                        selected=True,
-                        disabled=True,
-                    )
-                    if unavailable
-                    else None,
-                    *(Option(item.label, value=item.key, selected=item.key == selected) for item in workflows),
-                    name="workflow",
-                    data_unavailable_workflow=selected if unavailable else None,
-                    required=True,
+        Div(
+            Form(
+                Div(
+                    H2("Generate image", cls="jouzetsu-modal-title", id="generate-image-title"),
+                    close_dialog_button(IMAGE_DIALOG_ID),
+                    cls="jouzetsu-dialog-heading",
                 ),
-            ),
-            field(
-                "Image prompt",
-                Textarea(
-                    # HTML discards one initial newline in a textarea.
-                    "\n" + prompt if prompt.startswith(("\n", "\r")) else prompt,
-                    name="prompt",
-                    rows=5,
-                    required=True,
-                    autofocus=True,
-                    placeholder="Describe the image you want…",
+                _workflow_selector(workflows, selected, unavailable=unavailable),
+                field(
+                    "Image prompt",
+                    Textarea(
+                        # HTML discards one initial newline in a textarea.
+                        "\n" + prompt if prompt.startswith(("\n", "\r")) else prompt,
+                        name="prompt",
+                        rows=5,
+                        required=True,
+                        autofocus=True,
+                        placeholder="Describe the image you want…",
+                    ),
                 ),
-            ),
-            _workflow_controls(workflows, selected, inputs, unavailable=unavailable),
-            P(
-                "Edits are saved with this chat. Generate sends the prompt and settings to ComfyUI.",
-                cls="jouzetsu-form-help",
+                _workflow_controls(workflows, selected, inputs, unavailable=unavailable),
+                P(
+                    "Edits are saved with this chat. Generate sends the prompt and settings to ComfyUI.",
+                    cls="jouzetsu-form-help",
+                ),
+                id=_GENERATION_FORM_ID,
+                action="/chat/generate-image",
+                method="post",
+                data_chat_mutation="true",
             ),
             dialog_feedback(always_render=True),
             Div(
+                _memory_actions(workflows),
                 Button(
                     "Reset settings",
                     type="button",
@@ -173,13 +213,15 @@ def render_generation_dialog(chat: Chat, workflows: tuple[ModelChoice, ...]) -> 
                     data_reset_workflow="true",
                 ),
                 Button(
-                    "Generate", type="submit", cls="jouzetsu-button jouzetsu-button-primary", disabled=not workflows
+                    "Generate",
+                    type="submit",
+                    form=_GENERATION_FORM_ID,
+                    cls="jouzetsu-button jouzetsu-button-primary",
+                    disabled=not workflows,
+                    data_generate_image="true",
                 ),
                 cls="jouzetsu-dialog-actions",
             ),
-            action="/chat/generate-image",
-            method="post",
-            data_chat_mutation="true",
             cls="jouzetsu-modal-card jouzetsu-dialog-body",
         ),
         id=IMAGE_DIALOG_ID,
@@ -214,7 +256,13 @@ def render_image_viewer() -> HTML:
                     cls="jouzetsu-viewer-info",
                     role="status",
                 ),
-                A("Download", download=True, cls="jouzetsu-viewer-download"),
+                A(
+                    render_icon("download"),
+                    download=True,
+                    cls="jouzetsu-icon-button",
+                    title="Download",
+                    aria_label="Download",
+                ),
                 post_button(
                     render_icon("trash"),
                     action="",
@@ -247,6 +295,7 @@ def render_image_viewer() -> HTML:
         ),
         id=_VIEWER_ID,
         cls="jouzetsu-image-viewer",
+        data_keep_open_on_success="true",
         aria_label="Image viewer",
     )
 

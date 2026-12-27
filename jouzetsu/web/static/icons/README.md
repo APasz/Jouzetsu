@@ -19,6 +19,7 @@ Source files are relative to https://github.com/phosphor-icons/core/tree/2b75f3a
 | box | assets/regular/archive.svg | `bde81c0c44e80a7b8bf97f29ec11488c1b48998f2f74b2eb29e13ef8c1975e75` |
 | review | assets/regular/magnifying-glass.svg | `f9fa2561978a9a3291e8ae0ebfcb651104f5069fade8f84871627bca68889cde` |
 | close | assets/regular/x.svg | `7397b15e1fa66eaf6ff9b59fe91d483cb5c3bcf75b2fe052097ab6f0593b513a` |
+| download | assets/regular/download-simple.svg | `c48678aa09b44ba4974954690ee6cc846379c448a7214f8c802604c2a1562014` |
 | fork | assets/regular/git-fork.svg | `3d4dbd24d31577e694db47938c9f4831fd0db1442b97fe493503086681c01ff4` |
 | image | assets/regular/image.svg | `642a0575f7b5a7ea2f5fefa6f27a5dc57683911845b85213a7e33652c2a3179d` |
 | menu | assets/regular/list.svg | `fb1851842c74b40a3f42ce3d6ae0e67ede556b624218e79c0f4ead7d9ceec51f` |

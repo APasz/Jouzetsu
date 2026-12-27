@@ -49,7 +49,7 @@
     height: 32px;
     min-height: 32px;
     padding: 0;
-    border-color: transparent;
+    border: 1px solid transparent;
     background: transparent;
     color: var(--jouzetsu-app-text);
     font-size: 18px;
@@ -631,12 +631,6 @@
 
 .jouzetsu-viewer-bar .is-delete {
     color: var(--jouzetsu-app-message-action-delete);
-}
-
-.jouzetsu-viewer-download {
-    padding: 14px 4px;
-    text-underline-offset: 3px;
-    text-decoration-color: var(--jouzetsu-app-key-visual);
 }
 
 .jouzetsu-viewer-bar [data-viewer-action="previous"] {

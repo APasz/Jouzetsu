@@ -19,6 +19,7 @@ type IconName = Literal[
     "box",
     "review",
     "close",
+    "download",
     "fork",
     "image",
     "lock",

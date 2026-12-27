@@ -1184,6 +1184,7 @@ def render_composer(view: ChatView, *, edit_message_id: str, editing_message: Me
         content,
         name="content",
         rows=1,
+        spellcheck="false",
         placeholder="Message Jouzetsu…",
         aria_label="Edit message" if editing else "Message",
         required=not generating and not has_images,

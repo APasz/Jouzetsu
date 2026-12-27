@@ -17,6 +17,9 @@ const distance = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clien
 /** @param {HTMLElement | null} message */
 const galleryLinks = (message) => Array.from(message?.querySelector('.jouzetsu-image-grid')?.querySelectorAll('a') ?? []);
 
+/** @param {number} index @param {number} removed @param {number} remaining */
+const afterRemoval = (index, removed, remaining) => index > removed ? index - 1 : index % remaining;
+
 /**
  * @param {HTMLDialogElement} dialog
  * @param {(id: string) => HTMLElement | null} findMessage
@@ -51,6 +54,8 @@ export const createImageViewer = (dialog, findMessage) => {
     let messageId = '';
     let openerIndex = 0;
     let index = 0;
+    /** @type {{chatId: string, messageId: string, index: number, count: number} | null} */
+    let submitted = null;
     let bounds = stage.getBoundingClientRect();
     let zoom = 1;
     let x = 0;
@@ -93,6 +98,8 @@ export const createImageViewer = (dialog, findMessage) => {
 
     const syncMetadata = () => {
         const link = links[index];
+        position.textContent = `${index + 1} / ${links.length}`;
+        previous.hidden = next.hidden = links.length === 1;
         name.textContent = link.title;
         name.title = link.title;
         image.alt = link.querySelector('img')?.alt ?? link.title;
@@ -105,8 +112,6 @@ export const createImageViewer = (dialog, findMessage) => {
         index = selected;
         syncMetadata();
         feedback.hidden = true;
-        position.textContent = `${index + 1} / ${links.length}`;
-        previous.hidden = next.hidden = links.length === 1;
         download.hidden = true;
         status.textContent = 'Loading image…';
         status.hidden = false;
@@ -122,6 +127,15 @@ export const createImageViewer = (dialog, findMessage) => {
     /** @param {-1 | 1} delta */
     const step = (delta) => {
         if (links.length > 1) show((index + delta + links.length) % links.length);
+    };
+
+    /** @param {HTMLAnchorElement[]} updated */
+    const removedIndex = (updated) => {
+        // A live refresh can beat the delete response. Only the submitted index distinguishes identical copies.
+        if (deleteForm.dataset.chatMutationSaving && submitted?.chatId === chatId
+            && submitted.messageId === messageId && submitted.count === links.length) return submitted.index;
+        return links.findIndex((link, i) => !updated[i] || link.dataset.imageId !== updated[i].dataset.imageId
+            || link.title !== updated[i].title);
     };
 
     image.addEventListener('load', () => {
@@ -166,6 +180,7 @@ export const createImageViewer = (dialog, findMessage) => {
         }
         // Freeze the selected occurrence while the shared mutation handler flushes drafts.
         scopeChatForm(deleteForm);
+        submitted = {chatId, messageId, index, count: links.length};
         deleteForm.action = `/messages/${encodeURIComponent(messageId)}/images/${index}/${imageId}/delete`;
     });
     previous.addEventListener('click', () => step(-1));
@@ -262,13 +277,24 @@ export const createImageViewer = (dialog, findMessage) => {
             const current = links[index];
             if (current.isConnected && !current.closest('.is-removing')) return;
             const updated = galleryLinks(findMessage(messageId));
-            // A refresh may only have changed the message controls. Never switch batches under the reader.
-            if (updated.length !== links.length || updated.some((link, i) => link.href !== links[i].href)) {
-                dialog.close();
-            } else {
-                links = updated;
-                syncMetadata();
+            if (!updated.length) return dialog.close();
+
+            // Never switch to a regenerated or reordered batch under the reader.
+            const removed = updated.length === links.length - 1 ? removedIndex(updated) : null;
+            if (removed === null && updated.length !== links.length) return dialog.close();
+            for (const [i, link] of updated.entries()) {
+                const prior = removed !== null && i >= removed ? i + 1 : i;
+                if (link.dataset.imageId !== links[prior].dataset.imageId) return dialog.close();
             }
+
+            links = updated;
+            if (removed !== null) {
+                openerIndex = afterRemoval(openerIndex, removed, links.length);
+                const selected = afterRemoval(index, removed, links.length);
+                if (index === removed) return show(selected);
+                index = selected;
+            }
+            syncMetadata();
         },
     };
 };

@@ -3,6 +3,7 @@ import { DraftController } from './drafts.js';
 import { RETRY_IMAGE_DRAFT_NOTICE_ACTION } from './notices.js';
 
 const imageDialog = () => document.querySelector('[data-image-dialog]');
+export const imageForm = (dialog) => dialog?.querySelector('form[data-chat-mutation]');
 
 export const imageWorkflow = (select) => select.value || select.dataset.unavailableWorkflow;
 
@@ -17,7 +18,12 @@ export const prepareWorkflowControls = (root) => {
 };
 
 export const showWorkflowControls = (dialog) => {
-    const selected = imageWorkflow(dialog.querySelector('select[name="workflow"]'));
+    const select = dialog.querySelector('select[name="workflow"]');
+    const selected = imageWorkflow(select);
+    const backend = select.selectedOptions[0]?.dataset.memoryBackend;
+    for (const action of dialog.querySelector('[data-memory-actions]').children) {
+        action.hidden = action.dataset.memoryBackend !== backend;
+    }
     const controls = dialog.querySelector('[data-workflow-controls]');
     for (const group of controls.querySelectorAll('[data-workflow-fields]')) {
         group.disabled = group.hidden = group.dataset.workflowFields !== selected;
@@ -30,7 +36,7 @@ const activeParameters = (dialog) => dialog.querySelectorAll('[data-workflow-fie
 const currentImageDraft = () => {
     const dialog = imageDialog();
     if (!dialog) return null;
-    const fields = dialog.querySelector('form').elements;
+    const fields = imageForm(dialog).elements;
     const parameters = new URLSearchParams();
     for (const control of activeParameters(dialog)) {
         const unavailable = control.selectedOptions?.[0]?.dataset.unavailableChoice;
@@ -46,7 +52,7 @@ const currentImageDraft = () => {
 };
 
 export const createImageDrafts = (notices) => new DraftController(currentImageDraft, (message, isError, action) => {
-    const form = imageDialog()?.querySelector('form');
+    const form = imageForm(imageDialog());
     if (form) notices.announceForForm(form, message, isError, action);
     else notices.announce(message, isError, action);
 }, {
@@ -57,7 +63,7 @@ export const createImageDrafts = (notices) => new DraftController(currentImageDr
         if (dialog?.closest('#chat-fragment')?.dataset.chatId === chatId) {
             dialog.dataset.imageDraftRevision = String(revision);
             if (dialog.querySelector(`[data-notice-action="${RETRY_IMAGE_DRAFT_NOTICE_ACTION}"]`)) {
-                notices.clearForForm(dialog.querySelector('form'));
+                notices.clearForForm(imageForm(dialog));
             }
         }
     },
@@ -77,9 +83,8 @@ export class ImageController {
         this.#syncPrimary = syncPrimary;
         this.#drafts = drafts;
         document.addEventListener('paste', (event) => {
-            if (!this.#uploadTarget(event, '.jouzetsu-composer')) return;
-            const files = Array.from(event.clipboardData?.files || []);
-            if (!files.length) return;
+            const files = event.clipboardData?.files;
+            if (!files?.length || !this.#uploadTarget(event, '.jouzetsu-composer')) return;
             event.preventDefault();
             this.#attachFiles(files);
         });
@@ -97,7 +102,7 @@ export class ImageController {
             document.querySelector('.jouzetsu-composer')?.classList.remove('is-image-dragover');
             if (!event.dataTransfer?.files.length || !this.#uploadTarget(event)) return;
             event.preventDefault();
-            this.#attachFiles(Array.from(event.dataTransfer.files));
+            this.#attachFiles(event.dataTransfer.files);
         });
     }
 
@@ -184,11 +189,16 @@ export class ImageController {
         return false;
     }
 
+    /** @param {FileList} files */
     #attachFiles(files) {
         const form = this.#uploadForm();
         if (!(form instanceof HTMLFormElement)) return;
         const body = new FormData();
-        files.forEach((file) => body.append('images', file, file.name));
+        for (const file of files) {
+            // Android keyboard images can arrive unnamed. An empty filename means no upload to the server.
+            const name = file.name || (file.type.startsWith('image/') ? file.type.replace('/', '.') : 'image');
+            body.append('images', file, name);
+        }
         this.#enqueue(form.action, body);
     }
 
