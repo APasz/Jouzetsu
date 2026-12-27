@@ -340,7 +340,8 @@ def test_image_web_request_preserves_draft_and_text_profile(tmp_path: Path) -> N
                         assert attachment.name == name
                         assert (await client.get(f"/images/{attachment.id}")).content == data
                     markup = (await client.get(f"/chats/{chat.id}")).text
-                    assert "is-generated" in markup and "<b>flowers</b>" not in markup
+                    assert 'data-generated-image="true"' in markup and "<b>flowers</b>" not in markup
+                    assert "&lt;b&gt;flowers&lt;/b&gt;" in markup
                     assert f'data-testid="regenerate-image-{result.id}"' in markup
                     details = await client.get(f"/fragments/messages/{result.id}/details?chat_id={chat.id}")
                     assert details.status_code == 200

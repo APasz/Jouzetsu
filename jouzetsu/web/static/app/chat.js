@@ -276,7 +276,7 @@ export class ChatController {
             this.#reconcileFragment(current, next);
             rememberChat();
             this.#images.synchronize();
-            this.#messages.refreshOpenDetails();
+            this.#messages.refreshOpenDialogs();
         } catch {
             // Keep the working page in place through a temporary reconnect.
         }
@@ -702,7 +702,7 @@ export class ChatController {
             currentTopbar.replaceWith(nextTopbar);
             if (focusedPanel) nextTopbar.querySelector(`[data-panel-open="${CSS.escape(focusedPanel)}"]`)?.focus({ preventScroll: true });
         }
-        this.#reconcileMessageList(currentList, nextList, sameChat && !nextList.querySelector('.is-streaming'));
+        this.#reconcileMessageList(currentList, nextList, sameChat);
         this.#reconcileComposer(currentComposer, nextComposer, next.dataset.draftRevision);
         if (sameChat) this.#messages.reconcileScroll(anchor);
         else this.#messages.restoreScrollAfterNavigation();
@@ -806,7 +806,8 @@ export class ChatController {
         this.#composer.syncStatusElapsedTimer();
     }
 
-    #reconcileMessageList(current, next, animateRemovals) {
+    #reconcileMessageList(current, next, sameChat) {
+        const animateRemovals = sameChat && !next.querySelector('.is-streaming');
         syncElementAttributes(current, next);
         const nextChildren = Array.from(next.children);
         const currentById = new Map(messageChildren(current).map((message) => [message.dataset.messageId, message]));
@@ -827,6 +828,9 @@ export class ChatController {
             if (existing) {
                 // A new revision alone should not replace a message or reload its images.
                 syncRevisions(existing, nextChild);
+                if (sameChat && existing.dataset.generatedImage && existing.querySelector('.jouzetsu-image-prompt[open]')) {
+                    nextChild.querySelector('.jouzetsu-image-prompt')?.setAttribute('open', '');
+                }
                 if (existing.isEqualNode(nextChild)) message = existing;
                 else {
                     existing.replaceWith(nextChild);

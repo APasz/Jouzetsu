@@ -92,11 +92,12 @@ const activateColourOverride = (picker) => {
 };
 
 const markUnavailableImage = (image) => {
-    if (!(image instanceof HTMLImageElement) || !image.closest('.jouzetsu-image-preview')) return;
+    if (!(image instanceof HTMLImageElement) || image.hidden || !image.closest('.jouzetsu-image-preview')) return;
     const placeholder = document.createElement('span');
     placeholder.textContent = `Image unavailable: ${image.alt}`;
     placeholder.className = 'jouzetsu-form-help';
-    image.replaceWith(placeholder);
+    image.hidden = true;
+    image.after(placeholder);
 };
 
 export const startApplication = () => {
@@ -218,11 +219,17 @@ export const startApplication = () => {
             return;
         }
         const link = target.closest('a[href]');
-        if (link instanceof HTMLAnchorElement && link.dataset.chatNavigation === 'true'
+        if (link instanceof HTMLAnchorElement && !event.defaultPrevented
             && event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
-            event.preventDefault();
-            void chat.navigate(link.href);
-            return;
+            if (link.dataset.chatNavigation === 'true') {
+                event.preventDefault();
+                void chat.navigate(link.href);
+                return;
+            }
+            if (messages.openImage(link)) {
+                event.preventDefault();
+                return;
+            }
         }
         if (!event.defaultPrevented && link instanceof HTMLAnchorElement && link.closest('#chat-fragment')) {
             messages.saveScrollForNavigation();

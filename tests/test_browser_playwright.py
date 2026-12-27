@@ -256,8 +256,8 @@ def test_saving_a_user_edit_returns_to_the_bottom(
 def _seed_gallery(server: BrowserServer, *, generated: bool) -> int:
     _seed_scrollable_transcript(server)
     images = tuple(
-        server.state.images.store(image_bytes(size=(540, 360), color=color), f"{color}.png")
-        for color in ("red", "green", "blue")
+        server.state.images.store(image_bytes(size=size, color=color), f"{color}.png")
+        for color, size in (("red", (320, 640)), ("green", (540, 360)), ("blue", (480, 480)))
     )
     chat = server.state.chats[0]
     if generated:
@@ -283,7 +283,7 @@ def _wait_for_loaded_images(page: Page, count: int) -> None:
 
 
 @pytest.mark.parametrize("generated", [False, True])
-def test_delayed_gallery_images_follow_only_a_pinned_reader(
+def test_delayed_gallery_images_reserve_space_for_pinned_and_browsing_readers(
     browser_page: Page, browser_server: BrowserServer, generated: bool
 ) -> None:
     image_count = _seed_gallery(browser_server, generated=generated)
@@ -299,7 +299,7 @@ def test_delayed_gallery_images_follow_only_a_pinned_reader(
         route.continue_()
         _wait_for_loaded_images(browser_page, index + 1)
         current = _scroll_metrics(browser_page)
-        assert current["maximum"] > previous["maximum"]
+        assert current["maximum"] == previous["maximum"]
         expected = previous["maximum"] / 2 if reading_history else current["maximum"]
         assert abs(current["top"] - expected) <= _SCROLL_RESTORE_TOLERANCE_PX
         previous = current
@@ -321,7 +321,7 @@ def test_reload_restores_a_position_inside_a_late_gallery_unless_the_reader_move
     _ = response.value.body()
     _wait_for_animation_frames(browser_page)
     unloaded = _scroll_metrics(browser_page)
-    assert unloaded["maximum"] < expected
+    assert abs(unloaded["top"] - expected) <= _SCROLL_RESTORE_TOLERANCE_PX
     if move_before_load:
         expected = unloaded["maximum"] / 2
         _set_message_scroll_top(browser_page, expected)
@@ -329,6 +329,188 @@ def test_reload_restores_a_position_inside_a_late_gallery_unless_the_reader_move
         route.continue_()
     _wait_for_loaded_images(browser_page, image_count)
     assert abs(_scroll_metrics(browser_page)["top"] - expected) <= _SCROLL_RESTORE_TOLERANCE_PX
+
+
+def test_message_galleries_share_square_tiles_and_keep_the_prompt_below_the_timestamp(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    _seed_gallery(browser_server, generated=True)
+    chat = browser_server.state.chats[0]
+    result = chat.messages[-1]
+    chat.messages.append(Message(role="user", content="Compare these", images=result.images))
+    _expose_event_source(browser_page)
+    _open_chat_page(browser_page)
+    _wait_for_loaded_images(browser_page, len(result.images) * 2)
+    grids = browser_page.locator("#message-list .jouzetsu-image-grid")
+    expect(grids).to_have_count(2)
+    for width, rows in ((960, 1), (390, 2)):
+        browser_page.set_viewport_size({"width": width, "height": 844})
+        tiles = grids.locator("img")
+        assert tiles.evaluate_all("""images => images.every(img =>
+            img.src.endsWith('?thumbnail=1') && getComputedStyle(img).objectFit === 'cover'
+            && img.width === img.height && img.width === images[0].width
+        )""")
+        for gallery in grids.all():
+            assert gallery.evaluate("g => g.scrollHeight === g.clientHeight && g.scrollWidth === g.clientWidth")
+            assert gallery.locator("img").evaluate_all("imgs => new Set(imgs.map(i => i.offsetTop)).size") == rows
+    message = browser_page.locator(_message_selector(result.id))
+    prompt = message.locator("details")
+    timestamp = message.get_by_test_id(f"message-updated-at-{result.id}")
+    expect(timestamp).to_be_visible()
+    expect(prompt.locator(".jouzetsu-message-text")).to_be_hidden()
+    bounds, stamp = prompt.bounding_box(), timestamp.bounding_box()
+    assert bounds and stamp and stamp["x"] + stamp["width"] <= bounds["x"]
+    assert stamp["y"] <= bounds["y"] <= stamp["y"] + stamp["height"]
+    prompt.locator("summary").click()
+    _refresh_chat_from_event(browser_page)
+    expect(prompt.locator(".jouzetsu-message-text")).to_be_visible()
+    expect(prompt.locator(".jouzetsu-message-text")).to_have_text(result.content)
+    expect(timestamp).to_be_visible()
+
+
+def test_expanding_a_long_prompt_keeps_its_start_visible_and_collapsing_restores_following(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    _seed_gallery(browser_server, generated=True)
+    chat = browser_server.state.chats[0]
+    chat.messages[-1].content = "First line\n" + _LONG_MESSAGE * 4
+    _expose_event_source(browser_page)
+    _open_chat_page(browser_page)
+    summary = browser_page.locator(".jouzetsu-image-prompt summary")
+    summary.click()
+    _wait_for_animation_frames(browser_page)
+    expect(summary).to_be_in_viewport()
+    expanded = _scroll_metrics(browser_page)
+    assert expanded["maximum"] - expanded["top"] > _SCROLL_RESTORE_TOLERANCE_PX
+    summary.press("Enter")
+    _wait_for_animation_frames(browser_page)
+    _ = chat.add_message("user", "A later message")
+    _refresh_chat_from_event(browser_page)
+    metrics = _scroll_metrics(browser_page)
+    assert abs(metrics["maximum"] - metrics["top"]) <= _SCROLL_RESTORE_TOLERANCE_PX
+
+
+def test_fullscreen_viewer_stays_in_one_message_and_downloads_the_selected_original(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    _seed_gallery(browser_server, generated=True)
+    chat = browser_server.state.chats[0]
+    result = chat.messages[-1]
+    upload = Message(role="user", content="", images=result.images[:1])
+    chat.messages.append(upload)
+    page = browser_page
+    _expose_event_source(page)
+    _open_chat_page(page)
+    tiles = page.locator(_message_selector(result.id)).get_by_role("link")
+    tiles.nth(1).press("Enter")
+    viewer = page.get_by_role("dialog", name="Image viewer")
+    image = viewer.get_by_role("img")
+    expect(viewer).to_be_visible()
+    assert viewer.evaluate("d => d.clientWidth === innerWidth && d.clientHeight === innerHeight")
+    expect(image).to_have_attribute("src", f"{browser_server.base_url}/images/{result.images[1].id}")
+    expect(image).to_have_css("object-fit", "contain")
+    expect(viewer.get_by_role("status")).to_contain_text("2 / 3")
+    viewer.get_by_role("button", name="Zoom in").click()
+    fit = viewer.get_by_role("button", name="Fit to screen")
+    fit.click()
+    page.keyboard.press("+")
+    expect(fit).to_be_enabled()
+    page.keyboard.press("ArrowRight")
+    expect(image).to_have_attribute("alt", "blue.png")
+    expect(fit).to_be_disabled()
+    viewer.get_by_role("button", name="Next image").click()
+    expect(image).to_have_attribute("alt", "red.png")
+    page.keyboard.press("ArrowLeft")
+    expect(image).to_have_attribute("alt", "blue.png")
+    with page.expect_download() as saved:
+        viewer.get_by_role("link", name="Download").click()
+    assert saved.value.suggested_filename == result.images[-1].name
+    assert saved.value.path().read_bytes() == browser_server.state.images.path_for(result.images[-1]).read_bytes()
+    page.keyboard.press("Escape")
+    expect(viewer).to_be_hidden()
+    expect(tiles.nth(1)).to_be_focused()
+    page.locator(_message_selector(upload.id)).get_by_role("link").first.click()
+    expect(viewer.get_by_role("status")).to_contain_text("1 / 1")
+    expect(viewer.get_by_role("button", name="Next image")).to_be_hidden()
+    page.keyboard.press("ArrowRight")
+    expect(image).to_have_attribute("alt", "red.png")
+    upload.images = (replace(upload.images[0], name="Another name.png"),)
+    _refresh_chat_from_event(page)
+    expect(image).to_have_attribute("alt", upload.images[0].name)
+    with page.expect_download() as renamed:
+        viewer.get_by_role("link", name="Download").click()
+    assert renamed.value.suggested_filename == upload.images[0].name
+    upload.images = result.images[1:]
+    _refresh_chat_from_event(page)
+    expect(viewer).to_be_hidden()
+
+
+def _viewer_centre(image: Locator) -> tuple[float, float]:
+    bounds = image.bounding_box()
+    assert bounds
+    return bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2
+
+
+def test_viewer_keeps_zoom_and_returns_focus_after_a_caption_refresh(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    _seed_gallery(browser_server, generated=False)
+    message = browser_server.state.chats[0].messages[-1]
+    page = browser_page
+    _expose_event_source(page)
+    _open_chat_page(page)
+    tile = page.locator(_message_selector(message.id)).get_by_role("img")
+    tile.click()
+    viewer = page.get_by_role("dialog", name="Image viewer")
+    image = viewer.get_by_role("img")
+    expect(image).to_be_visible()
+    x, y = _viewer_centre(image)
+    page.mouse.move(x, y)
+    page.mouse.wheel(0, -1)
+    fit = viewer.get_by_role("button", name="Fit to screen")
+    expect(fit).to_be_enabled()
+    assert image.evaluate("img => img.getBoundingClientRect().width < img.clientWidth * 1.1")
+    fit.click()
+    page.mouse.click(x, y)
+    page.mouse.down()
+    page.mouse.move(x * 1.5, y)
+    page.mouse.move(x, y)
+    page.mouse.up()
+    expect(fit).to_have_text("2×")
+    message.content = "Updated caption"
+    _refresh_chat_from_event(page)
+    expect(fit).to_have_text("2×")
+    page.keyboard.press("Escape")
+    expect(page.locator(_message_selector(message.id)).get_by_role("link").first).to_be_focused()
+
+
+def test_touch_viewer_swipes_when_fitted_and_pans_when_zoomed(
+    touch_browser_page: Page, browser_server: BrowserServer
+) -> None:
+    _seed_gallery(browser_server, generated=True)
+    page = touch_browser_page
+    _open_chat_page(page)
+    page.locator("#message-list .jouzetsu-image-grid img").first.tap()
+    viewer = page.get_by_role("dialog", name="Image viewer")
+    image = viewer.get_by_role("img")
+    x, y = _viewer_centre(image)
+    session = page.context.new_cdp_session(page)
+
+    def swipe() -> None:
+        _dispatch_touch(session, "touchStart", x * 1.5, y)
+        _dispatch_touch(session, "touchMove", x * 0.5, y)
+        _dispatch_touch(session, "touchEnd")
+
+    swipe()
+    expect(image).to_have_attribute("alt", "green.png")
+    page.touchscreen.tap(x, y)
+    before = image.bounding_box()
+    swipe()
+    after = image.bounding_box()
+    assert before and after and after["x"] < before["x"]
+    expect(image).to_have_attribute("alt", "green.png")
+    viewer.get_by_role("button", name="Close").tap()
+    expect(viewer).to_be_hidden()
 
 
 def _expose_event_source(page: Page) -> None:
@@ -4273,7 +4455,12 @@ def test_missing_original_renders_unavailable_placeholder(browser_page: Page, br
     message.images = (image,)
     browser_server.state.images.path_for(image).unlink()
     _open_chat_page(browser_page)
-    expect(browser_page.get_by_text("Image unavailable: missing-original.png", exact=True)).to_be_visible()
+    placeholder = browser_page.get_by_text("Image unavailable: missing-original.png", exact=True)
+    expect(placeholder).to_be_visible()
+    placeholder.click()
+    viewer = browser_page.get_by_role("dialog", name="Image viewer")
+    expect(viewer.get_by_text("Image unavailable", exact=True)).to_be_visible()
+    expect(viewer.get_by_role("link", name="Download")).to_be_hidden()
     assert message.images == (image,)
 
 

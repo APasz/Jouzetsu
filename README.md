@@ -82,6 +82,13 @@ user message in later requests, regeneration, continuations. User attachments re
 switching to a text-only model blocks generation until a compatible model is
 selected. Editing a caption preserves its images.
 
+Uploaded and generated images share a grid of square, centre-cropped previews.
+Select a preview to see the uncropped original in a full-screen viewer.
+Swipe or use the arrow keys to cycle through that message's images.
+Tap, pinch, scroll or use **+** and **−** to zoom, then drag to pan.
+**Fit** resets the view. **Download** saves the selected original.
+Press **Esc** or use **Close** to return to the conversation.
+
 Original image files and small previews live in `data/images/`; the original
 resolution is preserved. Draft attachments survive reloads, and forks retain their references. Image files are kept when references are removed so
 other chats and recoverable trash remain intact. Initial limits allow 32 images
@@ -112,8 +119,8 @@ WebP originals are sent to LM Studio as lossless PNG images to work around the
 
 In a chat, choose **+ → Generate image**, select a workflow, enter a prompt
 and press **Generate**. Your chat draft and model stay unchanged. The prompt
-and images appear together in the transcript and survive reloads and forks.
-Click an image to open the original. Generated entries are excluded from
+and images stay together across reloads and forks. Expand **Image prompt**
+below the message to read the prompt. Generated entries are excluded from
 subsequent chat and title requests, so this works with a text-only chat
 model or without a chat backend.
 

@@ -41,6 +41,7 @@ from .global_settings import (
     render_global_settings,
 )
 from .icons import render_icon
+from .images import render_image_viewer
 
 
 def render_main_page(
@@ -69,6 +70,7 @@ def render_main_page(
         render_chat_fragment(chat_view, edit_message_id=edit_message_id),
         render_message_context_menu(),
         render_message_details_dialog(),
+        render_image_viewer(),
         cls="jouzetsu-app",
         data_last_chat_cookie=LAST_CHAT_COOKIE_NAME,
         data_last_chat_cookie_max_age=LAST_CHAT_COOKIE_MAX_AGE,

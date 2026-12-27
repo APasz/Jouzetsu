@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Final
+from typing import Final, Literal
 
 from ...backend_models import BackendId
 from ...image_generation import ImageInputs, WorkflowParameter
@@ -23,15 +23,17 @@ from ..html import (
     P,
     Select,
     Small,
+    Span,
     Textarea,
 )
 from .controls import close_dialog_button, field
 from .feedback import dialog_feedback
-from .icons import render_icon
+from .icons import IconName, render_icon
 from .model_controls import ModelChoice
 
 _IMAGE_UPLOAD_FORM_ID: Final[str] = "composer-image-upload"
 IMAGE_DIALOG_ID: Final[str] = "generate-image-dialog"
+_VIEWER_ID: Final = "image-viewer"
 PARAMETER_PREFIX: Final = "parameter."
 
 
@@ -188,26 +190,84 @@ def render_generation_dialog(chat: Chat, workflows: tuple[ModelChoice, ...]) -> 
     )
 
 
-def render_image_gallery(images: tuple[ImageAttachment, ...], *, chat_id: str = "", generated: bool = False) -> HTML:
-    """Show protected previews with original-image links and optional draft removal."""
+def render_image_viewer() -> HTML:
+    """Share a single full-screen dialog across message galleries."""
 
+    def control(icon: IconName, label: str, action: Literal["previous", "next", "in", "out", "close"]) -> HTML:
+        return Button(
+            render_icon(icon),
+            type="button",
+            cls="jouzetsu-icon-button",
+            data_viewer_action=action if action != "close" else None,
+            data_dialog_close=_VIEWER_ID if action == "close" else None,
+            autofocus=action == "close",
+            title=label,
+            aria_label=label,
+        )
+
+    return Dialog(
+        Div(
+            Div(
+                Span(data_viewer_position="true"),
+                Span(cls="jouzetsu-viewer-name"),
+                cls="jouzetsu-viewer-info",
+                role="status",
+            ),
+            A("Download", download=True, cls="jouzetsu-viewer-download"),
+            control("close", "Close", "close"),
+            cls="jouzetsu-viewer-bar",
+        ),
+        Div(
+            Img(alt="", draggable="false"),
+            Span(aria_live="polite", hidden=True),
+            cls="jouzetsu-viewer-stage",
+        ),
+        Div(
+            control("arrow-right", "Previous image", "previous"),
+            control("minus", "Zoom out", "out"),
+            Button("Fit", type="button", data_viewer_action="fit", aria_label="Fit to screen", title="Fit to screen"),
+            control("plus", "Zoom in", "in"),
+            control("arrow-right", "Next image", "next"),
+            cls="jouzetsu-viewer-bar",
+        ),
+        id=_VIEWER_ID,
+        cls="jouzetsu-image-viewer",
+        aria_label="Image viewer",
+    )
+
+
+def _image_link(image: ImageAttachment, *, in_message: bool) -> HTML:
+    """Keep the original accessible without JavaScript and on modified clicks."""
+    url = f"/images/{image.id}"
+    return A(
+        Img(src=f"{url}?thumbnail=1", alt=image.name, width=image.width, height=image.height, loading="lazy"),
+        href=url,
+        target="_blank",
+        rel="noopener",
+        title=f"{image.name} · {image.width:,} × {image.height:,}",
+        cls="jouzetsu-image-preview",
+        data_image_id=image.id,
+        aria_haspopup="dialog" if in_message else None,
+        aria_controls=_VIEWER_ID if in_message else None,
+    )
+
+
+def render_message_gallery(images: tuple[ImageAttachment, ...]) -> HTML:
+    """Render one square tile per attachment in message order."""
+    return Div(
+        *(_image_link(image, in_message=True) for image in images),
+        cls="jouzetsu-image-grid",
+        data_testid="image-gallery",
+    )
+
+
+def render_composer_gallery(images: tuple[ImageAttachment, ...], *, chat_id: str = "") -> HTML:
+    """Allow removal only for draft attachments, never while editing a caption."""
     return Div(
         *(
             Div(
-                A(
-                    Img(
-                        src=f"/images/{image.id}" if generated else f"/images/{image.id}?thumbnail=1",
-                        alt=image.name,
-                        width=image.width,
-                        height=image.height,
-                        loading="lazy",
-                    ),
-                    href=f"/images/{image.id}",
-                    target="_blank",
-                    rel="noopener",
-                    title=f"{image.name} · {image.width:,} × {image.height:,}",
-                ),
-                Small(image.name, cls="jouzetsu-image-name") if not generated else None,
+                _image_link(image, in_message=False),
+                Small(image.name, cls="jouzetsu-image-name"),
                 Button(
                     "Remove",
                     type="submit",
@@ -218,12 +278,11 @@ def render_image_gallery(images: tuple[ImageAttachment, ...], *, chat_id: str = 
                 )
                 if chat_id
                 else None,
-                cls="jouzetsu-image-preview",
-                data_image_id=image.id,
+                cls="jouzetsu-composer-image",
             )
             for image in images
         ),
-        cls="jouzetsu-image-gallery is-generated" if generated else "jouzetsu-image-gallery",
+        cls="jouzetsu-image-gallery",
         data_testid="image-gallery",
     )
 
@@ -232,7 +291,7 @@ def render_image_upload(chat: Chat) -> HTML:
     """Keep uploaded draft attachments on the server before sending a message."""
 
     return Form(
-        render_image_gallery(chat.draft_images, chat_id=chat.id),
+        render_composer_gallery(chat.draft_images, chat_id=chat.id),
         Small(
             "Saving images…",
             hidden=True,

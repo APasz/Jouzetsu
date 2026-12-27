@@ -1,5 +1,6 @@
 import { scopeChatForm } from './forms.js';
 import { byId, chatFragmentUrl, localizeMessageDetailsTimes, parseFragment } from './dom.js';
+import { createImageViewer } from './image-viewer.js';
 
 const DOUBLE_TAP_DELAY_MS = 350;
 const LONG_PRESS_DELAY_MS = 550;
@@ -63,6 +64,8 @@ export class MessageController {
     /** @type {string | null} Reply the reader explicitly scrolled past the first line to follow. */
     #followThroughId = null;
     #detailsRequest = 0;
+    /** @type {ReturnType<typeof createImageViewer> | null} */
+    #viewer = null;
     /** @type {Map<string, number | null>} */
     #scrollPositions = new Map();
 
@@ -188,15 +191,22 @@ export class MessageController {
      * @param {HTMLElement | null} reply
      */
     #followLatest(messages, reply = byId(STREAMING_MESSAGE_ID)) {
-        const bottom = bottomOf(messages);
         const followThrough = reply !== null && this.#followThroughId === replyId(reply);
         const streaming = reply?.id === STREAMING_MESSAGE_ID;
         if (!streaming || !followThrough) this.#followThroughId = null;
         // Closing Thinking can move an aligned reply back below the top.
-        const target = reply && !followThrough && !reply.dataset.generatedImage
-            ? Math.min(bottom, messages.scrollTop + this.#relativeMessageTop(messages, reply))
-            : bottom;
-        this.#setScrollTop(messages, target);
+        this.#followTo(messages, followThrough || reply?.dataset.generatedImage ? null : reply, streaming);
+    }
+
+    /**
+     * Stop at the start of long content so the reader can see its first line.
+     * @param {HTMLElement} messages
+     * @param {HTMLElement | null} content
+     */
+    #followTo(messages, content, streaming = false) {
+        const bottom = bottomOf(messages);
+        const start = content ? messages.scrollTop + this.#relativeMessageTop(messages, content) : bottom;
+        this.#setScrollTop(messages, Math.min(bottom, start));
         this.#readingTop = !streaming && !isNearBottom(messages) ? this.#lastScrollTop : null;
     }
 
@@ -297,10 +307,21 @@ export class MessageController {
         const content = message?.querySelector('.jouzetsu-message-text');
         this.closeContextMenu();
         if (!(content instanceof HTMLElement)) return false;
-        return this.#copyText(content.innerText);
+        return this.#copyText(message.dataset.generatedImage ? content.textContent : content.innerText);
     }
 
-    refreshOpenDetails() {
+    /** @param {HTMLAnchorElement} link */
+    openImage(link) {
+        if (!link.matches('.jouzetsu-image-grid a')) return false;
+        const dialog = byId(link.getAttribute('aria-controls') || '');
+        if (!(dialog instanceof HTMLDialogElement)) return false;
+        this.#viewer ??= createImageViewer(dialog, (id) => this.#messageById(id));
+        this.#viewer.open(link);
+        return true;
+    }
+
+    refreshOpenDialogs() {
+        this.#viewer?.synchronize();
         const dialog = byId('message-details-dialog');
         if (!(dialog instanceof HTMLDialogElement) || !dialog.open) return;
         const messageId = dialog.dataset.messageDetailsMessageId || '';
@@ -332,6 +353,18 @@ export class MessageController {
     }
 
     handleMessageClick(event) {
+        const details = event.target instanceof Element
+            ? event.target.closest('.jouzetsu-image-prompt > summary')?.parentElement : null;
+        if (details instanceof HTMLDetailsElement) {
+            // Wait for the native details toggle, before resize observers follow the new bottom.
+            window.requestAnimationFrame(() => {
+                const messages = this.#scrollContainer;
+                if (!messages?.contains(details)) return;
+                if (details.open && this.#readingTop === null) this.#followTo(messages, details);
+                else if (!details.open && isNearBottom(messages)) this.resumeFollowing();
+            });
+            return;
+        }
         const message = this.#messageForTarget(event.target);
         if (message && event.detail === 2) {
             event.preventDefault();
@@ -471,7 +504,7 @@ export class MessageController {
     }
 
     #messageForTarget(target) {
-        if (!(target instanceof Element) || target.closest('button, a, input, textarea, select, label')) return null;
+        if (!(target instanceof Element) || target.closest('button, a, input, textarea, select, label, summary')) return null;
         const message = target.closest(ACTIVE_MESSAGE_SELECTOR);
         return message instanceof HTMLElement ? message : null;
     }

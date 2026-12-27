@@ -186,16 +186,20 @@ def _register_page_routes(context: RouteContext) -> None:
             image: ImageAttachment = context.state.image_attachment(_path_text(request, "image_id"))
             thumbnail: bool = _query_text(request, "thumbnail") == "1"
             path: Path = await run_in_worker(context.state.images.available_path, image, thumbnail=thumbnail)
-            if not path.is_file():
-                raise ValueError("image file is missing")
         except ValueError as exc:
             raise HTTPException(404, str(exc)) from exc
+        # Identical bytes can have different names. Let the viewer's download
+        # attribute supply the selected attachment's name instead of the first match.
+        download = not thumbnail and _query_text(request, "download") == "1"
+        headers = {"Cache-Control": "private, no-store"}
+        if download:
+            headers["Content-Disposition"] = "attachment"
         return FileResponse(
             path,
             media_type="image/jpeg" if thumbnail else image.media_type.value,
-            filename=image.name,
+            filename=None if download else image.name,
             content_disposition_type="inline",
-            headers={"Cache-Control": "private, no-store"},
+            headers=headers,
         )
 
     @context.route("GET", "/icon.svg", "app_icon")

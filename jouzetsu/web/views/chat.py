@@ -57,10 +57,11 @@ from .controls import (
 from .icons import render_icon as _icon
 from .images import (
     IMAGE_DIALOG_ID,
+    render_composer_gallery,
     render_generation_dialog,
-    render_image_gallery,
     render_image_upload,
     render_image_upload_control,
+    render_message_gallery,
     workflow_key,
 )
 from .model_controls import ModelChoice, render_model_availability, render_model_picker
@@ -957,7 +958,8 @@ def render_message(view: ChatView, messages: list[Message], index: int, *, editi
     generating: bool = view.generating
     editing: bool = bool(editing_message_id)
     is_last: bool = index == len(messages) - 1
-    is_last_assistant: bool = is_last and message.role == "assistant" and not message.is_generated_image
+    generated_image = message.is_generated_image
+    is_last_assistant: bool = is_last and message.role == "assistant" and not generated_image
     is_streaming: bool = view.live_response is not None and message.id == view.live_response.id
     is_regenerating: bool = generating and view.live_response is None and message.id == view.replacement_id
     can_change: bool = not generating and not editing
@@ -966,7 +968,7 @@ def render_message(view: ChatView, messages: list[Message], index: int, *, editi
         and previous is not None
         and previous.role == message.role
         and not previous.is_generated_image
-        and not message.is_generated_image
+        and not generated_image
     )
     can_resend: bool = (
         can_change and message.role == "user" and is_last and bool(message.content.strip() or message.images)
@@ -1006,7 +1008,7 @@ def render_message(view: ChatView, messages: list[Message], index: int, *, editi
                     chat_mutation=True,
                 )
             )
-    if can_change and message.is_generated_image:
+    if can_change and generated_image:
         workflow = message.attributions[0].model
         key = workflow_key(workflow.backend_id, workflow.model_id)
         if any(item.key == key and SEED_PARAMETER in item.workflow_parameters for item in view.image_workflows):
@@ -1048,7 +1050,7 @@ def render_message(view: ChatView, messages: list[Message], index: int, *, editi
                 chat_mutation=True,
             )
         )
-    if can_change and not message.is_generated_image:
+    if can_change and not generated_image:
         actions.append(
             A(
                 _icon("pencil"),
@@ -1089,7 +1091,9 @@ def render_message(view: ChatView, messages: list[Message], index: int, *, editi
         )
 
     text: HTML | str
-    if is_streaming and not message.content:
+    if generated_image:
+        text = message.content
+    elif is_streaming and not message.content:
         text = Span(
             Span(cls="jouzetsu-streaming-pending-dot", aria_hidden="true"),
             Span(cls="jouzetsu-streaming-pending-dot", aria_hidden="true"),
@@ -1099,23 +1103,22 @@ def render_message(view: ChatView, messages: list[Message], index: int, *, editi
             aria_label="Jouzetsu is responding",
             data_streaming_pending="true",
         )
-    elif message.is_generated_image:
-        text = Span(message.content, cls="jouzetsu-image-prompt")
     else:
         text = render_markdown(message.content)
+    body = Div(
+        text,
+        cls="jouzetsu-message-text",
+        data_streaming_message_id=message.id if is_streaming else None,
+        data_streaming_text=message.content if is_streaming else None,
+    )
     action_classes: str = "jouzetsu-message-actions"
     if view.message_action_style is MessageActionStyle.SEMANTIC:
         action_classes += " is-semantic"
 
     return Article(
         Div(
-            render_image_gallery(message.images, generated=message.is_generated_image) if message.images else None,
-            Div(
-                text,
-                cls="jouzetsu-message-text",
-                data_streaming_message_id=message.id if is_streaming else None,
-                data_streaming_text=message.content if is_streaming else None,
-            ),
+            render_message_gallery(message.images) if message.images else None,
+            None if generated_image else body,
             Div(
                 Small(
                     cls="jouzetsu-message-updated-at",
@@ -1127,11 +1130,12 @@ def render_message(view: ChatView, messages: list[Message], index: int, *, editi
             ),
             cls="jouzetsu-message-surface",
         ),
+        Details(Summary("Image prompt"), body, cls="jouzetsu-image-prompt") if generated_image else None,
         id="streaming-message" if is_streaming else None,
         cls=" ".join(classes),
         data_message_id=message.id,
         data_replacement_id=view.replacement_id if is_streaming else None,
-        data_generated_image="true" if message.is_generated_image else None,
+        data_generated_image="true" if generated_image else None,
     )
 
 
@@ -1255,7 +1259,7 @@ def render_composer(view: ChatView, *, edit_message_id: str, editing_message: Me
         ),
         render_generation_dialog(view.chat, view.image_workflows) if view.show_image_dialog and not editing else None,
         _render_generation_reasoning(view.generation_reasoning),
-        (render_image_gallery(editing_message.images) if editing_message.images else None)
+        (render_composer_gallery(editing_message.images) if editing_message.images else None)
         if editing_message is not None
         else render_image_upload(view.chat),
         P(
