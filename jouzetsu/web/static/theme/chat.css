@@ -334,8 +334,6 @@
 }
 
 .jouzetsu-message > .jouzetsu-image-prompt {
-    /* Leave the timestamp on the bottom border of the message surface. */
-    margin: 0 8px 0 96px;
     border-top: 0;
 }
 
@@ -629,6 +627,10 @@
 .jouzetsu-viewer-bar .jouzetsu-icon-button {
     width: 44px;
     height: 44px;
+}
+
+.jouzetsu-viewer-bar .is-delete {
+    color: var(--jouzetsu-app-message-action-delete);
 }
 
 .jouzetsu-viewer-download {

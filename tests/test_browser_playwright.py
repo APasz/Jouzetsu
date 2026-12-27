@@ -343,6 +343,11 @@ def test_message_galleries_share_square_tiles_and_keep_the_prompt_below_the_time
     _wait_for_loaded_images(browser_page, len(result.images) * 2)
     grids = browser_page.locator("#message-list .jouzetsu-image-grid")
     expect(grids).to_have_count(2)
+    message = browser_page.locator(_message_selector(result.id))
+    prompt = message.locator("details")
+    timestamp = message.get_by_test_id(f"message-updated-at-{result.id}")
+    expect(timestamp).to_be_visible()
+    expect(prompt.locator(".jouzetsu-message-text")).to_be_hidden()
     for width, rows in ((960, 1), (390, 2)):
         browser_page.set_viewport_size({"width": width, "height": 844})
         tiles = grids.locator("img")
@@ -353,14 +358,17 @@ def test_message_galleries_share_square_tiles_and_keep_the_prompt_below_the_time
         for gallery in grids.all():
             assert gallery.evaluate("g => g.scrollHeight === g.clientHeight && g.scrollWidth === g.clientWidth")
             assert gallery.locator("img").evaluate_all("imgs => new Set(imgs.map(i => i.offsetTop)).size") == rows
-    message = browser_page.locator(_message_selector(result.id))
-    prompt = message.locator("details")
-    timestamp = message.get_by_test_id(f"message-updated-at-{result.id}")
-    expect(timestamp).to_be_visible()
-    expect(prompt.locator(".jouzetsu-message-text")).to_be_hidden()
-    bounds, stamp = prompt.bounding_box(), timestamp.bounding_box()
-    assert bounds and stamp and stamp["x"] + stamp["width"] <= bounds["x"]
-    assert stamp["y"] <= bounds["y"] <= stamp["y"] + stamp["height"]
+        surface = message.locator(".jouzetsu-message-surface").bounding_box()
+        bounds, stamp = prompt.bounding_box(), timestamp.bounding_box()
+        assert surface and bounds and stamp
+        assert bounds["x"] == surface["x"] and bounds["width"] == surface["width"]
+        assert stamp["y"] <= bounds["y"] <= stamp["y"] + stamp["height"]
+        label_top = prompt.locator("summary").evaluate("""summary => {
+            const label = document.createRange();
+            label.selectNodeContents(summary);
+            return label.getBoundingClientRect().top;
+        }""")
+        assert stamp["y"] + stamp["height"] <= label_top
     prompt.locator("summary").click()
     _refresh_chat_from_event(browser_page)
     expect(prompt.locator(".jouzetsu-message-text")).to_be_visible()
@@ -443,6 +451,66 @@ def test_fullscreen_viewer_stays_in_one_message_and_downloads_the_selected_origi
     upload.images = result.images[1:]
     _refresh_chat_from_event(page)
     expect(viewer).to_be_hidden()
+
+
+def test_viewer_confirms_and_deletes_only_the_selected_image(
+    touch_browser_page: Page, browser_server: BrowserServer
+) -> None:
+    _seed_gallery(browser_server, generated=True)
+    page = touch_browser_page
+    state = browser_server.state
+    message = state.chats[0].messages[-1]
+    first, selected, last = message.images
+    _open_chat_page(page)
+    tiles = page.locator(_message_selector(message.id)).get_by_role("link")
+    tiles.first.tap()
+    viewer = page.get_by_role("dialog", name="Image viewer")
+    viewer.get_by_role("button", name="Next image").tap()
+    remove = viewer.get_by_role("button", name="Delete image")
+    page.once("dialog", lambda dialog: dialog.dismiss())
+    remove.tap()
+    expect(viewer.get_by_role("img")).to_have_attribute("alt", selected.name)
+    expect(tiles).to_have_count(3)
+    page.once("dialog", lambda dialog: dialog.accept())
+    with page.expect_response("**/images/*/*/delete") as response:
+        remove.tap()
+    assert response.value.ok
+    expect(viewer).to_be_hidden()
+    expect(tiles).to_have_count(2)
+    assert message.images == (first, last)
+    assert not state.images.path_for(selected).exists()
+    assert not state.images.path_for(selected, thumbnail=True).exists()
+    page.reload()
+    expect(tiles).to_have_count(2)
+    assert state.storage.load_all()[0].messages[-1].images == message.images
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_late_delete_response_does_not_close_or_report_errors_in_a_reopened_viewer(
+    browser_page: Page, browser_server: BrowserServer, accepted: bool
+) -> None:
+    _seed_gallery(browser_server, generated=False)
+    page = browser_page
+    _open_chat_page(page)
+    tiles = page.locator(".jouzetsu-image-grid a")
+    viewer = page.get_by_role("dialog", name="Image viewer")
+    pending: list[Route] = []
+    page.route("**/images/*/*/delete", lambda route: pending.append(route))
+    tiles.nth(0).click()
+    page.once("dialog", lambda dialog: dialog.accept())
+    with page.expect_request("**/images/*/*/delete"):
+        viewer.get_by_role("button", name="Delete image").click()
+    page.keyboard.press("Escape")
+    tiles.nth(1).click()
+    expect(viewer.get_by_role("img")).to_have_attribute("alt", "green.png")
+    if accepted:
+        pending[0].continue_()
+    else:
+        pending[0].fulfill(status=409, body="Outdated image")
+    page.wait_for_function("() => !document.querySelector('#image-viewer form[aria-busy]')")
+    expect(viewer.get_by_role("img")).to_have_attribute("alt", "green.png")
+    expect(viewer.get_by_role("alert")).to_have_count(0)
+    expect(viewer.get_by_role("button", name="Delete image")).to_be_enabled()
 
 
 def _viewer_centre(image: Locator) -> tuple[float, float]:

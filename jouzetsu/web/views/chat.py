@@ -1134,6 +1134,7 @@ def render_message(view: ChatView, messages: list[Message], index: int, *, editi
         id="streaming-message" if is_streaming else None,
         cls=" ".join(classes),
         data_message_id=message.id,
+        data_can_delete_image="true" if message.images and can_change else None,
         data_replacement_id=view.replacement_id if is_streaming else None,
         data_generated_image="true" if generated_image else None,
     )

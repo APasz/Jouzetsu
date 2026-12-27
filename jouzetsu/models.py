@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Final, Literal, TypedDict, cast
@@ -662,6 +662,9 @@ def _validated_character_cast(characters: Sequence[Character]) -> tuple[Characte
     return character_cast
 
 
+IMAGE_ID_PATTERN: Final = re.compile(r"[0-9a-f]{64}")
+
+
 @dataclass(frozen=True, slots=True)
 class ImageAttachment:
     """An immutable reference to one original image stored outside the transcript."""
@@ -674,7 +677,7 @@ class ImageAttachment:
     size_bytes: int
 
     def __post_init__(self) -> None:
-        if not re.fullmatch(r"[0-9a-f]{64}", self.id):
+        if not IMAGE_ID_PATTERN.fullmatch(self.id):
             raise ValueError("image id must be a SHA-256 digest")
         if not self.name.strip():
             raise ValueError("image name cannot be empty")
@@ -921,23 +924,28 @@ class Chat:
             messages[message.id] = message
         return messages
 
-    def apply(self, chat: Chat) -> None:
-        """Publish a saved candidate while preserving chat and message references."""
+    def apply(self, chat: Chat) -> list[ImageAttachment]:
+        """Publish in place and return displaced attachments for an ownership check."""
 
         if self.id != chat.id:
             raise ValueError("cannot change chat identity")
+        displaced = list(self.draft_images) if self.draft_images != chat.draft_images else []
         messages: list[Message] = self.messages
         if self.messages is not chat.messages:
             existing_messages = self.message_index()
             candidate_messages = chat.message_index()
             messages = []
             for candidate in candidate_messages.values():
-                message = existing_messages.get(candidate.id)
+                message = existing_messages.pop(candidate.id, None)
                 if message is None:
                     message = candidate
                 else:
+                    if message.images != candidate.images:
+                        displaced.extend(message.images)
                     message.apply(candidate)
                 messages.append(message)
+            for removed in existing_messages.values():
+                displaced.extend(removed.images)
         self.title = chat.title
         self.title_source = chat.title_source
         self.created_at = chat.created_at
@@ -955,12 +963,20 @@ class Chat:
         self.draft_revision = chat.draft_revision
         self.submissions = chat.submissions
         self.messages = messages
+        return displaced
 
     @property
     def has_images(self) -> bool:
         """Whether the conversation history requires a vision model."""
 
         return any(message.role == "user" and message.images for message in self.messages)
+
+    def image_attachments(self) -> Iterator[ImageAttachment]:
+        """Include both pending uploads and saved galleries, regardless of role."""
+        yield from self.draft_images
+        for message in self.messages:
+            if message.images:
+                yield from message.images
 
     def add_message(self, role: Role, content: str = "") -> Message:
         msg: Message = Message(role=role, content=content)
@@ -1008,6 +1024,21 @@ class Chat:
             self.touch()
             return message
         return None
+
+    def remove_message_image(self, message_id: str, index: int, image_id: str) -> None:
+        """Remove one occurrence, even when merged messages contain identical images."""
+        message = self.find_message(message_id)
+        if message is None or not 0 <= index < len(message.images) or message.images[index].id != image_id:
+            raise ValueError("the selected image does not match this message")
+        message.images = message.images[:index] + message.images[index + 1 :]
+        if not message.images:
+            if not message.content.strip():
+                _ = self.remove_message(message_id)
+                return
+            message.image_generation = None
+            message.attributions = ()
+        message.updated_at = time.time()
+        self.touch()
 
     def merge_message_with_previous(self, message_id: str) -> Message:
         """Merge a message into its immediate predecessor and remove it."""

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +13,31 @@ from jouzetsu.storage import ChatStorage
 
 
 class ChatStorageTests(unittest.TestCase):
+    def test_isolated_chats_protect_escaped_and_incomplete_image_references(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            storage = ChatStorage(Path(tmp_dir) / "chats.json")
+            escaped = r"\u0061" * 64
+            future = {"schema_version": CHAT_SCHEMA_VERSION + 1, "image": "a" * 64}
+            storage.path_for("future").write_text(json.dumps(future).replace("a" * 64, escaped), encoding="utf-8")
+            storage.path_for("broken").write_text('{"id": "' + "b" * 64, encoding="utf-8")
+            with self.assertLogs("jouzetsu.storage", level="WARNING"):
+                self.assertEqual(storage.load_all(), [])
+            self.assertEqual(storage.unarchived_image_ids(("a" * 64, "b" * 64, "c" * 64)), {"c" * 64})
+
+    def test_replacement_archive_with_same_size_and_timestamp_refreshes_references(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            storage = ChatStorage(Path(tmp_dir) / "chats.json")
+            path = storage.trash_directory / "archived.json"
+            first, second = "a" * 64, "b" * 64
+            path.write_text(json.dumps({"image": first}), encoding="utf-8")
+            stamp = path.stat().st_mtime_ns
+            self.assertEqual(storage.unarchived_image_ids((first, second)), {second})
+            replacement = path.with_suffix(".new")
+            replacement.write_text(json.dumps({"image": second}), encoding="utf-8")
+            os.utime(replacement, ns=(stamp, stamp))
+            replacement.replace(path)
+            self.assertEqual(storage.unarchived_image_ids((first, second)), {first})
+
     def test_save_persists_each_chat_in_its_own_document(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             path: Path = Path(tmp_dir) / "chats.json"

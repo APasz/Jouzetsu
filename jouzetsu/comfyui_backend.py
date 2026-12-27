@@ -260,18 +260,19 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
         finally:
             del self._submitted_workflows[prompt_id]
         generation = ImageGeneration(settings, time.monotonic() - started)
-        try:
-            outputs = _outputs(result, limits)
-            attachments: list[ImageAttachment] = []
-            remaining = limits.max_batch_bytes
-            for output in outputs:
-                limit = min(limits.max_image_bytes, remaining)
-                attachment = await run_in_worker(images.store, await self._download(output, limit), output.filename)
-                remaining -= attachment.size_bytes
-                attachments.append(attachment)
-        except ValueError as exc:
-            raise protocol_error("ComfyUI returned an invalid image or exceeded the image limits.") from exc
-        yield ImageResult(tuple(attachments), generation)
+        async with images.batch() as store:
+            try:
+                outputs = _outputs(result, limits)
+                attachments: list[ImageAttachment] = []
+                remaining = limits.max_batch_bytes
+                for output in outputs:
+                    limit = min(limits.max_image_bytes, remaining)
+                    attachment = await store(await self._download(output, limit), output.filename)
+                    remaining -= attachment.size_bytes
+                    attachments.append(attachment)
+            except ValueError as exc:
+                raise protocol_error("ComfyUI returned an invalid image or exceeded the image limits.") from exc
+            yield ImageResult(tuple(attachments), generation)
 
     async def _wait_for_job(self, job_url: str, prompt_id: str) -> dict[str, object]:
         """Retry only timed-out status reads, resetting the budget on each successful poll."""

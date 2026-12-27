@@ -360,6 +360,9 @@ def test_image_web_request_preserves_draft_and_text_profile(tmp_path: Path) -> N
                     await replacement.wait()
                     assert replacement.phase is JobPhase.FINISHED and _inputs(submitted[1])["text"] == prompt
                     assert chat.messages[-1].id == result.id and chat.messages[-1].images == result.images[1:]
+                    for thumbnail in (False, True):
+                        assert not state.images.path_for(result.images[0], thumbnail=thumbnail).exists()
+                        assert state.images.path_for(result.images[1], thumbnail=thumbnail).exists()
                     with pytest.raises(ValueError, match="cannot be edited"):
                         result.update_content("changed")
                     following = saved.add_message("assistant", "unrelated")

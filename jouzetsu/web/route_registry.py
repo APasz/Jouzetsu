@@ -30,6 +30,7 @@ from starlette.responses import (
     Response,
     StreamingResponse,
 )
+from starlette.types import Receive, Scope, Send
 
 from ..async_workers import run_in_worker
 from ..backend_models import (
@@ -51,6 +52,7 @@ from ..config import (
     ThemeSettings,
 )
 from ..image_generation import ImageInputs
+from ..image_storage import ImageCleanup, ImageStorage
 from ..inference import GenerationMode, RevisionConflict
 from ..model_downloads import ModelDownloadRequest, huggingface_repository
 from ..models import (
@@ -178,28 +180,49 @@ def _queue_response(backend_id: BackendId, jobs: tuple[QueueJob, ...], previous:
     return HTMLResponse(to_xml(render_backend_queue(backend_id, jobs), indent=False), headers=headers)
 
 
+class _ImageResponse(FileResponse):
+    """Hold a shared image until Starlette has finished reading it, including range requests."""
+
+    def __init__(self, storage: ImageStorage, image: ImageAttachment, *, thumbnail: bool, download: bool) -> None:
+        self._storage = storage
+        self._image = image
+        self._thumbnail = thumbnail
+        # Identical bytes can have different names. Let the viewer's download
+        # attribute supply the selected attachment's name instead of the first match.
+        headers = {"Cache-Control": "private, no-store"}
+        if download:
+            headers["Content-Disposition"] = "attachment"
+        super().__init__(
+            storage.path_for(image, thumbnail=thumbnail),
+            media_type="image/jpeg" if thumbnail else image.media_type.value,
+            filename=None if download else image.name,
+            content_disposition_type="inline",
+            headers=headers,
+        )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async with self._storage.reading(self._image):
+            try:
+                _ = await run_in_worker(self._storage.available_path, self._image, thumbnail=self._thumbnail)
+            except ValueError as exc:
+                raise HTTPException(404, str(exc)) from exc
+            await super().__call__(scope, receive, send)
+
+
 def _register_page_routes(context: RouteContext) -> None:
     @context.route("GET", "/images/{image_id}", "image_attachment")
     async def image_attachment(request: Request) -> Response:
         _ = await context.access.require(request)
         try:
-            image: ImageAttachment = context.state.image_attachment(_path_text(request, "image_id"))
-            thumbnail: bool = _query_text(request, "thumbnail") == "1"
-            path: Path = await run_in_worker(context.state.images.available_path, image, thumbnail=thumbnail)
+            image = context.state.image_attachment(_path_text(request, "image_id"))
         except ValueError as exc:
             raise HTTPException(404, str(exc)) from exc
-        # Identical bytes can have different names. Let the viewer's download
-        # attribute supply the selected attachment's name instead of the first match.
-        download = not thumbnail and _query_text(request, "download") == "1"
-        headers = {"Cache-Control": "private, no-store"}
-        if download:
-            headers["Content-Disposition"] = "attachment"
-        return FileResponse(
-            path,
-            media_type="image/jpeg" if thumbnail else image.media_type.value,
-            filename=None if download else image.name,
-            content_disposition_type="inline",
-            headers=headers,
+        thumbnail = _query_text(request, "thumbnail") == "1"
+        return _ImageResponse(
+            context.state.images,
+            image,
+            thumbnail=thumbnail,
+            download=not thumbnail and _query_text(request, "download") == "1",
         )
 
     @context.route("GET", "/icon.svg", "app_icon")
@@ -826,6 +849,34 @@ def _register_chat_routes(context: RouteContext) -> None:
             "chat_" + path.replace("/", "_").replace("{", "").replace("}", ""),
         )(command)
 
+    @context.route("POST", "/messages/{message_id}/images/{index}/{image_id}/delete", "delete_message_image")
+    async def delete_message_image(request: Request) -> Response:
+        form = await _form_values(request)
+        outcome: ImageCleanup
+
+        async def operation() -> None:
+            nonlocal outcome
+            outcome = await context.state.inference.delete_message_image(
+                form.required_text("chat_id"),
+                _revision(form),
+                _path_text(request, "message_id"),
+                int(_path_text(request, "index")),
+                _path_text(request, "image_id"),
+            )
+
+        def notice() -> str:
+            match outcome:
+                case ImageCleanup.DELETED:
+                    return "Image deleted from disk"
+                case ImageCleanup.RETAINED:
+                    return "Image removed from this message. The shared file is still in use."
+                case ImageCleanup.DEFERRED:
+                    return "Image removed. Cleanup will resume when the transfer finishes."
+                case ImageCleanup.FAILED:
+                    return "Image removed from this message, but disk cleanup failed. Check the server logs."
+
+        return await context.mutations.perform(request, operation, notice=notice)
+
     @context.route("POST", "/chats/{chat_id}/images", "upload_chat_images")
     async def upload_chat_images(request: Request) -> Response:
         _ = await context.access.require(request)
@@ -846,21 +897,22 @@ def _register_chat_routes(context: RouteContext) -> None:
             images: list[ImageAttachment] = []
             total_bytes = 0
             limits = context.state.images.limits
-            for upload in uploads:
-                data = await upload.read(limits.max_image_bytes + 1)
-                total_bytes += len(data)
-                if total_bytes > limits.max_batch_bytes:
-                    raise ValueError("the combined images exceed the upload limit")
-                images.append(await run_in_worker(context.state.images.store, data, upload.filename or "image"))
-            chat = context.state.session(chat_id).chat
-            merged_images = tuple({image.id: image for image in (*chat.draft_images, *images)}.values())
-            limits.validate_image_count(len(merged_images))
-            await context.state.inference.update_draft(
-                chat_id,
-                _revision(form, "draft_revision"),
-                chat.draft,
-                images=merged_images,
-            )
+            async with context.state.images.batch() as store:
+                for upload in uploads:
+                    data = await upload.read(limits.max_image_bytes + 1)
+                    total_bytes += len(data)
+                    if total_bytes > limits.max_batch_bytes:
+                        raise ValueError("the combined images exceed the upload limit")
+                    images.append(await store(data, upload.filename or "image"))
+                chat = context.state.session(chat_id).chat
+                merged_images = tuple({image.id: image for image in (*chat.draft_images, *images)}.values())
+                limits.validate_image_count(len(merged_images))
+                await context.state.inference.update_draft(
+                    chat_id,
+                    _revision(form, "draft_revision"),
+                    chat.draft,
+                    images=merged_images,
+                )
 
         try:
             result = await context.mutations.perform(request, operation, notice="")

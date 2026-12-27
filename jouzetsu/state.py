@@ -7,7 +7,6 @@ import logging
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from dataclasses import replace
 from functools import wraps
-from itertools import chain
 from typing import Concatenate, cast
 
 from . import access
@@ -297,14 +296,9 @@ class AppState:
         return self.session(chat_id).is_generating
 
     def image_attachment(self, image_id: str) -> ImageAttachment:
-        for session in self.registry.sessions:
-            for image in chain(
-                session.chat.draft_images,
-                session.job.preview.images if session.job else (),
-                (image for message in session.chat.messages for image in message.images),
-            ):
-                if image.id == image_id:
-                    return image
+        for image in self.registry.image_attachments():
+            if image.id == image_id:
+                return image
         raise ValueError("unknown image")
 
     async def set_global_system_prompt(self, prompt: str) -> None:

@@ -394,7 +394,8 @@ export class ChatController {
         const sendOnly = form.dataset.sendOnly === 'true';
         delete form.dataset.sendOnly;
         if (form.dataset.chatMutationSaving === 'true') return;
-        const action = new URL(form.action, window.location.origin).pathname;
+        const target = form.action;
+        const action = new URL(target, window.location.origin).pathname;
         const generateImage = action === '/chat/generate-image';
         const followLatest = action === '/chat/send'
             || (action === '/messages/edit' && form.dataset.editingRole === 'user')
@@ -403,6 +404,15 @@ export class ChatController {
         const openedPanel = form.closest('.jouzetsu-panel.is-open');
         const sourcePath = window.location.pathname;
         const submitted = liveFormBody(form, submitter);
+        // A shared dialog can reopen on another item before this request finishes.
+        const dialog = form.closest('dialog');
+        let closed = false;
+        const onClose = () => { closed = true; };
+        const reportError = (message) => {
+            if (closed) this.#notices.announce(message, true);
+            else this.#notices.announceForForm(form, message, true);
+        };
+        dialog?.addEventListener('close', onClose, { once: true });
         this.#notices.clearForForm(form);
         form.dataset.chatMutationSaving = 'true';
         form.setAttribute('aria-busy', 'true');
@@ -435,7 +445,7 @@ export class ChatController {
                 if (sendOnly) body.set('generate', 'false');
             }
             const persist = async () => {
-                const response = await window.fetch(form.action, {
+                const response = await window.fetch(target, {
                     method: form.method || 'POST',
                     headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'HX-Request': 'true' },
                     body,
@@ -452,13 +462,13 @@ export class ChatController {
                 return;
             }
             if (!response.ok) {
-                this.#notices.announceForForm(form, await response.text(), true);
+                reportError(await response.text());
                 return;
             }
             const resultUrl = new URL(response.headers.get("X-Jouzetsu-Location") || response.url, window.location.origin);
             const error = resultUrl.searchParams.get('error');
             if (error) {
-                this.#notices.announceForForm(form, error, true);
+                reportError(error);
                 return;
             }
             if (action === '/messages/edit' && sourcePath === window.location.pathname) this.#exitEditMode();
@@ -479,15 +489,16 @@ export class ChatController {
             if (openedPanel instanceof HTMLElement && sourcePath === window.location.pathname) {
                 this.#panels.close({ restoreFocus: false, refresh: false });
             }
-            form.closest('dialog')?.close();
+            if (!closed) dialog?.close();
             // Either this refresh or an overlapping SSE refresh can render the submitted change first.
             if (followLatest && sourcePath === window.location.pathname) this.#messages.resumeFollowing();
             await Promise.all([this.replaceFragment(), this.refreshPanels()]);
             const notice = resultUrl.searchParams.get('notice');
             if (notice) this.#notices.announce(notice);
         } catch {
-            this.#notices.announceForForm(form, 'Could not save this change', true);
+            reportError('Could not save this change');
         } finally {
+            dialog?.removeEventListener('close', onClose);
             delete form.dataset.chatMutationSaving;
             form.removeAttribute('aria-busy');
         }

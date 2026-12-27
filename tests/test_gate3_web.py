@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import Literal
@@ -14,14 +15,18 @@ import pytest
 from app_support import WebHarness
 from image_support import image_bytes
 from inference_support import Plan, backend
+from starlette.responses import FileResponse
+from starlette.types import Receive, Scope, Send
 from web_support import csrf_headers, transport
 
 from jouzetsu.access import DEVICE_ID_COOKIE_NAME
 from jouzetsu.backend_codec import backend_fingerprint
-from jouzetsu.backend_models import BackendKind, ModelRef, new_backend_id
+from jouzetsu.backend_models import BackendKind, GenerationAttribution, ModelRef, new_backend_id
 from jouzetsu.config import ConfigStore, DeviceAccessSettings, encode_config
-from jouzetsu.inference import RevisionConflict
-from jouzetsu.models import Chat, ImageDraft
+from jouzetsu.image_generation import ImageGeneration
+from jouzetsu.inference import GenerationMode, RevisionConflict
+from jouzetsu.inference_requests import prepare_job
+from jouzetsu.models import Chat, ImageDraft, Message
 from jouzetsu.runtime import ModelCapabilities
 from jouzetsu.sampling import SamplingParameters
 from jouzetsu.web.navigation import LAST_CHAT_COOKIE_NAME
@@ -264,6 +269,30 @@ def test_image_draft_is_revisioned_and_persisted_independently(tmp_path: Path) -
             assert chat.draft_revision == 1 and chat.revision == 0 and not chat.messages
         await h.close()
         assert h.state.storage.load_all() == [chat]
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("copies", [0, 2])
+def test_send_rejects_an_incomplete_or_duplicated_attachment_snapshot(tmp_path: Path, copies: int) -> None:
+    async def exercise() -> None:
+        h = WebHarness(tmp_path)
+        chat = await h.state.new_chat()
+        image = h.state.images.store(image_bytes(), "draft.png")
+        await h.state.inference.update_draft(chat.id, 0, "Caption", (image,))
+        async with client(h) as c:
+            headers = csrf_headers(await c.get(f"/chats/{chat.id}"))
+            body = {
+                **snapshot(chat),
+                "submission_id": "incomplete",
+                "content": chat.draft,
+                "images": json.dumps([image.to_dict()] * copies),
+            }
+            response = await c.post("/chat/send", data=body, headers=headers)
+            assert response.status_code == 409
+        await h.close()
+        assert not chat.messages and chat.draft_images == (image,) and chat.draft_revision == 1
+        assert h.state.images.path_for(image).is_file()
 
     asyncio.run(exercise())
 
@@ -603,6 +632,111 @@ def test_backend_management_snapshots_defaults_and_retains_missing_selection(
             missing = await c.get(f"/chats/{chat.id}")
             assert "Missing backend" in missing.text and "manual" in missing.text
         await h.close()
+
+    asyncio.run(exercise())
+
+
+def test_viewer_delete_requires_the_exact_saved_occurrence_and_preserves_prompt(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        config = backend()
+        h = WebHarness(tmp_path, (config,))
+        state = h.state
+        image = state.images.store(image_bytes(), "original.png")
+        paths = (state.images.path_for(image), state.images.path_for(image, thumbnail=True))
+        message = Message(
+            role="assistant",
+            content="A field of flowers",
+            images=(image, replace(image, name="duplicate.png")),
+            attributions=(GenerationAttribution(ModelRef(new_backend_id(), "Ink"), "Studio", "Ink"),),
+            image_generation=ImageGeneration((), 3.5),
+        )
+        chat = await state.inference.create_chat(Chat(messages=[message]))
+        url = f"/messages/{message.id}/images/1/{image.id}/delete"
+        async with client(h) as c:
+            headers = csrf_headers(await c.get(f"/chats/{chat.id}"))
+            before = snapshot(chat)
+            assert (await c.post(url, data=before)).status_code == 403
+            for invalid in (url.replace(image.id, "f" * 64), url.replace("/1/", "/-1/"), url.replace("/1/", "/2/")):
+                assert (await c.post(invalid, data=before, headers=headers)).status_code == 400
+            with patch.object(state.storage, "save_records", side_effect=OSError("disk full")):
+                assert (await c.post(url, data=before, headers=headers)).status_code == 400
+            assert chat.messages == [message] and snapshot(chat) == before
+            assert all(path.exists() for path in paths)
+
+            shared = await c.post(url, data=before, headers=headers)
+            assert shared.status_code == 303 and "shared+file" in shared.headers["location"]
+            remaining = chat.messages[0]
+            assert remaining.images == (image,) and remaining.image_generation == message.image_generation
+            assert all(path.exists() for path in paths)
+            last = url.replace("/1/", "/0/")
+            assert (await c.post(last, data=before, headers=headers)).status_code == 409
+            deleted = await c.post(last, data=snapshot(chat), headers=headers)
+            assert deleted.status_code == 303 and "deleted+from+disk" in deleted.headers["location"]
+            assert not any(path.exists() for path in paths)
+            assert (await c.get(f"/images/{image.id}")).status_code == 404
+        await h.close()
+        saved = state.storage.load_all()[0]
+        prompt = saved.messages[0]
+        assert prompt.id == message.id and prompt.role == "assistant" and prompt.content == message.content
+        assert not prompt.images and not prompt.attributions and prompt.image_generation is None
+        request = prepare_job(saved, GenerationMode.REPLY, config, state.config.generation).request
+        assert any(item.role == "assistant" and item.content == message.content for item in request.messages)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(("caption", "disk_failure"), [("", False), ("My caption", False), ("", True)])
+def test_viewer_delete_preserves_captions_and_reports_disk_failures(
+    tmp_path: Path, caption: str, disk_failure: bool
+) -> None:
+    async def exercise() -> None:
+        h = WebHarness(tmp_path)
+        image = h.state.images.store(image_bytes(), "upload.png")
+        message = Message(content=caption, images=(image,))
+        chat = await h.state.inference.create_chat(Chat(messages=[message]))
+        async with client(h) as c:
+            headers = csrf_headers(await c.get(f"/chats/{chat.id}"))
+            url = f"/messages/{message.id}/images/0/{image.id}/delete"
+            failure = patch.object(h.state.images, "remove", side_effect=PermissionError)
+            with failure if disk_failure else nullcontext():
+                result = await c.post(url, data=snapshot(chat), headers=headers)
+            assert result.status_code == 303
+            assert ("disk+cleanup+failed" in result.headers["location"]) == disk_failure
+        await h.close()
+        assert [item.content for item in chat.messages] == ([caption] if caption else [])
+        assert h.state.storage.load_all() == [chat] and not chat.has_images
+        assert h.state.images.path_for(image).exists() == disk_failure
+
+    asyncio.run(exercise())
+
+
+def test_deletion_during_download_keeps_the_file_until_the_response_finishes(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        h = WebHarness(tmp_path)
+        data = image_bytes()
+        image = h.state.images.store(data, "download.png")
+        message = Message(images=(image,))
+        chat = await h.state.inference.create_chat(Chat(messages=[message]))
+        original = FileResponse.__call__
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def delayed(response: FileResponse, scope: Scope, receive: Receive, send: Send) -> None:
+            started.set()
+            await release.wait()
+            await original(response, scope, receive, send)
+
+        async with client(h) as c:
+            with patch.object(FileResponse, "__call__", delayed):
+                request = asyncio.create_task(c.get(f"/images/{image.id}?download=1"))
+                await asyncio.wait_for(started.wait(), 2)
+                try:
+                    await h.state.inference.delete_message_image(chat.id, chat.revision, message.id, 0, image.id)
+                finally:
+                    release.set()
+                assert (await request).content == data
+        await h.close()
+        assert not h.state.images.path_for(image).exists()
+        assert not h.state.images.path_for(image, thumbnail=True).exists()
 
     asyncio.run(exercise())
 

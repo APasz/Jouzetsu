@@ -1,4 +1,5 @@
 import { byId } from './dom.js';
+import { scopeChatForm } from './forms.js';
 
 const MAX_ZOOM = 8;
 const ZOOM_STEP = Math.SQRT2;
@@ -33,6 +34,9 @@ export const createImageViewer = (dialog, findMessage) => {
     const name = required('.jouzetsu-viewer-name', HTMLElement);
     const position = required('[data-viewer-position]', HTMLElement);
     const download = required('a[download]', HTMLAnchorElement);
+    const deleteForm = required('form', HTMLFormElement);
+    const deleteButton = required('button[type="submit"]', HTMLButtonElement);
+    const feedback = required('[data-dialog-feedback]', HTMLElement);
     /** @param {'previous' | 'next' | 'fit' | 'in' | 'out'} action */
     const control = (action) => required(`[data-viewer-action="${action}"]`, HTMLButtonElement);
     const previous = control('previous');
@@ -93,12 +97,14 @@ export const createImageViewer = (dialog, findMessage) => {
         name.title = link.title;
         image.alt = link.querySelector('img')?.alt ?? link.title;
         download.download = image.alt;
+        deleteButton.disabled = !link.closest('[data-can-delete-image]');
     };
 
     /** @param {number} selected */
     const show = (selected) => {
         index = selected;
         syncMetadata();
+        feedback.hidden = true;
         position.textContent = `${index + 1} / ${links.length}`;
         previous.hidden = next.hidden = links.length === 1;
         download.hidden = true;
@@ -150,6 +156,18 @@ export const createImageViewer = (dialog, findMessage) => {
         download.removeAttribute('href');
     });
 
+    deleteForm.addEventListener('submit', (event) => {
+        const link = links[index];
+        const imageId = link?.dataset.imageId;
+        if (deleteButton.disabled || !imageId || !link.isConnected || deleteForm.dataset.chatMutationSaving) {
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+        }
+        // Freeze the selected occurrence while the shared mutation handler flushes drafts.
+        scopeChatForm(deleteForm);
+        deleteForm.action = `/messages/${encodeURIComponent(messageId)}/images/${index}/${imageId}/delete`;
+    });
     previous.addEventListener('click', () => step(-1));
     next.addEventListener('click', () => step(1));
     fit.addEventListener('click', () => setZoom(1));

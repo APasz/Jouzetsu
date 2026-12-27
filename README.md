@@ -87,13 +87,22 @@ Select a preview to see the uncropped original in a full-screen viewer.
 Swipe or use the arrow keys to cycle through that message's images.
 Tap, pinch, scroll or use **+** and **−** to zoom, then drag to pan.
 **Fit** resets the view. **Download** saves the selected original.
+The trash button beside **Download** asks for confirmation before removing
+the selected image from that message. Deleting the last image keeps the
+caption or removes an empty message. For generated images, the prompt then
+becomes a normal assistant message included in future requests.
 Press **Esc** or use **Close** to return to the conversation.
 
-Original image files and small previews live in `data/images/`; the original
-resolution is preserved. Draft attachments survive reloads, and forks retain their references. Image files are kept when references are removed so
-other chats and recoverable trash remain intact. Initial limits allow 32 images
-per message, 64 MiB per image, 512 MiB per upload, and 100 million pixels per
-image. The upload policy is centralised in `ImageLimits` for future settings.
+Originals and small previews live in `data/images/`. Identical uploads and
+generated images share files. Removing an attachment or message, truncating
+a chat or regenerating an image deletes both files after the last reference
+is gone. Drafts, forks and chats in recoverable trash keep shared files
+available. Cleanup waits for active transfers to finish and only affects
+Jouzetsu's local files.
+
+Initial limits allow 32 images per message, 64 MiB per image, 512 MiB per
+upload, and 100 million pixels per image. The upload policy is centralised
+in `ImageLimits` for future settings.
 Chat documents use schema version 7, including backend profiles, generation
 attribution, image settings, independent transcript and draft revisions,
 and submission receipts.
@@ -500,8 +509,9 @@ are retained when saved candidates are applied. Generation acceptance saves its
 initial transcript before starting an inference stream. Generation output is
 transient while streaming and is saved on completion or cancellation.
 
-Draft text and attachments publish to the shared in-memory draft immediately and
-are written through ordered, coalesced persistence. The browser serialises its
+Draft text and new attachments publish to the shared in-memory draft immediately
+and are written through ordered, coalesced persistence. Removing attachments
+saves the draft before cleaning up files. The browser serialises its
 text, attachment and submission requests against that draft revision. Rejected
 image uploads stay in the browser for retry/download. A failed deferred disk
 write is visible with a retry action; recent drafts can still be lost in a crash.

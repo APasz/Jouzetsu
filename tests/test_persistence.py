@@ -9,12 +9,118 @@ from unittest.mock import patch
 
 import pytest
 from app_support import WebHarness
+from image_support import image_bytes
 from inference_support import backend
 
+from jouzetsu.atomic_write import atomic_write_bytes
 from jouzetsu.config import ConfigStore
 from jouzetsu.events import StateChangeKind
+from jouzetsu.image_storage import ImageCleanup
 from jouzetsu.inference import RevisionConflict
-from jouzetsu.models import CharacterName
+from jouzetsu.models import CharacterName, Chat, Message
+
+
+def test_title_edit_does_not_scan_image_references(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        h = WebHarness(tmp_path)
+        runtime = h.state.inference
+        image = h.state.images.store(image_bytes(), "saved.png")
+        chat = await runtime.create_chat(Chat(messages=[Message(images=(image,))]))
+        with patch.object(Chat, "image_attachments", side_effect=AssertionError("unexpected image scan")):
+            await runtime.edit_chat(chat.id, chat.revision, lambda candidate: candidate.set_manual_title("Title"))
+        assert chat.title == "Title"
+        await h.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("trash_fork", [False, True])
+def test_images_survive_forks_trash_and_drafts_until_the_last_reference(tmp_path: Path, trash_fork: bool) -> None:
+    async def scenario() -> None:
+        h = WebHarness(tmp_path)
+        state = h.state
+        runtime = state.inference
+        image = state.images.store(image_bytes(), "shared.png")
+        paths = (state.images.path_for(image), state.images.path_for(image, thumbnail=True))
+        chat = await runtime.create_chat(Chat(messages=[Message(images=(image,))]))
+        fork = await runtime.fork_chat(chat.id, chat.revision, chat.messages[0].id)
+        await runtime.edit_chat(chat.id, chat.revision, lambda candidate: candidate.messages.clear())
+        assert all(path.exists() for path in paths)
+        await runtime.update_draft(chat.id, 0, "A caption", (image,))
+        await runtime.flush_drafts()
+        if trash_fork:
+            await runtime.delete_chat(fork.id, fork.revision)
+        else:
+            await runtime.edit_chat(fork.id, fork.revision, lambda candidate: candidate.messages.clear())
+        assert all(path.exists() for path in paths)
+        with patch.object(state.storage, "save_records", side_effect=OSError("full")), pytest.raises(OSError):
+            await runtime.update_draft(chat.id, 1, "A caption")
+        assert chat.draft_images == (image,) and all(path.exists() for path in paths)
+        await runtime.update_draft(chat.id, 1, "A caption")
+        assert all(path.exists() == trash_fork for path in paths)
+        with pytest.raises(RevisionConflict):
+            await runtime.send_message(
+                chat.id, chat.revision, "stale", "A caption", images=(image,), expected_draft_revision=1
+            )
+        await h.close()
+
+    asyncio.run(scenario())
+
+
+def test_pending_upload_protects_a_shared_file_and_releases_it_on_failure(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        h = WebHarness(tmp_path)
+        state = h.state
+        image = state.images.store(image_bytes(), "first.png")
+        chat = await state.inference.create_chat(Chat(messages=[Message(images=(image,))]))
+        with pytest.raises(ValueError, match="invalid"):
+            async with state.images.batch() as store:
+                staged = await store(image_bytes(), "second.png")
+                await state.inference.edit_chat(chat.id, chat.revision, lambda candidate: candidate.messages.clear())
+                assert state.images.path_for(staged).exists()
+                _ = await store(b"damaged", "third.png")
+        assert not state.images.path_for(image).exists()
+        assert not state.images.path_for(image, thumbnail=True).exists()
+        await h.close()
+
+    asyncio.run(scenario())
+
+
+def test_preview_write_failure_does_not_leave_an_unowned_original(tmp_path: Path) -> None:
+    def fail_preview(path: Path, data: bytes) -> None:
+        if path.name.endswith(".preview.jpg"):
+            raise OSError("no space for preview")
+        atomic_write_bytes(path, data)
+
+    async def scenario() -> None:
+        h = WebHarness(tmp_path)
+        images = h.state.images
+        with patch("jouzetsu.image_storage.atomic_write_bytes", side_effect=fail_preview), pytest.raises(OSError):
+            async with images.batch() as store:
+                _ = await store(image_bytes(), "partial.png")
+        assert not list(images.directory.iterdir())
+        await h.close()
+
+    asyncio.run(scenario())
+
+
+def test_malformed_archive_cannot_turn_a_committed_edit_into_a_rejection(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        h = WebHarness(tmp_path)
+        state = h.state
+        image = state.images.store(image_bytes(), "shared.png")
+        chat = await state.inference.create_chat(Chat(messages=[Message(images=(image,))]))
+        path = state.storage.trash_directory / "broken.json"
+        path.write_text(f'["{image.id}"]', encoding="utf-8")
+        with patch("jouzetsu.storage.decode_chat", side_effect=RecursionError):
+            result = await state.inference.delete_message_image(
+                chat.id, chat.revision, chat.messages[0].id, 0, image.id
+            )
+        assert result is ImageCleanup.RETAINED
+        assert not chat.messages and state.images.path_for(image).exists()
+        await h.close()
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("operation", ("create", "fork", "delete", "last_delete", "edit", "send"))

@@ -6,6 +6,7 @@ import json
 import logging
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
+from itertools import chain
 from logging import Logger
 from pathlib import Path
 from typing import cast
@@ -18,11 +19,12 @@ from .atomic_write import (
 )
 from .chat_codec import decode_chat
 from .json_codec import FutureSchemaVersionError, validate_document_id
-from .models import Chat, ChatJSON
+from .models import IMAGE_ID_PATTERN, Chat, ChatJSON
 
 log: Logger = logging.getLogger(__name__)
 _CHAT_DIRECTORY_NAME: str = "chats"
 _TRASH_DIRECTORY_NAME: str = "trash"
+type _ArchiveStamp = tuple[int, int, int, int]
 
 
 class ChatStorage:
@@ -33,6 +35,7 @@ class ChatStorage:
         self.directory: Path = self.path.parent / _CHAT_DIRECTORY_NAME
         self.trash_directory: Path = self.directory / _TRASH_DIRECTORY_NAME
         self._isolated_ids: set[str] = set()
+        self._archive_cache: dict[Path, tuple[_ArchiveStamp, frozenset[str]]] = {}
         self._write_guard: DurableWriteGuard = DurableWriteGuard()
         ensure_directory(self.path.parent)
         ensure_directory(self.directory)
@@ -49,6 +52,24 @@ class ChatStorage:
     def isolated_count(self) -> int:
         """Number of unreadable documents excluded from the loaded library."""
         return len(self._isolated_ids)
+
+    def unarchived_image_ids(self, candidates: Iterable[str]) -> set[str]:
+        """Exclude references in trash and isolated documents without loading all archived chats."""
+        remaining = set(candidates)
+        cache: dict[Path, tuple[_ArchiveStamp, frozenset[str]]] = {}
+        isolated = (self.directory / f"{stem}.json" for stem in self._isolated_ids)
+        for path in chain(self.trash_directory.iterdir(), isolated):
+            if path.suffix != ".json":
+                continue
+            info = path.stat()
+            stamp = (info.st_ino, info.st_ctime_ns, info.st_mtime_ns, info.st_size)
+            entry = self._archive_cache.get(path)
+            if entry is None or entry[0] != stamp:
+                entry = stamp, _archived_image_ids(path)
+            cache[path] = entry
+            remaining.difference_update(entry[1])
+        self._archive_cache = cache
+        return remaining
 
     def save_all(self, chats: Iterable[Chat]) -> None:
         """Synchronise a chat snapshot without deleting isolated documents."""
@@ -192,6 +213,23 @@ class ChatStorage:
             return path.read_bytes() == data
         except FileNotFoundError:
             return False
+
+
+def _archived_image_ids(path: Path) -> frozenset[str]:
+    """Keep recoverable image references even in corrupt or newer documents."""
+    data = path.read_bytes()
+    try:
+        document: object = cast(object, json.loads(data))
+        try:
+            chat = decode_chat(document)
+        except TypeError, ValueError, RecursionError, OverflowError:
+            # Normalise JSON escapes before looking for IDs in an unknown schema.
+            text = json.dumps(document, ensure_ascii=False)
+        else:
+            return frozenset(image.id for image in chat.image_attachments())
+    except ValueError, RecursionError:
+        text = data.decode("utf-8", errors="replace")
+    return frozenset(IMAGE_ID_PATTERN.findall(text))
 
 
 def _chat_record_ids(chat_records: Sequence[ChatJSON]) -> set[str]:

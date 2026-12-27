@@ -8,7 +8,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
+from collections import Counter
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Sequence
 from contextlib import aclosing, asynccontextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -18,7 +19,7 @@ from functools import wraps
 from typing import Concatenate
 from uuid import uuid4
 
-from .async_workers import complete_before_cancelling
+from .async_workers import complete_before_cancelling, run_in_worker
 from .backend_codec import backend_fingerprint
 from .backend_models import (
     BackendConfig,
@@ -50,7 +51,7 @@ from .config import AppConfig
 from .controllers import PersistenceController
 from .huggingface import inspect_huggingface_model
 from .image_generation import SEED_KEY, ImageInputs
-from .image_storage import ImageStorage
+from .image_storage import ImageCleanup, ImageStorage
 from .inference_backends import BackendRuntime
 from .inference_jobs import ChatBusy, GenerationJob, GenerationMode, JobPhase
 from .inference_requests import prepare_image_job, prepare_job, reasoning_fallback
@@ -154,9 +155,10 @@ class InferenceRuntime:
         self.registry = registry
         self.persistence = persistence
         paths = persistence.config.paths
-        images = image_storage or ImageStorage(paths.images_directory)
+        self._images = image_storage or ImageStorage(paths.images_directory)
+        self._images.on_release = self._remove_unused_images
         self._factory: Callable[[BackendConfig], InferenceBackend] = backend_factory or (
-            lambda config: create_backend(config, images=images, workflows=paths.comfyui_directory)
+            lambda config: create_backend(config, images=self._images, workflows=paths.comfyui_directory)
         )
         self._notify_callback = notify
         self._backends: dict[BackendId, BackendRuntime] = {
@@ -325,13 +327,47 @@ class InferenceRuntime:
             # Notification failures cannot turn a durable commit into a rejection.
             log.error("runtime notification failed error_type=%s", type(exc).__name__)
 
-    async def _commit(self, chat: Chat, candidate: Chat) -> None:
-        async def publish() -> None:
-            await self.persistence.save_chat_candidate(candidate)
-            chat.apply(candidate)
-            await self._notify(ChangeKind.CHAT, chat.id)
+    async def _remove_unused_images(self, released: Sequence[ImageAttachment]) -> ImageCleanup:
+        """Only collect files released by this change, after the document is durable."""
+        if not released:
+            return ImageCleanup.RETAINED
+        async with self._images.publication_lock:
+            candidates = {image.id: image for image in released}
+            for image in self.registry.image_attachments():
+                _ = candidates.pop(image.id, None)
+                if not candidates:
+                    return ImageCleanup.RETAINED
+            for image_id in tuple(candidates):
+                if self._images.defer_removal_if_busy(image_id):
+                    del candidates[image_id]
+            if not candidates:
+                return ImageCleanup.DEFERRED
+            return await run_in_worker(self._remove_unarchived_images, candidates)
 
-        await complete_before_cancelling(publish())
+    def _remove_unarchived_images(self, candidates: dict[str, ImageAttachment]) -> ImageCleanup:
+        try:
+            unused = self.persistence.storage.unarchived_image_ids(candidates)
+        except OSError:
+            log.exception("could not verify archived image references, keeping files")
+            return ImageCleanup.FAILED
+        outcome = ImageCleanup.DELETED if unused else ImageCleanup.RETAINED
+        for image_id in unused:
+            try:
+                self._images.remove(candidates[image_id])
+            except OSError:
+                # Cleanup cannot turn an already committed generation into a failed save.
+                log.exception("could not remove unreferenced image image_id=%s", image_id)
+                outcome = ImageCleanup.FAILED
+        return outcome
+
+    async def _commit(self, chat: Chat, candidate: Chat, *, kind: ChangeKind = ChangeKind.CHAT) -> ImageCleanup:
+        async def publish() -> ImageCleanup:
+            await self.persistence.save_chat_candidate(candidate)
+            displaced = chat.apply(candidate)
+            await self._notify(kind, chat.id)
+            return await self._remove_unused_images(displaced)
+
+        return await complete_before_cancelling(publish())
 
     @_command
     async def create_chat(self, template: Chat | None = None) -> Chat:
@@ -356,6 +392,18 @@ class InferenceRuntime:
 
     @_command
     async def edit_chat(self, chat_id: str, expected_revision: int, edit: Callable[[Chat], None]) -> None:
+        _ = await self._edit_chat(chat_id, expected_revision, edit)
+
+    @_command
+    async def delete_message_image(
+        self, chat_id: str, expected_revision: int, message_id: str, index: int, image_id: str
+    ) -> ImageCleanup:
+        def edit(candidate: Chat) -> None:
+            candidate.remove_message_image(message_id, index, image_id)
+
+        return await self._edit_chat(chat_id, expected_revision, edit)
+
+    async def _edit_chat(self, chat_id: str, expected_revision: int, edit: Callable[[Chat], None]) -> ImageCleanup:
         """Apply an explicit committed edit to an isolated candidate under its lock.
 
         Route handlers supply existing domain methods for editing, merging,
@@ -379,7 +427,7 @@ class InferenceRuntime:
             candidate.__post_init__()
             for message in candidate.messages:
                 message.__post_init__()
-            await self._commit(chat, candidate)
+            return await self._commit(chat, candidate)
 
     async def select_backend(self, chat_id: str, expected_revision: int, backend_id: BackendId) -> None:
         def edit(chat: Chat) -> None:
@@ -419,9 +467,11 @@ class InferenceRuntime:
     @_command
     async def delete_chat(self, chat_id: str, expected_revision: int) -> None:
         async with self._lock(chat_id):
-            _ = self._editable(chat_id, expected_revision)
+            chat = self._editable(chat_id, expected_revision)
 
             async def publish() -> None:
+                if chat.draft_images:
+                    await self.persistence.save_chat_candidate(chat)
                 await self.persistence.delete_chat(chat_id)
                 _ = self.registry.remove(chat_id)
                 await self._notify(ChangeKind.CHAT, chat_id)
@@ -458,8 +508,14 @@ class InferenceRuntime:
                 if images:
                     raise ValueError("an image generation draft cannot contain attachments")
                 candidate = replace(chat, image_draft=ImageDraft(workflow, content, revision, image_inputs))
+            if chat.draft_images != candidate.draft_images and not set(chat.draft_images).issubset(
+                candidate.draft_images
+            ):
+                # Never unlink an attachment while the previous draft can still be restored.
+                await self._commit(chat, candidate, kind=ChangeKind.DRAFT)
+                return revision
             # Drafts deliberately publish before their coalesced disk write.
-            chat.apply(candidate)
+            _ = chat.apply(candidate)
             self.persistence.queue_chat_changes((chat,))
             await self._notify(ChangeKind.DRAFT, chat_id)
             return revision
@@ -492,11 +548,18 @@ class InferenceRuntime:
             chat = self._editable(chat_id, expected_revision)
             if not content.strip() and not images:
                 raise ValueError("message cannot be empty")
+            draft_cleared = expected_draft_revision is not None and chat.draft_revision == expected_draft_revision
+            # A stale send can leave a newer draft intact. Clearing it must take every attachment.
+            if (
+                expected_draft_revision is not None
+                and images != chat.draft_images
+                and (draft_cleared or not Counter(images) <= Counter(chat.draft_images))
+            ):
+                raise RevisionConflict("draft images changed")
             candidate = chat.copy()
             message = Message(role="user", content=content, images=images)
             candidate.messages.append(message)
             candidate.submissions += (Submission(submission_id, message.id, fingerprint),)
-            draft_cleared = expected_draft_revision is not None and chat.draft_revision == expected_draft_revision
             if draft_cleared:
                 candidate.draft = ""
                 candidate.draft_images = ()
@@ -801,6 +864,8 @@ class InferenceRuntime:
                 await self._retain_unsaved_output(job, exc)
                 return
         await self._complete_job(job)
+        if job.image_output is not None and (job.cancelled or job.error is not None):
+            _ = await self._remove_unused_images(job.image_output.images)
 
     async def _complete_job(self, job: GenerationJob) -> None:
         """Release a saved job and enqueue first-response naming through the same FIFO."""

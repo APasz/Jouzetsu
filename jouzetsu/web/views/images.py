@@ -26,7 +26,7 @@ from ..html import (
     Span,
     Textarea,
 )
-from .controls import close_dialog_button, field
+from .controls import close_dialog_button, field, post_button
 from .feedback import dialog_feedback
 from .icons import IconName, render_icon
 from .model_controls import ModelChoice
@@ -208,14 +208,29 @@ def render_image_viewer() -> HTML:
     return Dialog(
         Div(
             Div(
-                Span(data_viewer_position="true"),
-                Span(cls="jouzetsu-viewer-name"),
-                cls="jouzetsu-viewer-info",
-                role="status",
+                Div(
+                    Span(data_viewer_position="true"),
+                    Span(cls="jouzetsu-viewer-name"),
+                    cls="jouzetsu-viewer-info",
+                    role="status",
+                ),
+                A("Download", download=True, cls="jouzetsu-viewer-download"),
+                post_button(
+                    render_icon("trash"),
+                    action="",
+                    marker="delete-viewer-image",
+                    classes="jouzetsu-icon-button is-delete",
+                    title="Delete image",
+                    aria_label="Delete image",
+                    confirm="Remove this image from the message? If no other references remain, its original and preview "
+                    "will be permanently deleted from disk.",
+                    chat_mutation=True,
+                    disabled=True,
+                ),
+                control("close", "Close", "close"),
+                cls="jouzetsu-viewer-bar",
             ),
-            A("Download", download=True, cls="jouzetsu-viewer-download"),
-            control("close", "Close", "close"),
-            cls="jouzetsu-viewer-bar",
+            dialog_feedback(always_render=True),
         ),
         Div(
             Img(alt="", draggable="false"),

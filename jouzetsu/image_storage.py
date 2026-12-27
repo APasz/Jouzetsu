@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import warnings
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from enum import Enum, auto
 from io import BytesIO
 from pathlib import Path
 from typing import Final
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from .atomic_write import DurableWriteGuard, atomic_write_bytes
+from .async_workers import complete_before_cancelling, run_in_worker
+from .atomic_write import DurableWriteGuard, atomic_write_bytes, remove_path
 from .models import ImageAttachment, ImageMediaType
 
 _IMAGE_FORMATS: Final[dict[str, ImageMediaType]] = {
@@ -22,6 +27,16 @@ _IMAGE_FORMATS: Final[dict[str, ImageMediaType]] = {
     "WEBP": ImageMediaType.WEBP,
 }
 _PREVIEW_SIZE: Final[tuple[int, int]] = (320, 240)
+type StoreImage = Callable[[bytes, str], Awaitable[ImageAttachment]]
+
+
+class ImageCleanup(Enum):
+    """Disk outcome of a change that may release one or more attachments."""
+
+    RETAINED = auto()
+    DEFERRED = auto()
+    DELETED = auto()
+    FAILED = auto()
 
 
 def image_source_key(image: ImageAttachment) -> tuple[str, ImageMediaType, int]:
@@ -75,10 +90,71 @@ class ImageStorage:
         self.directory: Path = directory
         self.limits: ImageLimits = limits or ImageLimits()
         self._write_guard: DurableWriteGuard = DurableWriteGuard()
+        self.publication_lock = asyncio.Lock()
+        self._in_use: Counter[str] = Counter()
+        self._pending_removals: set[str] = set()
+        self.on_release: Callable[[Sequence[ImageAttachment]], Awaitable[ImageCleanup]] | None = None
+
+    async def _reserve(self, image: ImageAttachment) -> None:
+        async with self.publication_lock:
+            self._in_use[image.id] += 1
+
+    async def _release(self, images: Sequence[ImageAttachment], *, discard: bool = False) -> None:
+        released: list[ImageAttachment] = []
+        for image in images:
+            self._in_use[image.id] -= 1
+            if discard:
+                self._pending_removals.add(image.id)
+            if not self._in_use[image.id]:
+                del self._in_use[image.id]
+                if image.id in self._pending_removals:
+                    self._pending_removals.remove(image.id)
+                    released.append(image)
+        if released and self.on_release is not None:
+            _ = await complete_before_cancelling(self.on_release(released))
+
+    def defer_removal_if_busy(self, image_id: str) -> bool:
+        """Recheck ownership when the final writer or download releases the image."""
+        if image_id not in self._in_use:
+            return False
+        self._pending_removals.add(image_id)
+        return True
+
+    @asynccontextmanager
+    async def reading(self, image: ImageAttachment) -> AsyncGenerator[None]:
+        """Keep the file available through the response, including a cancelled transfer."""
+        await self._reserve(image)
+        try:
+            yield
+        finally:
+            await self._release((image,))
+
+    @asynccontextmanager
+    async def batch(self) -> AsyncGenerator[StoreImage]:
+        """Protect each new file until its draft or generation job owns the batch."""
+        staged: list[ImageAttachment] = []
+
+        async def store(data: bytes, name: str) -> ImageAttachment:
+            image, preview = await run_in_worker(self._prepare, data, name)
+            await self._reserve(image)
+            staged.append(image)
+            await complete_before_cancelling(run_in_worker(self._publish, image, data, preview))
+            return image
+
+        published = False
+        try:
+            yield store
+            published = True
+        finally:
+            await self._release(staged, discard=not published)
 
     def store(self, data: bytes, name: str) -> ImageAttachment:
         """Decode and validate an image before publishing its original and preview."""
+        image, preview = self._prepare(data, name)
+        self._publish(image, data, preview)
+        return image
 
+    def _prepare(self, data: bytes, name: str) -> tuple[ImageAttachment, bytes]:
         if not data or len(data) > self.limits.max_image_bytes:
             raise ValueError(f"each image must be between 1 and {self.limits.max_image_bytes:,} bytes")
         try:
@@ -118,18 +194,28 @@ class ImageStorage:
             height=height,
             size_bytes=len(data),
         )
-        original_path: Path = self.path_for(image)
-        preview_path: Path = self.path_for(image, thumbnail=True)
+        return image, preview_data.getvalue()
+
+    def _publish(self, image: ImageAttachment, data: bytes, preview: bytes) -> None:
+        original_path = self.path_for(image)
+        preview_path = self.path_for(image, thumbnail=True)
         with self._write_guard.protect(original_path, preview_path):
             _write_if_changed(original_path, data)
-            _write_if_changed(preview_path, preview_data.getvalue())
-        return image
+            _write_if_changed(preview_path, preview)
 
     def path_for(self, image: ImageAttachment, *, thumbnail: bool = False) -> Path:
         """Resolve only validated content identifiers, never uploaded path names."""
 
         suffix: str = "preview.jpg" if thumbnail else image.media_type.value.split("/")[1]
         return self.directory / f"{image.id}.{suffix}"
+
+    def remove(self, image: ImageAttachment) -> None:
+        """Unlink an unreferenced original and its rebuildable preview."""
+        original = self.path_for(image)
+        preview = self.path_for(image, thumbnail=True)
+        with self._write_guard.protect(original, preview):
+            remove_path(preview)
+            remove_path(original)
 
     def available_path(self, image: ImageAttachment, *, thumbnail: bool = False) -> Path:
         """Repair a missing preview only from its verified original."""
@@ -142,7 +228,12 @@ class ImageStorage:
                 with Image.open(path) as preview:
                     preview.verify()
             except OSError, UnidentifiedImageError:
-                self.store(self._read_original(image), image.name)
+                _, preview_data = self._prepare(self._read_original(image), image.name)
+                # A cancelled request can release its reservation while this worker is decoding.
+                with self._write_guard.protect(original, path):
+                    if not original.is_file():
+                        raise ValueError(f"original image is missing: {image.name}")
+                    _write_if_changed(path, preview_data)
         return path
 
     def validate_available(self, images: Sequence[ImageAttachment]) -> None:
