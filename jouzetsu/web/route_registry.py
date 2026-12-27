@@ -10,15 +10,20 @@ import json
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
+from hashlib import sha256
 from pathlib import Path
 from typing import Final, Literal, Protocol, cast
 from urllib.parse import urlencode
 
-from fastcore.xml import FT  # pyright: ignore[reportMissingTypeStubs]
+from fastcore.xml import (  # pyright: ignore[reportMissingTypeStubs]
+    FT,
+    to_xml,  # pyright: ignore[reportUnknownVariableType]
+)
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import (
     FileResponse,
+    HTMLResponse,
     JSONResponse,
     PlainTextResponse,
     RedirectResponse,
@@ -35,7 +40,7 @@ from ..backend_models import (
     LMStudioTransport,
     ModelRef,
 )
-from ..backend_protocol import BackendReachability
+from ..backend_protocol import BackendError, BackendReachability, QueueJob
 from ..character_presets import CharacterNameSuggestionsCatalog, CharacterPresetCatalog
 from ..config import (
     AppConfig,
@@ -87,6 +92,7 @@ from .ui_events import (
     stream_events as _stream_events,
 )
 from .views.access import render_locked_access_page
+from .views.backends import render_backend_queue, render_backends_settings
 from .views.characters import render_character_page
 from .views.chat import (
     ChatSettingsView,
@@ -160,6 +166,16 @@ def register_routes(context: RouteContext) -> None:
     _register_settings_routes(context)
     _register_access_routes(context)
     _register_backend_routes(context)
+
+
+def _queue_response(backend_id: BackendId, jobs: tuple[QueueJob, ...], previous: str | None) -> Response:
+    """Skip rendering and retransmitting an unchanged queue without caching private HTML."""
+    digest = sha256(repr((backend_id, jobs)).encode()).hexdigest()
+    etag = f'W/"{digest}"'
+    headers = {"ETag": etag, "Cache-Control": "no-store"}
+    if previous == etag:
+        return Response(status_code=304, headers=headers)
+    return HTMLResponse(to_xml(render_backend_queue(backend_id, jobs), indent=False), headers=headers)
 
 
 def _register_page_routes(context: RouteContext) -> None:
@@ -427,10 +443,20 @@ def _register_page_routes(context: RouteContext) -> None:
 
     @context.route("GET", "/fragments/backends", "backends_fragment")
     async def backends_fragment(request: Request) -> FT:
-        from .views.backends import render_backends_settings
-
         _ = await context.access.require(request, require_global_settings=True)
         return render_backends_settings(context.state, active_tab=_query_text(request, "tab"))
+
+    @context.route("GET", "/fragments/backends/{backend_id}/queue", "backend_queue_fragment")
+    async def backend_queue_fragment(request: Request) -> FT | Response:
+        _ = await context.access.require(request, require_global_settings=True)
+        backend_id = BackendId(_path_text(request, "backend_id"))
+        try:
+            jobs = await context.state.inference.backend_queue(backend_id)
+        except BackendError as exc:
+            return render_backend_queue(backend_id, exc)
+        if jobs is None:
+            raise HTTPException(404, "Backend queue unavailable.")
+        return await run_in_worker(_queue_response, backend_id, jobs, request.headers.get("If-None-Match"))
 
     @context.route("GET", "/events", "events")
     async def events(request: Request) -> Response:

@@ -194,7 +194,11 @@ const reconcileSurface = (current, next) => {
             preserved.push([target, form]);
         }
     }
-    preserved.forEach(([target, form]) => target.replaceWith(form));
+    for (const queue of current.querySelectorAll('[data-queue-url][open]')) {
+        const target = next.querySelector(`#${CSS.escape(queue.id)}`);
+        if (target && target.dataset.liveContext === queue.dataset.liveContext) preserved.push([target, queue]);
+    }
+    preserved.forEach(([target, element]) => target.replaceWith(element));
     const restoreModelPickers = synchronizeModelPickers(current, next);
     current.replaceWith(next);
     const restored = focus?.isConnected ? focus
@@ -361,7 +365,8 @@ export class ChatController {
             if (!next) return;
             const selectedTabs = Array.from(current.querySelectorAll('[role="tab"][aria-selected="true"]'), tab => tab.id);
             const openChildren = Array.from(current.querySelectorAll('dialog[open]'), (dialog) => dialog.id);
-            const scrollPositions = new Map([byId('utility-main'), current, ...current.querySelectorAll('dialog, [data-tab-list], .jouzetsu-log-output')].filter(element => element?.id).map(
+            const scrollable = current.querySelectorAll('dialog, [data-tab-list], .jouzetsu-log-output, .jouzetsu-queue-jobs');
+            const scrollPositions = new Map([byId('utility-main'), current, ...scrollable].filter(element => element?.id).map(
                 (element) => [element.id, [element.scrollLeft, element.scrollTop]],
             ));
             const detailKey = (details, index) => details.id || details.dataset.testid || String(index);

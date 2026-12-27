@@ -386,6 +386,7 @@ def test_deletion_preserves_the_empty_state_alongside_an_error(
     deleted = chat.add_message("user", "Delete the final message")
     browser_server.state.session(chat.id).reject(BackendError(BackendErrorCategory.OFFLINE, "Backend offline"))
     _open_chat_page(browser_page)
+    expect(browser_page.locator("[data-composer-status-detail]")).to_have_text("Backend offline")
     browser_page.get_by_test_id(f"delete-message-{deleted.id}").click()
     removing = browser_page.locator(_message_selector(deleted.id))
     expect(removing).to_have_class(re.compile(r"\bis-removing\b"))
@@ -2461,6 +2462,63 @@ def test_lmstudio_responses_transport_can_be_selected_and_saved(
     saved_backend = ConfigStore.for_paths(state.config.paths).load().backends.backend(backend.id)
     assert saved_backend.model_management is not None
     assert saved_backend.model_management.automatic_loading is automatic_loading
+
+
+def test_comfyui_queue_refreshes_only_while_visible(
+    browser_page: Page, browser_server: BrowserServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jouzetsu.backend_models import BackendKind
+    from jouzetsu.backend_protocol import QueueJob
+
+    config = browser_server.state.config
+    backend = replace(config.backends.backends[0], kind=BackendKind.COMFYUI)
+    config.backends = replace(config.backends, backends=(backend,), default_backend_id=None)
+    jobs = AsyncMock(
+        return_value=(
+            QueueJob("external", running=True, priority=0, submitted_at=1700000000),
+            *(QueueJob(f"waiting-{i}", running=False, priority=i) for i in range(1, 16)),
+        )
+    )
+    monkeypatch.setattr(browser_server.client, "queue_jobs", jobs, raising=False)
+    page = browser_page
+    page.clock.install()
+    _open_utility_page(page, "/backends")
+    queue = page.locator("[data-queue-url]")
+    toggle = queue.locator("summary")
+    page.clock.fast_forward(5000)
+    jobs.assert_not_awaited()
+    toggle.click()
+    expect(queue).to_contain_text("1 running · 15 pending")
+    expect(queue.get_by_role("listitem").first).to_contain_text("external")
+    expect(queue.locator("[data-queue-timestamp]")).to_have_text(re.compile(r"2023-11-\d+ .*"))
+    listing = queue.get_by_role("list")
+    with page.expect_response("**/queue") as unchanged:
+        page.clock.fast_forward(5000)
+    assert unchanged.value.status == 304
+    listing.evaluate("list => list.scrollTop = 100")
+    _refresh_utility_in_background(page)
+    assert listing.evaluate("list => list.scrollTop") == 100
+    listing.focus()
+    jobs.return_value = jobs.return_value[:-1]
+    page.clock.fast_forward(5000)
+    expect(queue).to_contain_text("1 running · 14 pending")
+    expect(listing).to_be_focused()
+    assert listing.evaluate("list => list.scrollTop") == 100
+    jobs.side_effect = BackendError(BackendErrorCategory.OFFLINE, "The backend is unreachable.")
+    page.clock.fast_forward(5000)
+    expect(queue).to_contain_text("Queue unavailable. The backend is unreachable.")
+    page.get_by_role("tab", name="+ New Backend").click()
+    calls = jobs.await_count
+    page.clock.fast_forward(5000)
+    assert jobs.await_count == calls
+    jobs.side_effect = None
+    jobs.return_value = ()
+    page.go_back()
+    expect(queue).to_contain_text("Queue is empty.")
+    toggle.click()
+    calls = jobs.await_count
+    page.clock.fast_forward(5000)
+    assert jobs.await_count == calls
 
 
 def test_ollama_backend_can_be_added(browser_page: Page, browser_server: BrowserServer) -> None:

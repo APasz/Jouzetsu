@@ -193,7 +193,7 @@ def _composer_status(view: ChatView, *, editing_message: Message | None) -> _Com
     if not view.generating and view.latest_error is None and view.model_availability is ModelAvailability.UNAVAILABLE:
         return _ComposerStatus(_ComposerStatusState.UNAVAILABLE)
     status = _format_runtime_status(view.runtime_status)
-    return replace(status, detail="Chat title") if view.generating_title else status
+    return replace(status, detail="Chat title") if view.generating_title and view.latest_error is None else status
 
 
 def _render_composer_status_content(

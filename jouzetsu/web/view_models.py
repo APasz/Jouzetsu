@@ -49,7 +49,10 @@ def chat_view(state: AppState, chat_id: str) -> ChatView:
     if live_response is None and job is not None and not job.mode.is_title and job.replacement_id is None:
         live_response = job.preview
     status = session.runtime_status
-    if job is not None and job.mode is GenerationMode.IMAGE and session.latest_error is None:
+    error = session.latest_error
+    if error is not None and status.phase in (RuntimePhase.ERROR, RuntimePhase.OFFLINE):
+        status = replace(status, detail=str(error).partition(". ")[0])
+    elif job is not None and job.mode is GenerationMode.IMAGE and error is None:
         status = replace(status, detail=job.model_name)
     selected = session.chat.inference.selected_backend_id
     profile = session.chat.inference.selected_profile
@@ -62,7 +65,7 @@ def chat_view(state: AppState, chat_id: str) -> ChatView:
         if backend and backend.kind.supports_reasoning_controls
         else None
     )
-    if not session.is_generating and session.latest_error is None:
+    if not session.is_generating and error is None:
         if selected is None or session.chat.inference.selected_model is None:
             status = replace(
                 status,
@@ -94,7 +97,7 @@ def chat_view(state: AppState, chat_id: str) -> ChatView:
         message_action_style=state.config.ui.message_action_style,
         live_response=live_response,
         replacement_id=job.replacement_id if job else None,
-        latest_error=session.latest_error,
+        latest_error=error,
         save_failed=job is not None and job.phase is JobPhase.SAVE_FAILED,
         draft_write_error=state.persistence.chat_write_error is not None,
         model_availability=state.inference.model_availability(session.chat.inference.selected_model)

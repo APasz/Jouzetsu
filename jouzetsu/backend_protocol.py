@@ -239,6 +239,24 @@ class MemoryRelease(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class QueueJob:
+    """Public metadata for one server job, including the local workflow when known."""
+
+    id: str
+    running: bool
+    priority: float
+    submitted_at: float | None = None
+    workflow: str | None = None
+
+
+@runtime_checkable
+class QueueInspection(Protocol):
+    """Read the server's active and pending jobs in execution order."""
+
+    async def queue_jobs(self) -> tuple[QueueJob, ...]: ...
+
+
+@dataclass(frozen=True, slots=True)
 class ImageResult:
     """Terminal event for a completed, locally stored image batch."""
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
@@ -19,6 +20,7 @@ from .backend_base import BackendBase
 from .backend_http import (
     CONNECT_TIMEOUT,
     STREAM_IDLE_TIMEOUT,
+    HttpStatusError,
     HttpTransport,
     json_object,
     nonnegative_integer,
@@ -31,6 +33,7 @@ from .backend_protocol import (
     GenerationRequest,
     ImageResult,
     ModelDiscovery,
+    QueueJob,
 )
 from .comfyui_workflow import Graph, Workflow
 from .image_generation import ImageGeneration, ImageSetting
@@ -39,7 +42,11 @@ from .models import ImageAttachment
 from .runtime import ModelDescriptor
 
 log = logging.getLogger(__name__)
+_RUNNING: Final = "in_progress"
+_QUEUE_STATUSES: Final = (_RUNNING, "pending")
 _POLL_SECONDS: Final = 0.75
+_STATUS_TIMEOUT_RETRIES: Final = 2
+_QUEUE_TIMEOUT_SECONDS: Final = 5
 _JOB_TIMEOUT_SECONDS: Final = 1800
 _CANCEL_TIMEOUT_SECONDS: Final = 5
 _DOWNLOAD_CHUNK_BYTES: Final = 64 * 1024
@@ -99,6 +106,43 @@ def _outputs(raw: dict[str, object], limits: ImageLimits) -> list[_Output]:
     return outputs
 
 
+def _job_request_message(error: BackendError, *, accepted: bool) -> str | None:
+    """Describe the last confirmed operation, preserving more specific adapter errors."""
+    match error:
+        case HttpStatusError(status=404) if accepted:
+            return "ComfyUI cannot find the image job (HTTP 404). Check the job history."
+        case HttpStatusError(status=status):
+            reason = "could not report the job status" if accepted else "did not confirm the image job"
+            return f"ComfyUI {reason} (HTTP {status}). Check the server log."
+        case BackendError(category=BackendErrorCategory.TIMEOUT):
+            reason = (
+                "ComfyUI accepted the image job but stopped responding."
+                if accepted
+                else "ComfyUI did not confirm the image job in time."
+            )
+            return f"{reason} Check the queue before you try again."
+        case BackendError(category=BackendErrorCategory.OFFLINE):
+            return "Jouzetsu cannot reach ComfyUI. Check the connection. Refresh the workflows."
+        case _:
+            return None
+
+
+def _workflow_failure(error: object) -> BackendError:
+    """Translate known execution details without exposing inputs, paths or tracebacks."""
+    match error:
+        case {"exception_type": "torch.OutOfMemoryError" | "torch.cuda.OutOfMemoryError" | "MemoryError"}:
+            message = "ComfyUI ran out of memory. Reduce the image size or batch size."
+        case {"exception_type": "FileNotFoundError"}:
+            message = "ComfyUI could not find a file. Check the models and input files."
+        case {"node_type": "VAEDecode" | "VAEDecodeTiled"}:
+            message = "ComfyUI could not decode the image. Check the VAE model."
+        case {"node_type": "KSampler" | "KSamplerAdvanced" | "SamplerCustomAdvanced"}:
+            message = "Image sampling failed in ComfyUI. Check the server log."
+        case _:
+            message = "The ComfyUI workflow failed. Check the server log."
+    return BackendError(BackendErrorCategory.OTHER, message)
+
+
 class ComfyUIBackend(BackendBase[HttpTransport]):
     """Run named local workflows through the prompt and per-job APIs."""
 
@@ -107,10 +151,49 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
         self._images = images
         self._directory = workflows
         self._workflows: dict[str, Workflow] = {}
+        self._submitted_workflows: dict[str, str] = {}
 
     @property
     def model_management(self) -> None:
         return None
+
+    async def queue_jobs(self) -> tuple[QueueJob, ...]:
+        """Request job summaries only. The raw /queue endpoint includes other clients' graphs."""
+        url = f"{self._transport.base_url}/api/jobs?status={','.join(_QUEUE_STATUSES)}"
+        response = await self._transport.json_request("GET", url, timeout=_QUEUE_TIMEOUT_SECONDS)
+        assert response is not None
+        items = response.get("jobs")
+        if not isinstance(items, list):
+            raise protocol_error("ComfyUI returned an invalid queue.")
+        jobs = [self._queue_job(item) for item in cast(list[object], items)]
+        # The jobs API sorts by creation time, but ComfyUI schedules by priority then ID.
+        jobs.sort(key=lambda job: (not job.running, job.priority, job.id))
+        return tuple(jobs)
+
+    def _queue_job(self, raw: object) -> QueueJob:
+        item = json_object(raw, error="ComfyUI returned an invalid queue entry.")
+        job_id, status, priority = item.get("id"), item.get("status"), item.get("priority")
+        if (
+            not isinstance(job_id, str)
+            or not job_id
+            or job_id != job_id.strip()
+            or not job_id.isprintable()
+            or status not in _QUEUE_STATUSES
+            or not (type(priority) is int or (type(priority) is float and math.isfinite(priority)))
+        ):
+            raise protocol_error("ComfyUI returned an invalid queue entry.")
+        try:
+            created = nonnegative_integer(item, "create_time")
+            submitted_at = created / 1000 if created is not None else None
+        except (BackendError, OverflowError) as exc:
+            raise protocol_error("ComfyUI returned an invalid submission time.") from exc
+        return QueueJob(
+            job_id,
+            running=status == _RUNNING,
+            priority=priority,
+            submitted_at=submitted_at,
+            workflow=self._submitted_workflows.get(job_id),
+        )
 
     async def free_memory(self) -> None:
         base = self._transport.base_url
@@ -163,14 +246,19 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
         if len(request.messages) != 1 or message.role != "user" or message.images or not message.content.strip():
             raise BackendError(BackendErrorCategory.INCOMPATIBLE, "ComfyUI requires one explicit text prompt.")
         graph, settings = workflow.prepare(message.content, request.image_inputs)
-        return self._generate(graph, settings, self._images)
+        return self._generate(request.model.model_id, graph, settings, self._images)
 
     async def _generate(
-        self, graph: Graph, settings: tuple[ImageSetting, ...], images: ImageStorage
+        self, workflow: str, graph: Graph, settings: tuple[ImageSetting, ...], images: ImageStorage
     ) -> AsyncGenerator[ImageResult]:
         limits = images.limits
         started = time.monotonic()
-        result = await self._execute(graph)
+        prompt_id = str(uuid4())
+        self._submitted_workflows[prompt_id] = workflow
+        try:
+            result = await self._execute(graph, prompt_id)
+        finally:
+            del self._submitted_workflows[prompt_id]
         generation = ImageGeneration(settings, time.monotonic() - started)
         try:
             outputs = _outputs(result, limits)
@@ -185,10 +273,31 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
             raise protocol_error("ComfyUI returned an invalid image or exceeded the image limits.") from exc
         yield ImageResult(tuple(attachments), generation)
 
-    async def _execute(self, graph: Graph) -> dict[str, object]:
-        prompt_id = str(uuid4())
+    async def _wait_for_job(self, job_url: str, prompt_id: str) -> dict[str, object]:
+        """Retry only timed-out status reads, resetting the budget on each successful poll."""
+        timeouts = 0
+        while True:
+            try:
+                job = await self._transport.json_request("GET", job_url)
+            except BackendError as exc:
+                if exc.category is not BackendErrorCategory.TIMEOUT or timeouts >= _STATUS_TIMEOUT_RETRIES:
+                    raise
+                timeouts += 1
+            else:
+                timeouts = 0
+                if job is None or job.get("id") != prompt_id:
+                    raise protocol_error("ComfyUI returned a different job.")
+                status = job.get("status")
+                if status in ("completed", "failed", "cancelled"):
+                    return job
+                if status not in _QUEUE_STATUSES:
+                    raise protocol_error("ComfyUI returned an unknown job status.")
+            await asyncio.sleep(_POLL_SECONDS)
+
+    async def _execute(self, graph: Graph, prompt_id: str) -> dict[str, object]:
         base = self._transport.base_url
         job_url = f"{base}/api/jobs/{prompt_id}"
+        accepted = False
         try:
             async with asyncio.timeout(_JOB_TIMEOUT_SECONDS):
                 receipt = await complete_before_cancelling(
@@ -201,36 +310,36 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
                 )
                 if receipt is None or receipt.get("prompt_id") != prompt_id:
                     raise protocol_error("ComfyUI did not confirm the submitted job ID.")
-                if json_object(receipt.get("node_errors", {})):
+                if json_object(receipt.get("node_errors", {}), error="ComfyUI returned an invalid workflow receipt."):
                     raise BackendError(
                         BackendErrorCategory.INCOMPATIBLE,
-                        "ComfyUI rejected part of the workflow. Check the nodes and installed models.",
+                        "ComfyUI rejected part of the workflow. Check the nodes and models.",
                     )
-                while True:
-                    job = await self._transport.json_request("GET", job_url)
-                    if job is None or job.get("id") != prompt_id:
-                        raise protocol_error("ComfyUI returned a different job.")
-                    match job.get("status"):
-                        case "pending" | "in_progress":
-                            await asyncio.sleep(_POLL_SECONDS)
-                        case "completed" | "failed" | "cancelled":
-                            break
-                        case _:
-                            raise protocol_error("ComfyUI returned an unknown job status.")
+                accepted = True
+                job = await self._wait_for_job(job_url, prompt_id)
         except (asyncio.CancelledError, TimeoutError, BackendError) as exc:
+            if not accepted and isinstance(exc, HttpStatusError) and exc.status == 400:
+                raise BackendError(
+                    exc.category, "ComfyUI rejected the workflow (HTTP 400). Check the nodes and models."
+                ) from exc
             # An interrupted submission may have reached the server. Never interrupt other clients.
             try:
                 _ = await self._transport.json_request("POST", f"{job_url}/cancel", timeout=_CANCEL_TIMEOUT_SECONDS)
             except BackendError:
                 log.warning("ComfyUI cancellation unconfirmed job_id=%s", prompt_id)
             if isinstance(exc, TimeoutError):
-                raise BackendError(BackendErrorCategory.TIMEOUT, "ComfyUI generation timed out.") from exc
+                raise BackendError(
+                    BackendErrorCategory.TIMEOUT,
+                    f"The image job exceeded the {_JOB_TIMEOUT_SECONDS // 60}-minute limit.",
+                ) from exc
+            if isinstance(exc, BackendError) and (message := _job_request_message(exc, accepted=accepted)):
+                raise BackendError(exc.category, message) from exc
             raise
-        if job["status"] != "completed":
-            raise BackendError(
-                BackendErrorCategory.OTHER, "ComfyUI did not complete the workflow. Check the server log."
-            )
-        return json_object(job.get("outputs"))
+        if job["status"] == "cancelled":
+            raise BackendError(BackendErrorCategory.OTHER, "ComfyUI cancelled the image job.")
+        if job["status"] == "failed":
+            raise _workflow_failure(job.get("execution_error"))
+        return json_object(job.get("outputs"), error="ComfyUI returned invalid image outputs.")
 
     async def _download(self, output: _Output, limit: int) -> bytes:
         if not limit:
@@ -245,7 +354,7 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
                 timeout=aiohttp.ClientTimeout(total=STREAM_IDLE_TIMEOUT, sock_connect=CONNECT_TIMEOUT),
             ) as response:
                 if response.status != 200:
-                    raise protocol_error(f"ComfyUI image retrieval returned HTTP {response.status}.")
+                    raise protocol_error(f"The image download failed (ComfyUI HTTP {response.status}).")
                 data = BytesIO()
                 async for chunk in response.content.iter_chunked(_DOWNLOAD_CHUNK_BYTES):
                     if data.tell() + len(chunk) > limit:
@@ -253,6 +362,6 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
                     _ = data.write(chunk)
                 return data.getvalue()
         except TimeoutError as exc:
-            raise BackendError(BackendErrorCategory.TIMEOUT, "ComfyUI image retrieval timed out.") from exc
+            raise BackendError(BackendErrorCategory.TIMEOUT, "The image download from ComfyUI timed out.") from exc
         except aiohttp.ClientError as exc:
-            raise protocol_error("Could not retrieve the ComfyUI image.") from exc
+            raise protocol_error("The image download from ComfyUI failed.") from exc

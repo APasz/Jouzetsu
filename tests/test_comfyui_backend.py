@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -17,12 +17,12 @@ from aiohttp import web
 from image_support import image_bytes
 from inference_support import backend
 from test_backends import server
-from web_support import close_web_application, csrf_headers, noop, transport
+from web_support import csrf_headers, noop, transport
 
 from jouzetsu.backend_codec import backend_fingerprint
-from jouzetsu.backend_http import json_object
+from jouzetsu.backend_http import HttpTransport, json_object
 from jouzetsu.backend_models import BackendConfig, BackendConfiguration, BackendKind, ModelRef
-from jouzetsu.backend_protocol import BackendError
+from jouzetsu.backend_protocol import BackendError, BackendErrorCategory
 from jouzetsu.comfyui_backend import Workflow
 from jouzetsu.config import ConfigStore
 from jouzetsu.image_storage import ImageLimits
@@ -33,6 +33,7 @@ from jouzetsu.state import AppState
 from jouzetsu.storage import ChatStorage
 from jouzetsu.web.application import WebApplication
 from jouzetsu.web.view_models import chat_view
+from jouzetsu.web.views.chat import render_chat_fragment, render_chat_live_fragment
 from jouzetsu.web.views.images import workflow_key
 
 _WORKFLOW = "Sketch: ink"
@@ -63,11 +64,13 @@ def _completed(req: web.Request, *images: dict[str, str]) -> web.Response:
 
 @asynccontextmanager
 async def _app(
-    root: Path, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]
+    root: Path, handler: Callable[[web.Request], Awaitable[web.StreamResponse]] | None = None
 ) -> AsyncGenerator[tuple[AppState, ModelRef]]:
     async def route(req: web.Request) -> web.StreamResponse:
         if req.path.endswith("/system_stats"):
             return web.json_response({"system": {"comfyui_version": "0.50.0"}})
+        if handler is None:
+            pytest.fail(f"unexpected request to {req.path}")
         return await handler(req)
 
     async with server(route) as url:
@@ -85,6 +88,10 @@ async def _app(
             yield state, ModelRef(image.id, _WORKFLOW)
         finally:
             assert await state.shutdown()
+
+
+def _client(app: WebApplication, client_ip: str = "127.0.0.1") -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=transport(app, client_ip=client_ip), base_url="http://test")
 
 
 def test_example_binds_only_designated_inputs_without_mutating_template() -> None:
@@ -204,10 +211,7 @@ def test_rejects_malformed_or_unbound_workflow_files(tmp_path: Path, raw: str) -
 
 def test_invalid_workflow_does_not_block_valid_files_or_keep_a_stale_graph(tmp_path: Path) -> None:
     async def exercise() -> None:
-        async def handler(req: web.Request) -> web.Response:
-            pytest.fail(f"unexpected request to {req.path}")
-
-        async with _app(tmp_path, handler) as (state, workflow):
+        async with _app(tmp_path) as (state, workflow):
             chat = await state.new_chat()
             directory = state.config.paths.comfyui_directory
             runtime = state.inference
@@ -234,10 +238,7 @@ def test_invalid_workflow_does_not_block_valid_files_or_keep_a_stale_graph(tmp_p
 
 def test_failed_directory_refresh_blocks_stale_workflows_until_recovery(tmp_path: Path) -> None:
     async def exercise() -> None:
-        async def handler(req: web.Request) -> web.Response:
-            pytest.fail(f"unexpected request to {req.path}")
-
-        async with _app(tmp_path, handler) as (state, workflow):
+        async with _app(tmp_path) as (state, workflow):
             chat = await state.new_chat()
             runtime = state.inference
             with (
@@ -286,9 +287,7 @@ def test_image_web_request_preserves_draft_and_text_profile(tmp_path: Path) -> N
             _ = await runtime.update_draft(chat.id, chat.draft_revision, "ongoing draft")
             web_app = WebApplication(state.config, state, on_startup=noop, on_shutdown=noop)
             try:
-                async with httpx.AsyncClient(
-                    transport=transport(web_app, client_ip="127.0.0.1"), base_url="http://test"
-                ) as client:
+                async with _client(web_app) as client:
                     page = await client.get(f"/chats/{chat.id}")
                     assert "Generate image" in page.text and "Studio / Sketch: ink" in page.text
                     form = {
@@ -372,7 +371,7 @@ def test_image_web_request_preserves_draft_and_text_profile(tmp_path: Path) -> N
                         assert all(not msg.images and prompt != msg.content for msg in request.messages)
             finally:
                 waiting.set()
-                await close_web_application(web_app, state)
+                web_app.close_event_streams()
 
     asyncio.run(exercise())
 
@@ -527,6 +526,157 @@ def test_queued_image_uses_submitted_workflow_after_refresh(tmp_path: Path) -> N
     asyncio.run(exercise())
 
 
+@contextmanager
+def _job_requests(*responses: dict[str, object] | BackendError, poll_seconds: float = 0) -> Generator[AsyncMock]:
+    request = AsyncMock(side_effect=responses)
+    with (
+        patch("jouzetsu.comfyui_backend._POLL_SECONDS", poll_seconds),
+        patch("jouzetsu.comfyui_backend.uuid4", return_value="job"),
+        patch.object(HttpTransport, "json_request", request),
+    ):
+        yield request
+
+
+def _timeouts(count: int) -> Generator[BackendError]:
+    for _ in range(count):
+        yield BackendError(BackendErrorCategory.TIMEOUT, "timeout")
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+def test_image_timeout_explains_last_confirmed_stage_in_chat(tmp_path: Path, accepted: bool) -> None:
+    async def exercise() -> None:
+        async with _app(tmp_path) as (state, workflow):
+            chat = await state.new_chat()
+            receipt: tuple[dict[str, object], ...] = ({"prompt_id": "job"},) if accepted else ()
+            cancel_error = BackendError(BackendErrorCategory.TIMEOUT, "cancel timeout")
+            with _job_requests(*receipt, *_timeouts(3 if accepted else 1), cancel_error) as request:
+                job = await state.inference.generate_image(chat.id, chat.revision, workflow, "private prompt")
+                await job.wait()
+            polls = ["GET"] * 3 if accepted else []
+            assert [call.args[0] for call in request.call_args_list] == ["POST", *polls, "POST"]
+            assert request.call_args.args[1].endswith("/api/jobs/job/cancel")
+            assert job.error is not None and job.error.category is BackendErrorCategory.TIMEOUT
+            reason = (
+                "accepted the image job but stopped responding" if accepted else "did not confirm the image job in time"
+            )
+            view = chat_view(state, chat.id)
+            markup = repr(render_chat_fragment(view))
+            assert reason in repr(render_chat_live_fragment(view))
+            assert reason in markup and "Check the queue before you try again" in markup
+            assert "private prompt" not in markup and not chat.messages
+            await state.inference.dismiss_error(chat.id)
+            assert reason not in repr(render_chat_fragment(chat_view(state, chat.id)))
+
+    asyncio.run(exercise())
+
+
+def test_status_timeouts_retry_the_same_job_and_reset_after_a_successful_read(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        async def handler(req: web.Request) -> web.Response:
+            assert req.path.endswith("/view")
+            return web.Response(body=image_bytes())
+
+        async with _app(tmp_path, handler) as (state, workflow):
+            chat = await state.new_chat()
+            with _job_requests(
+                {"prompt_id": "job"},
+                *_timeouts(2),
+                {"id": "job", "status": "in_progress"},
+                *_timeouts(2),
+                {"id": "job", "status": "completed", "outputs": {"9": {"images": [_OUTPUT]}}},
+            ) as request:
+                job = await state.inference.generate_image(chat.id, chat.revision, workflow, "test")
+                await job.wait()
+            assert job.phase is JobPhase.FINISHED and len(chat.messages) == 1
+            base = state.config.backends.backend(workflow.backend_id).base_url
+            assert [call.args for call in request.call_args_list] == [
+                ("POST", f"{base}/prompt"),
+                *[("GET", f"{base}/api/jobs/job")] * 6,
+            ]
+
+    asyncio.run(exercise())
+
+
+def test_status_retries_cannot_extend_the_job_deadline(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        async with _app(tmp_path) as (state, workflow):
+            chat = await state.new_chat()
+            with (
+                patch("jouzetsu.comfyui_backend._JOB_TIMEOUT_SECONDS", 0.1),
+                _job_requests({"prompt_id": "job"}, *_timeouts(1), {"cancelled": True}, poll_seconds=1) as request,
+            ):
+                job = await state.inference.generate_image(chat.id, chat.revision, workflow, "test")
+                await job.wait()
+            assert job.error is not None and job.error.category is BackendErrorCategory.TIMEOUT
+            assert "exceeded" in str(job.error)
+            assert [call.args[0] for call in request.call_args_list] == ["POST", "GET", "POST"]
+            assert request.call_args.args[1].endswith("/api/jobs/job/cancel")
+
+    asyncio.run(exercise())
+
+
+async def _image_failure(tmp_path: Path, handler: Callable[[web.Request], Awaitable[web.Response]]) -> str:
+    async with _app(tmp_path, handler) as (state, workflow):
+        chat = await state.new_chat()
+        job = await state.inference.generate_image(chat.id, chat.revision, workflow, "test")
+        await job.wait()
+        assert job.phase is JobPhase.FAILED and not chat.messages
+        message = str(state.session(chat.id).latest_error)
+        assert "SECRET" not in message
+        return message
+
+
+@pytest.mark.parametrize(
+    ("accepted", "status", "reason"),
+    [
+        (False, 400, "rejected the workflow"),
+        (False, 500, "did not confirm the image job"),
+        (True, 500, "could not report the job status"),
+        (True, 404, "cannot find the image job"),
+    ],
+)
+def test_image_http_errors_explain_the_operation_without_server_body(
+    tmp_path: Path, accepted: bool, status: int, reason: str
+) -> None:
+    calls: list[str] = []
+
+    async def handler(req: web.Request) -> web.Response:
+        calls.append(req.path)
+        if accepted and req.path.endswith("/prompt"):
+            return web.json_response({"prompt_id": (await _submission(req))["prompt_id"]})
+        if req.path.endswith("/cancel"):
+            return web.json_response({"cancelled": False})
+        return web.Response(status=status, text="SECRET traceback")
+
+    message = asyncio.run(_image_failure(tmp_path, handler))
+    assert reason in message and f"HTTP {status}" in message
+    if not accepted and status == 400:
+        assert calls == ["/v1/prompt"]
+
+
+@pytest.mark.parametrize(
+    ("exception_type", "node_type", "reason"),
+    [
+        ("torch.OutOfMemoryError", "KSampler", "ran out of memory"),
+        ("FileNotFoundError", "VAELoader", "could not find a file"),
+        ("RuntimeError", "VAEDecode", "decode the image"),
+        ("RuntimeError", "KSampler", "Image sampling failed"),
+        ("SECRET", "SECRET", "workflow failed"),
+    ],
+)
+def test_workflow_failure_uses_only_known_error_fields(
+    tmp_path: Path, exception_type: str, node_type: str, reason: str
+) -> None:
+    async def handler(req: web.Request) -> web.Response:
+        if req.path.endswith("/prompt"):
+            return web.json_response({"prompt_id": (await _submission(req))["prompt_id"]})
+        assert req.method == "GET"
+        error = {"exception_type": exception_type, "node_type": node_type, "exception_message": "SECRET"}
+        return web.json_response({"id": req.path.split("/")[-1], "status": "failed", "execution_error": error})
+
+    assert reason in asyncio.run(_image_failure(tmp_path, handler))
+
+
 @pytest.mark.parametrize(
     "failure", ["partial", "job", "missing", "wrong_id", "invalid", "oversize", "batch", "count", "save"]
 )
@@ -587,6 +737,138 @@ def test_failures_publish_no_partial_images_and_save_retry_does_not_resubmit(tmp
                 assert len(cancelled) == 1
             if failure == "batch":
                 assert downloads == 1
+
+    asyncio.run(exercise())
+
+
+def test_queue_fragment_shows_only_active_job_metadata_in_execution_order(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        polling = asyncio.Event()
+        prompt_id = ""
+        requests = 0
+
+        async def handler(req: web.Request) -> web.Response:
+            nonlocal prompt_id, requests
+            if req.path.endswith("/prompt"):
+                prompt_id = str((await _submission(req))["prompt_id"])
+                return web.json_response({"prompt_id": prompt_id})
+            if req.path.endswith("/cancel"):
+                return web.json_response({"cancelled": True})
+            if req.path == f"/v1/api/jobs/{prompt_id}":
+                polling.set()
+                return web.json_response({"id": prompt_id, "status": "pending"})
+            assert req.method == "GET" and req.path == "/v1/api/jobs"
+            assert set(req.query["status"].split(",")) == {"in_progress", "pending"}
+            requests += 1
+            return web.json_response(
+                {
+                    "jobs": [
+                        {"id": "last", "status": "pending", "priority": 0, "extra_data": "SECRET"},
+                        {"id": prompt_id, "status": "pending", "priority": -0.5, "create_time": 1700000000123},
+                        {"id": "external", "status": "in_progress", "priority": 4, "prompt": "SECRET"},
+                    ]
+                }
+            )
+
+        async with _app(tmp_path, handler) as (state, workflow):
+            chat = await state.new_chat()
+            runtime = state.inference
+            job = await runtime.generate_image(chat.id, chat.revision, workflow, "SECRET")
+            await asyncio.wait_for(polling.wait(), timeout=3)
+            app = WebApplication(state.config, state, on_startup=noop, on_shutdown=noop)
+            url = f"/fragments/backends/{workflow.backend_id}/queue"
+            try:
+                async with _client(app) as local, _client(app, "192.0.2.1") as remote:
+                    page = await local.get("/backends")
+                    assert page.text.count("ComfyUI queue") == 1 and f'data-queue-url="{url}"' in page.text
+                    assert (await remote.get(url)).status_code == 403
+                    chat_backend = state.config.backends.chat_backends[0]
+                    for other in (chat_backend.id, "missing"):
+                        assert (await local.get(f"/fragments/backends/{other}/queue")).status_code == 404
+                    assert not requests
+                    response = await local.get(url, headers={"HX-Request": "true"})
+                    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+                    markup = response.text
+                    assert "1 running · 2 pending" in markup and "SECRET" not in markup
+                    assert markup.index("external") < markup.index(prompt_id) < markup.index("last")
+                    assert _WORKFLOW in markup and 'data-queue-timestamp="1700000000.123"' in markup
+                    assert runtime.job(chat.id) is job
+                    await runtime.cancel(chat.id)
+                    assert _WORKFLOW not in (await local.get(url)).text
+                    config = state.config.backends.backend(workflow.backend_id)
+                    await runtime.update_backend(replace(config, enabled=False))
+                    assert "ComfyUI queue" not in (await local.get("/backends")).text
+                    assert (await local.get(url)).status_code == 404
+                    assert requests == 2
+            finally:
+                app.close_event_streams()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("disable", [False, True])
+def test_queue_viewers_share_one_read_without_blocking_backend_edits(tmp_path: Path, disable: bool) -> None:
+    async def exercise() -> None:
+        started = asyncio.Event()
+        finish = asyncio.Event()
+        requests = 0
+
+        async def handler(req: web.Request) -> web.Response:
+            nonlocal requests
+            assert req.path.endswith("/api/jobs")
+            requests += 1
+            started.set()
+            await finish.wait()
+            return web.json_response({"jobs": []})
+
+        async with _app(tmp_path, handler) as (state, workflow):
+            runtime = state.inference
+            config = state.config.backends.backend(workflow.backend_id)
+            first = asyncio.create_task(runtime.backend_queue(config.id))
+            second = asyncio.create_task(runtime.backend_queue(config.id))
+            try:
+                await asyncio.wait_for(started.wait(), timeout=3)
+                if disable:
+                    await asyncio.wait_for(runtime.update_backend(replace(config, enabled=False)), timeout=3)
+                    assert await first is None and await second is None
+                else:
+                    _ = first.cancel()
+                    finish.set()
+                    with pytest.raises(asyncio.CancelledError):
+                        _ = await first
+                    assert await second == ()
+                assert requests == 1
+            finally:
+                finish.set()
+
+    asyncio.run(exercise())
+
+
+def test_queue_failures_do_not_expose_responses_or_change_discovery(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        async def handler(req: web.Request) -> web.Response:
+            assert req.method == "GET" and req.path.endswith("/api/jobs")
+            return response
+
+        async with _app(tmp_path, handler) as (state, workflow):
+            runtime = state.inference
+            health = runtime.health(workflow.backend_id)
+            for response in (
+                web.Response(status=500, text="SECRET"),
+                web.json_response({"jobs": "SECRET"}),
+                web.json_response({"jobs": [{"id": "SECRET", "status": "completed", "priority": 1}]}),
+                web.json_response({"jobs": [{"id": "SECRET", "status": "pending", "priority": True}]}),
+                web.json_response(
+                    {"jobs": [{"id": "SECRET", "status": "pending", "priority": 1, "create_time": 10**400}]}
+                ),
+            ):
+                with pytest.raises(BackendError) as exc:
+                    _ = await runtime.backend_queue(workflow.backend_id)
+                assert "SECRET" not in str(exc.value)
+            response = web.json_response({"jobs": []})
+            assert await runtime.backend_queue(workflow.backend_id) == ()
+            assert runtime.health(workflow.backend_id) == health
+            assert runtime.discovery_error(workflow.backend_id) is None
 
     asyncio.run(exercise())
 

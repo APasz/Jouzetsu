@@ -11,7 +11,14 @@ from dataclasses import dataclass, field
 from itertools import chain
 
 from .backend_models import BackendConfig
-from .backend_protocol import BackendError, BackendErrorCategory, BackendHealth, InferenceBackend, ModelDiscovery
+from .backend_protocol import (
+    BackendError,
+    BackendErrorCategory,
+    BackendHealth,
+    InferenceBackend,
+    ModelDiscovery,
+    QueueJob,
+)
 from .inference_jobs import ChatBusy, GenerationJob
 from .model_downloads import HuggingFaceModel, ModelDownloadJob
 from .runtime import ModelLoadProgress, ModelReady, RuntimePhase
@@ -23,6 +30,7 @@ class BackendRuntime:
     health: BackendHealth = field(default_factory=BackendHealth)
     discovery: ModelDiscovery | None = None
     queue: deque[GenerationJob] = field(default_factory=deque)
+    queue_read: asyncio.Task[tuple[QueueJob, ...]] | None = None
     active: dict[str, GenerationJob] = field(default_factory=dict)
     management_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     maintenance: int = 0

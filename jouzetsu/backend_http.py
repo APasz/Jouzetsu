@@ -21,15 +21,23 @@ _MAX_EVENT_BYTES: Final[int] = 1024 * 1024
 _LINE_END = re.compile(rb"[\r\n]")
 
 
+class HttpStatusError(BackendError):
+    """Expose the status to adapters without retaining the response body."""
+
+    def __init__(self, category: BackendErrorCategory, status: int) -> None:
+        self.status: int = status
+        super().__init__(category, f"The backend returned HTTP {status}.")
+
+
 def protocol_error(
     message: str = "The backend returned an invalid streaming response.",
 ) -> BackendError:
     return BackendError(BackendErrorCategory.PROTOCOL, message)
 
 
-def json_object(raw: object) -> dict[str, object]:
+def json_object(raw: object, *, error: str = "The backend returned an invalid JSON object.") -> dict[str, object]:
     if not isinstance(raw, dict) or any(not isinstance(key, str) for key in cast(dict[object, object], raw)):
-        raise protocol_error()
+        raise protocol_error(error)
     return cast(dict[str, object], raw)
 
 
@@ -104,7 +112,7 @@ def nonnegative_integer(payload: dict[str, object], name: str) -> int | None:
     if value is None:
         return None
     if type(value) is not int or value < 0:
-        raise protocol_error()
+        raise protocol_error("The backend returned an invalid count.")
     return value
 
 
@@ -175,7 +183,7 @@ class HttpTransport:
                 if response.status in unsupported:
                     return None
                 if response.status != 200:
-                    raise BackendError(failure, f"The backend returned HTTP {response.status}.")
+                    raise HttpStatusError(failure, response.status)
                 if not expect_json:
                     return None
                 return json_object(cast(object, await response.json(content_type=None)))
@@ -183,8 +191,8 @@ class HttpTransport:
             raise BackendError(BackendErrorCategory.TIMEOUT, "The backend request timed out.") from exc
         except aiohttp.ClientConnectionError as exc:
             raise BackendError(BackendErrorCategory.OFFLINE, "The backend is unreachable.") from exc
-        except (aiohttp.ClientError, ValueError, TypeError) as exc:
-            raise protocol_error() from exc
+        except (aiohttp.ClientError, ValueError, TypeError, RecursionError) as exc:
+            raise protocol_error("The backend returned an invalid JSON response.") from exc
 
     async def stream_json_request(
         self, url: str, *, payload: dict[str, object], failure: BackendErrorCategory
@@ -199,7 +207,7 @@ class HttpTransport:
                 allow_redirects=False,
             ) as response:
                 if response.status != 200:
-                    raise BackendError(failure, f"The backend returned HTTP {response.status}.")
+                    raise HttpStatusError(failure, response.status)
                 async for data in iter_stream_data(response.content.iter_any(), framing="ndjson"):
                     if data.strip():
                         yield json_object(json.loads(data))

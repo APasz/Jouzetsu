@@ -31,7 +31,7 @@ export const syncElementAttributes = (current, next) => {
 
 export const cloneChildren = (element) => Array.from(element.childNodes, (child) => child.cloneNode(true));
 
-const formatTimestamp = (value, fallback, includeDate) => {
+export const formatTimestamp = (value, fallback, includeDate) => {
     const timestamp = Number(value);
     if (!Number.isFinite(timestamp)) return fallback;
     const date = new Date(timestamp * 1000);

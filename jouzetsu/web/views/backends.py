@@ -8,12 +8,13 @@ from typing import Final, Literal
 from ...backend_codec import backend_fingerprint
 from ...backend_models import (
     BackendConfig,
+    BackendId,
     BackendKind,
     LMStudioTransport,
     ModelRef,
     RegisteredModel,
 )
-from ...backend_protocol import BackendReachability, ModelAvailability
+from ...backend_protocol import BackendError, BackendReachability, ModelAvailability, QueueJob
 from ...model_downloads import DownloadPhase, ModelDownloadJob, huggingface_model_url
 from ...runtime import REASONING_OPTIONS
 from ...sampling import SamplingParameters
@@ -332,6 +333,16 @@ def _backend_panel(state: AppState, backend: BackendConfig) -> HTML:
         P(str(discovery_error), role="status") if discovery_error else None,
         *(P(warning, role="status") for warning in warnings),
         _backend_settings(state, backend, fingerprint=fingerprint),
+        Details(
+            Summary("ComfyUI queue", id=f"queue-toggle-{backend.id}"),
+            render_backend_queue(backend.id),
+            id=f"backend-queue-{backend.id}",
+            cls="jouzetsu-backend-details",
+            data_queue_url=f"/fragments/backends/{backend.id}/queue",
+            data_live_context=fingerprint,
+        )
+        if backend.enabled and state.inference.supports_queue_inspection(backend.id)
+        else None,
         _action(
             "Free VRAM",
             backend,
@@ -397,6 +408,50 @@ def _backend_panel(state: AppState, backend: BackendConfig) -> HTML:
         ),
         id=f"backend-{backend.id}",
         cls="jouzetsu-backend-panel",
+    )
+
+
+def render_backend_queue(backend_id: BackendId, snapshot: tuple[QueueJob, ...] | BackendError | None = None) -> HTML:
+    """Keep queue refreshes independent of the editable backend settings."""
+    rows: list[HTML] = []
+    if snapshot is None:
+        summary = "Loading queue…"
+    elif isinstance(snapshot, BackendError):
+        summary = f"Queue unavailable. {snapshot}"
+    elif not snapshot:
+        summary = "Queue is empty."
+    else:
+        running = sum(job.running for job in snapshot)
+        summary = f"{running} running · {len(snapshot) - running} pending"
+        for index, job in enumerate(snapshot, start=1):
+            rows.append(
+                Div(
+                    Span(
+                        "Running" if job.running else f"Pending #{index - running}",
+                        cls="is-running" if job.running else None,
+                    ),
+                    Div(job.workflow, Small(job.id, cls="jouzetsu-model-identifier")),
+                    Small("Submitted ", Span(data_queue_timestamp=job.submitted_at))
+                    if job.submitted_at is not None
+                    else None,
+                    cls="jouzetsu-queue-job",
+                    role="listitem",
+                )
+            )
+    return Div(
+        Div(summary, role="status"),
+        Div(
+            *rows,
+            role="list",
+            tabindex=0,
+            aria_label="Jobs in execution order",
+            id=f"queue-list-{backend_id}",
+            cls="jouzetsu-queue-jobs",
+        )
+        if rows
+        else None,
+        id=f"queue-jobs-{backend_id}",
+        cls="jouzetsu-backend-queue",
     )
 
 

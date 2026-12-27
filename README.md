@@ -163,7 +163,15 @@ Use **Preview Image** or **Save Image** to return results. Jouzetsu copies
 the output into its image store using the same validation and size limits
 as uploads. ComfyUI may also retain its own history and output files.
 If ComfyUI rejects part of a workflow, Jouzetsu cancels that job and
-leaves the transcript unchanged.
+leaves the transcript unchanged. Once ComfyUI accepts a job, Jouzetsu retries
+a timed-out status check twice before requesting cancellation. A successful
+check resets the retry count. Retries share the original 30-minute deadline
+and never resubmit the workflow.
+
+Open **Backends → ComfyUI → ComfyUI queue** to see running and pending jobs
+from all clients in execution order. The list refreshes while open and shows
+job IDs, submission times and workflow names for jobs Jouzetsu is tracking.
+Jobs still waiting locally in Jouzetsu appear once submitted to ComfyUI.
 
 **Stop** cancels just the selected job. Unloading is manual. If your chat
 model occupies most of the GPU, unload it before generating an image.

@@ -41,6 +41,8 @@ from .backend_protocol import (
     ModelAvailability,
     ModelDiscovery,
     ModelDownloads,
+    QueueInspection,
+    QueueJob,
     UnsafeContextError,
 )
 from .backends import create_backend
@@ -278,6 +280,9 @@ class InferenceRuntime:
 
     def supports_memory_release(self, backend_id: BackendId) -> bool:
         return isinstance(self._backends[backend_id].adapter, MemoryRelease)
+
+    def supports_queue_inspection(self, backend_id: BackendId) -> bool:
+        return isinstance(self._backends[backend_id].adapter, QueueInspection)
 
     def download_catalog(self, backend_id: BackendId) -> HuggingFaceModel | None:
         return self._backends[backend_id].download_catalog
@@ -1005,7 +1010,7 @@ class InferenceRuntime:
                 raise
             self._backends[candidate.id] = replacement
             if disruptive and runtime is not None:
-                await self._close_adapter(runtime.adapter)
+                await self._retire_backend(runtime)
             await self._notify(ChangeKind.CONFIG)
 
     @_command
@@ -1027,7 +1032,7 @@ class InferenceRuntime:
             candidate = self.configuration.remove_backend(backend_id)
             await self._save_configuration(candidate, notify=False)
             del self._backends[backend_id]
-            await self._close_adapter(runtime.adapter)
+            await self._retire_backend(runtime)
             await self._notify(ChangeKind.CONFIG)
 
     @_command
@@ -1303,6 +1308,31 @@ class InferenceRuntime:
         await self._notify(ChangeKind.STATUS)
 
     @_command
+    async def backend_queue(self, backend_id: BackendId) -> tuple[QueueJob, ...] | None:
+        """Share overlapping reads. None means the connection has no accessible queue."""
+        async with self._config_lock:
+            runtime = self._backends.get(backend_id)
+            if (
+                runtime is None
+                or not self.configuration.backend(backend_id).enabled
+                or not isinstance(runtime.adapter, QueueInspection)
+            ):
+                return None
+            read = runtime.queue_read
+            if read is None or read.done():
+                read = runtime.queue_read = asyncio.create_task(runtime.adapter.queue_jobs())
+        try:
+            jobs = await complete_before_cancelling(read)
+        except asyncio.CancelledError:
+            if self._backends.get(backend_id) is not runtime:
+                return None
+            raise
+        finally:
+            if runtime.queue_read is read:
+                runtime.queue_read = None
+        return jobs if self._backends.get(backend_id) is runtime else None
+
+    @_command
     async def free_memory(self, backend_id: BackendId, *, expected_fingerprint: str) -> None:
         """Reserve an idle backend while requesting manual server-wide unloading."""
         async with self._maintenance(backend_id, expected_fingerprint=expected_fingerprint) as runtime:
@@ -1530,6 +1560,13 @@ class InferenceRuntime:
             log.error("runtime shutdown failed error_type=%s", type(exc).__name__)
             return False
         return not any(session.is_generating for session in self.registry.sessions) and not self._unclosed_adapters
+
+    async def _retire_backend(self, runtime: BackendRuntime) -> None:
+        """Stop an in-flight snapshot before closing a replaced or removed connection."""
+        if (read := runtime.queue_read) is not None:
+            _ = read.cancel()
+            _ = await asyncio.wait({read})
+        await self._close_adapter(runtime.adapter)
 
     async def _close_adapter(self, adapter: InferenceBackend) -> None:
         if not any(item is adapter for item in self._unclosed_adapters):

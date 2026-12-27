@@ -10,6 +10,7 @@ import pytest
 
 from jouzetsu.access import AccessDecision
 from jouzetsu.backend_models import BackendConfiguration, GenerationProfile
+from jouzetsu.backend_protocol import BackendError, BackendErrorCategory
 from jouzetsu.config import MessageActionStyle, StarterPrompt
 from jouzetsu.models import CharacterChatBinding, Chat, ChatPromptMode, Message
 from jouzetsu.runtime import (
@@ -560,6 +561,17 @@ def test_model_options_mark_stale_entries_and_retain_the_current_selection() -> 
     assert 'aria-disabled="true"' in unavailable
     assert 'value="missing-model"' in selected
     assert 'aria-disabled="true"' not in selected
+
+
+def test_title_save_error_keeps_its_detail_in_the_live_composer() -> None:
+    detail = "The chat title could not be saved"
+    view = replace(
+        _chat_view(Chat(), generating=True, runtime_status=RuntimeStatus(RuntimePhase.ERROR, detail=detail)),
+        generating_title=True,
+        save_failed=True,
+        latest_error=BackendError(BackendErrorCategory.OTHER, detail),
+    )
+    assert detail in repr(render_chat_live_fragment(view))
 
 
 def test_composer_status_distinguishes_model_loading_from_prompt_processing() -> None:

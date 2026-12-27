@@ -1,5 +1,5 @@
 import { CharacterEditorController } from './character-editor.js';
-import { handleBackendControlChange, synchronizeBackendControls } from './backends.js';
+import { handleBackendControlChange, synchronizeBackendControls, watchBackendQueue } from './backends.js';
 import { ChatController } from './chat.js';
 import { COMPOSER_MENU_SELECTOR, ComposerController, currentComposerDraft } from './composer.js';
 import { DeviceActivityController } from './device-activity.js';
@@ -449,6 +449,7 @@ export const startApplication = () => {
     composer.reconcileViewport();
     characters.initialize();
     synchronizeBackendControls();
+    watchBackendQueue();
     document.querySelectorAll('[data-colour-override]').forEach(
         synchronizeColourOverride,
     );
