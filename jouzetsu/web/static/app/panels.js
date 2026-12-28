@@ -1,8 +1,19 @@
 import { byId } from './dom.js';
 
+/** @param {MouseEvent} event @returns {HTMLDialogElement | null} */
+const dialogBackdropAt = (event) => {
+    const dialog = event.target;
+    if (!(dialog instanceof HTMLDialogElement) || !dialog.open) return null;
+    const { left, right, top, bottom } = dialog.getBoundingClientRect();
+    const { clientX, clientY } = event;
+    return clientX < left || clientX >= right || clientY < top || clientY >= bottom ? dialog : null;
+};
+
 export class PanelController {
     #opener = null;
     #refreshPanel = () => {};
+    /** @type {{dialog: HTMLDialogElement, pointerId: number} | null} */
+    #backdropPress = null;
 
     setRefreshPanel(refreshPanel) {
         this.#refreshPanel = refreshPanel;
@@ -54,6 +65,27 @@ export class PanelController {
     closeDialog(dialog) {
         if (dialog?.open) dialog.close();
         else this.removeTransientParameters();
+    }
+
+    /** @param {PointerEvent} event */
+    handlePointerDown(event) {
+        const dialog = event.isPrimary && event.button === 0 ? dialogBackdropAt(event) : null;
+        this.#backdropPress = dialog ? { dialog, pointerId: event.pointerId } : null;
+    }
+
+    /** @param {PointerEvent} event */
+    handlePointerCancel(event) {
+        if (event.pointerId === this.#backdropPress?.pointerId) this.#backdropPress = null;
+    }
+
+    /** @param {MouseEvent} event */
+    handleBackdropClick(event) {
+        // A drag from a text field can dispatch a click on the dialog at the release coordinates.
+        const press = this.#backdropPress;
+        if (!press) return;
+        this.#backdropPress = null;
+        if (event instanceof PointerEvent && event.pointerId !== press.pointerId) return;
+        if (dialogBackdropAt(event) === press.dialog) press.dialog.close();
     }
 
     activateTab(tab, focus = false, updateHistory = true) {

@@ -11,6 +11,17 @@ from .icons import render_icon
 type HTML = FT
 
 
+def render_streaming_pending() -> HTML:
+    """Show activity until the first text or image arrives."""
+    return Span(
+        *(Span(cls="jouzetsu-streaming-pending-dot", aria_hidden="true") for _ in range(3)),
+        cls="jouzetsu-streaming-pending",
+        role="status",
+        aria_label="Jouzetsu is responding",
+        data_streaming_pending="true",
+    )
+
+
 def storage_warning(state: AppState) -> str:
     """Explain why isolated documents are absent without exposing their contents."""
     chats = state.storage.isolated_count

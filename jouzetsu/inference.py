@@ -977,7 +977,6 @@ class InferenceRuntime:
             )
             response = replace(
                 job.preview,
-                content=job.request.messages[0].content if job.image_output else job.preview.content,
                 images=job.image_output.images if job.image_output else (),
                 image_generation=job.image_output.generation if job.image_output else None,
                 updated_at=time.time(),

@@ -89,7 +89,7 @@ class GenerationJob:
     preview_at: float = field(default=0.0, init=False)
     preview_dirty: bool = field(default=False, init=False)
     preview_task: asyncio.Task[None] | None = field(default=None, init=False)
-    preview: Message = field(default_factory=lambda: Message(role="assistant"), init=False)
+    preview: Message = field(init=False)
     _phase: JobPhase = field(default=JobPhase.QUEUED, init=False)
     _status: RuntimeStatus = field(init=False)
     _error: BackendError | None = field(default=None, init=False)
@@ -101,6 +101,8 @@ class GenerationJob:
     _preview_has_text: bool = field(default=False, init=False)
 
     def __post_init__(self) -> None:
+        prompt = self.request.messages[0].content if self.mode is GenerationMode.IMAGE else ""
+        self.preview = Message(role="assistant", content=prompt)
         queued_at = time.monotonic()
         self._status = RuntimeStatus(
             RuntimePhase.QUEUED,

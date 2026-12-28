@@ -1,4 +1,29 @@
+import { byId } from './dom.js';
 import { csrfHeaders } from './forms.js';
+
+/** @type {WeakMap<HTMLImageElement, string>} */
+const queuedPreviews = new WeakMap();
+
+/** @param {EventTarget | null} image */
+const handleImageResult = (image) => {
+    if (!(image instanceof HTMLImageElement) || !image.complete) return;
+    if (image.hasAttribute('data-image-preview')) {
+        // A frame can expire in transit. Keep the saved gallery or pending dots until a frame loads.
+        image.hidden = !image.naturalWidth;
+        const next = queuedPreviews.get(image);
+        if (next) {
+            queuedPreviews.delete(image);
+            image.src = next;
+        }
+        return;
+    }
+    if (image.naturalWidth || image.hidden || !image.closest('.jouzetsu-image-preview')) return;
+    const placeholder = document.createElement('span');
+    placeholder.textContent = `Image unavailable: ${image.alt}`;
+    placeholder.className = 'jouzetsu-form-help';
+    image.hidden = true;
+    image.after(placeholder);
+};
 
 /** @returns {Promise<{draft_revision: number, source_id?: string}>} */
 export const saveImages = async (action, body) => {
@@ -28,6 +53,10 @@ export class ImageController {
         this.#syncPrimary = syncPrimary;
         this.#drafts = drafts;
         this.#uploadSource = uploadSource;
+        for (const type of ['load', 'error']) {
+            document.addEventListener(type, (event) => handleImageResult(event.target), true);
+        }
+        document.querySelectorAll('.jouzetsu-image-preview img, [data-image-preview]').forEach(handleImageResult);
         document.addEventListener('paste', (event) => {
             const files = event.clipboardData?.files;
             if (!files?.length || !this.#uploadTarget(event, '.jouzetsu-composer')) return;
@@ -72,6 +101,28 @@ export class ImageController {
             if (form?.dataset.chatId === failed.chatId) document.querySelector('.jouzetsu-composer')?.append(failed.node);
             else failed.node.remove();
         }
+    }
+
+    /**
+     * @param {string} jobId
+     * @param {string | undefined} url
+     * @returns {boolean} Whether the frame belongs to the rendered job.
+     */
+    syncPreview(jobId, url) {
+        const preview = byId('generation-preview');
+        if (!(preview instanceof HTMLImageElement) || preview.dataset.imagePreview !== jobId) return false;
+        queuedPreviews.delete(preview);
+        if (preview.getAttribute('src') === (url ?? null)) return true;
+        if (!url) {
+            preview.hidden = true;
+            preview.removeAttribute('src');
+        } else if (preview.complete) {
+            preview.src = url;
+        } else {
+            // Replacing an in-flight request at every step can starve slow connections.
+            queuedPreviews.set(preview, url);
+        }
+        return true;
     }
 
     async flush() {

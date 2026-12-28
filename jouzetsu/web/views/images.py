@@ -32,7 +32,7 @@ from ..html import (
 )
 from .backends import memory_release_form_id, render_memory_release
 from .controls import close_dialog_button, field, post_button
-from .feedback import dialog_feedback
+from .feedback import dialog_feedback, render_streaming_pending
 from .icons import IconName, render_icon
 from .model_controls import ModelChoice
 
@@ -505,9 +505,24 @@ def _image_link(image: ImageAttachment, *, in_message: bool) -> HTML:
     )
 
 
-def render_message_gallery(images: tuple[ImageAttachment, ...]) -> HTML:
-    """Render one square tile per attachment in message order."""
+def render_message_gallery(
+    images: tuple[ImageAttachment, ...], *, job_id: str | None = None, preview_url: str | None = None
+) -> HTML:
+    """Reserve a square tile for the live frame or show the saved attachment links."""
     return Div(
+        Div(
+            Img(
+                src=preview_url,
+                hidden=True,
+                alt="Generation preview",
+                id="generation-preview",
+                data_image_preview=job_id,
+            ),
+            None if images else render_streaming_pending(),
+            cls="jouzetsu-generation-tile",
+        )
+        if job_id is not None
+        else None,
         *(_image_link(image, in_message=True) for image in images),
         cls="jouzetsu-image-grid",
         data_testid="image-gallery",

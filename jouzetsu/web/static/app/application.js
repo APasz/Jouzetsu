@@ -97,15 +97,6 @@ const activateColourOverride = (picker) => {
     synchronizeColourOverride(container);
 };
 
-const markUnavailableImage = (image) => {
-    if (!(image instanceof HTMLImageElement) || image.hidden || !image.closest('.jouzetsu-image-preview')) return;
-    const placeholder = document.createElement('span');
-    placeholder.textContent = `Image unavailable: ${image.alt}`;
-    placeholder.className = 'jouzetsu-form-help';
-    image.hidden = true;
-    image.after(placeholder);
-};
-
 export const startApplication = () => {
     const notices = new NoticeController();
     const composer = new ComposerController({ isUploadingImages: () => images.isUploading });
@@ -126,12 +117,8 @@ export const startApplication = () => {
     panels.setRefreshPanel(chat.replacePanelFragment.bind(chat));
     messages.watchScrollContainer();
 
-    document.addEventListener('error', (event) => markUnavailableImage(event.target), true);
-    document.querySelectorAll('.jouzetsu-image-preview img').forEach((image) => {
-        if (image.complete && image.naturalWidth === 0) markUnavailableImage(image);
-    });
-
     document.addEventListener('click', (event) => {
+        panels.handleBackdropClick(event);
         const target = event.target instanceof Element ? event.target : null;
         if (!target) return;
         composer.handleMenuClick(target);
@@ -345,11 +332,13 @@ export const startApplication = () => {
     document.addEventListener('focusin', (event) => modelPickers.handleFocusIn(event.target));
 
     document.addEventListener('pointerdown', (event) => {
+        panels.handlePointerDown(event);
         modelPickers.handlePointerDown(event);
         messages.handlePointerDown(event);
         const composerElement = event.target instanceof Element ? event.target.closest('.jouzetsu-composer') : null;
         installComposerResize(composerElement, event, composer);
     });
+    document.addEventListener('pointercancel', (event) => panels.handlePointerCancel(event));
     document.addEventListener('click', (event) => messages.handleMessageClick(event));
     document.addEventListener('dblclick', (event) => {
         messages.handleDoubleClick(event);
@@ -433,17 +422,6 @@ export const startApplication = () => {
         }
     });
 
-    document.addEventListener('click', (event) => {
-        const dialog = event.target;
-        if (!(dialog instanceof HTMLDialogElement)) return;
-        const bounds = dialog.getBoundingClientRect();
-        if (
-            event.clientX < bounds.left
-            || event.clientX > bounds.right
-            || event.clientY < bounds.top
-            || event.clientY > bounds.bottom
-        ) dialog.close();
-    });
     // Dialogs are replaced by live refreshes; capture their non-bubbling events.
     document.addEventListener('close', (event) => {
         const dialog = event.target;

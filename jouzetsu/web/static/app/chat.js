@@ -28,6 +28,20 @@ const skipRemovingMessages = (element) => {
     return element;
 };
 
+/** @param {HTMLElement} current @param {HTMLElement} next */
+const retainImageMessageState = (current, next) => {
+    if (current.querySelector('.jouzetsu-image-prompt[open]')) {
+        next.querySelector('.jouzetsu-image-prompt')?.setAttribute('open', '');
+    }
+    // The browser reveals a frame after decoding. Preserve it across unrelated full refreshes.
+    const incoming = next.querySelector('[data-image-preview][src]');
+    if (!(incoming instanceof HTMLImageElement)) return;
+    const preview = current.querySelector('[data-image-preview]');
+    if (preview instanceof HTMLImageElement && preview.getAttribute('src') === incoming.getAttribute('src')) {
+        incoming.hidden = preview.hidden;
+    }
+};
+
 const stableMarkup = (element) => {
     const clone = element.cloneNode(true);
     if (!(clone instanceof HTMLElement)) return '';
@@ -879,9 +893,7 @@ export class ChatController {
             if (existing) {
                 // A new revision alone should not replace a message or reload its images.
                 syncRevisions(existing, nextChild);
-                if (sameChat && existing.dataset.generatedImage && existing.querySelector('.jouzetsu-image-prompt[open]')) {
-                    nextChild.querySelector('.jouzetsu-image-prompt')?.setAttribute('open', '');
-                }
+                if (sameChat && existing.dataset.generatedImage) retainImageMessageState(existing, nextChild);
                 if (existing.isEqualNode(nextChild)) message = existing;
                 else {
                     existing.replaceWith(nextChild);
@@ -969,14 +981,10 @@ export class ChatController {
                 this.scheduleFullRefresh();
                 return;
             }
-            const url = next.dataset.imagePreviewUrl;
-            if (url !== undefined) {
-                const preview = current.querySelector('[data-image-preview]');
-                if (preview && url !== (preview.getAttribute('src') ?? '')) {
-                    preview.hidden = !url;
-                    if (url) preview.src = url;
-                    else preview.removeAttribute('src');
-                }
+            const { imageJobId, imagePreviewUrl } = next.dataset;
+            if (imageJobId && !this.#images.syncPreview(imageJobId, imagePreviewUrl)) {
+                this.scheduleFullRefresh();
+                return;
             }
             const nextMessage = next.querySelector('[data-live-streaming-message-id]');
             if (nextMessage instanceof HTMLElement && !this.#messages.syncStreamingContent(nextMessage)) {

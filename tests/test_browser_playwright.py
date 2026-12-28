@@ -8,6 +8,7 @@ import time
 from collections.abc import AsyncGenerator, Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
+from queue import SimpleQueue
 from threading import Event
 from typing import Final, Literal, TypedDict, cast
 from unittest.mock import AsyncMock, Mock, PropertyMock, patch
@@ -2682,88 +2683,191 @@ def test_failed_image_draft_retries_independently_of_composer(
         assert chat.draft_revision == 0 and not chat.messages
 
 
-def test_image_progress_updates_in_place_and_preview_expires(
-    browser_page: Page, browser_server: BrowserServer, monkeypatch: pytest.MonkeyPatch
-) -> None:
+type ImageStream = tuple[ModelRef, Callable[[ImageProgress | ImageResult], None]]
+
+
+@pytest.fixture()
+def image_stream(browser_server: BrowserServer, monkeypatch: pytest.MonkeyPatch) -> Iterator[ImageStream]:
+    """Let browser assertions drive image progress without timing the backend's steps."""
     backend = _configure_comfyui_backend(browser_server)
-    choice = ModelChoice(workflow_key(backend.id, backend.models[0].descriptor.key), "Edit")
-    sample, decode, tiles, download, finish = Event(), Event(), Event(), Event(), Event()
-    result = browser_server.state.images.store(image_bytes(color="green"), "finished.png")
+    model = ModelRef(backend.id, backend.models[0].descriptor.key)
+    choice = ModelChoice(workflow_key(model.backend_id, model.model_id), "Edit", workflow_parameters=(SEED_PARAMETER,))
+    events: SimpleQueue[ImageProgress | ImageResult | None] = SimpleQueue()
 
     async def stream(_request: GenerationRequest) -> AsyncGenerator[ImageProgress | ImageResult]:
         yield ImageProgress("pending", position=2)
-        _ = await asyncio.to_thread(sample.wait, 10)
-        preview = ImagePreview("image/png", image_bytes())
-        yield ImageProgress(
-            "running",
-            operation=ImageOperation.SAMPLING,
-            steps=(2, 8),
-            preview=preview,
-            estimated_end_at=time.monotonic() + 30,
-        )
-        _ = await asyncio.to_thread(decode.wait, 10)
-        decoding = ImageProgress("running", operation=ImageOperation.DECODING, preview=preview)
-        yield decoding
-        _ = await asyncio.to_thread(tiles.wait, 10)
-        yield replace(decoding, steps=(2, 4), estimated_end_at=time.monotonic() + 10)
-        _ = await asyncio.to_thread(download.wait, 10)
-        yield ImageProgress("downloading")
-        _ = await asyncio.to_thread(finish.wait, 10)
-        yield ImageResult((result,), ImageGeneration((), 1.0))
+        while (event := await asyncio.to_thread(events.get)) is not None:
+            yield event
+            if isinstance(event, ImageResult):
+                return
 
     monkeypatch.setattr(browser_server.client, "stream", stream)
     with patch("jouzetsu.web.view_models._image_workflows", return_value=(choice,)):
-        browser_page.clock.install()
-        _open_chat_page(browser_page)
-        dialog, _, _ = _open_image_prompt(browser_page, "Mountain")
-        dialog.get_by_role("button", name="Generate", exact=True).click()
-        status = browser_page.get_by_test_id("composer-action-status")
         try:
-            expect(status).to_contain_text("ComfyUI #2")
-            eta = status.locator("[data-image-eta-seconds]")
-            expect(eta).to_have_count(0)
-            sample.set()
-            expect(status).to_contain_text("Sampling")
-            expect(status).to_contain_text("Step 2/8")
-            expect(status.get_by_role("progressbar", name="Image sampling progress")).to_have_attribute(
-                "aria-valuenow", "25.000"
-            )
-            preview = browser_page.get_by_role("img", name="Generation preview")
-            expect(preview).to_be_visible()
-            browser_page.wait_for_function("() => document.querySelector('[data-image-preview]')?.naturalWidth > 0")
-            expect(eta).to_be_visible()
-            seconds = eta.locator("span")
-            initial = int(seconds.inner_text())
-            browser_page.clock.fast_forward(2000)
-            assert 0 < int(seconds.inner_text()) < initial
-            decode.set()
-            expect(status).to_contain_text("Decoding")
-            expect(status).not_to_contain_text("Step")
-            expect(eta).to_have_count(0)
-            expect(status.get_by_role("progressbar")).to_have_count(0)
-            expect(preview).to_be_visible()
-            tiles.set()
-            expect(status).to_contain_text("Step 2/4")
-            expect(status.get_by_role("progressbar", name="Image decoding progress")).to_have_attribute(
-                "aria-valuenow", "50.000"
-            )
-            expect(eta).to_be_visible()
-            assert 0 < int(seconds.inner_text()) <= 10
-            browser_page.clock.fast_forward(12000)
-            expect(eta).to_be_hidden()
-            download.set()
-            expect(status).to_contain_text("Downloading")
-            expect(eta).to_have_count(0)
-            expect(browser_page.locator("[data-image-preview]")).to_be_hidden()
-            expect(browser_page.locator("[data-image-preview][src]")).to_have_count(0)
+            yield model, events.put
         finally:
-            sample.set()
-            decode.set()
-            tiles.set()
-            download.set()
-            finish.set()
-        expect(browser_page.get_by_alt_text("finished.png")).to_be_visible()
-        expect(preview).to_have_count(0)
+            events.put(None)
+
+
+@pytest.mark.parametrize("viewport_width", [390, 960])
+def test_image_progress_updates_in_place_and_preview_expires(
+    browser_page: Page, browser_server: BrowserServer, image_stream: ImageStream, viewport_width: int
+) -> None:
+    browser_page.set_viewport_size({"width": viewport_width, "height": 844})
+    _, emit = image_stream
+    result = browser_server.state.images.store(image_bytes(color="green"), "finished.png")
+    browser_page.clock.install()
+    _open_chat_page(browser_page)
+    dialog, _, _ = _open_image_prompt(browser_page, "Mountain")
+    dialog.get_by_role("button", name="Generate", exact=True).click()
+    status = browser_page.get_by_test_id("composer-action-status")
+    expect(status).to_contain_text("ComfyUI #2")
+    surface = browser_page.locator("#message-list .jouzetsu-message-surface")
+    pending = surface.locator("[data-streaming-pending]")
+    expect(pending).to_be_visible()
+    prompt = browser_page.locator("#message-list .jouzetsu-image-prompt")
+    expect(prompt.locator("summary")).to_be_visible()
+    expect(prompt.locator(".jouzetsu-message-text")).to_have_text("Mountain")
+    queued_bounds = surface.bounding_box()
+    eta = status.locator("[data-image-eta-seconds]")
+    expect(eta).to_have_count(0)
+    frame = ImagePreview("image/png", image_bytes(size=(320, 640)))
+    emit(
+        ImageProgress(
+            "running",
+            operation=ImageOperation.SAMPLING,
+            steps=(2, 8),
+            preview=frame,
+            estimated_end_at=time.monotonic() + 30,
+        )
+    )
+    expect(status).to_contain_text("Sampling")
+    expect(status).to_contain_text("Step 2/8")
+    expect(status.get_by_role("progressbar", name="Image sampling progress")).to_have_attribute(
+        "aria-valuenow", "25.000"
+    )
+    preview = browser_page.get_by_role("img", name="Generation preview")
+    expect(preview).to_be_visible()
+    browser_page.wait_for_function("() => document.querySelector('[data-image-preview]')?.naturalWidth > 0")
+    expect(pending).to_be_hidden()
+    expect(surface.get_by_role("link")).to_have_count(0)
+    expect(preview).to_have_css("object-fit", "contain")
+    preview_bounds = preview.bounding_box()
+    assert preview_bounds and preview_bounds["width"] == preview_bounds["height"]
+    assert surface.bounding_box() == queued_bounds
+    expect(eta).to_be_visible()
+    seconds = eta.locator("span")
+    initial = int(seconds.inner_text())
+    browser_page.clock.fast_forward(2000)
+    assert 0 < int(seconds.inner_text()) < initial
+    decoding = ImageProgress("running", operation=ImageOperation.DECODING, preview=frame)
+    emit(decoding)
+    expect(status).to_contain_text("Decoding")
+    expect(status).not_to_contain_text("Step")
+    expect(eta).to_have_count(0)
+    expect(status.get_by_role("progressbar")).to_have_count(0)
+    expect(preview).to_be_visible()
+    emit(replace(decoding, steps=(2, 4), estimated_end_at=time.monotonic() + 10))
+    expect(status).to_contain_text("Step 2/4")
+    expect(status.get_by_role("progressbar", name="Image decoding progress")).to_have_attribute(
+        "aria-valuenow", "50.000"
+    )
+    expect(eta).to_be_visible()
+    assert 0 < int(seconds.inner_text()) <= 10
+    browser_page.clock.fast_forward(12000)
+    expect(eta).to_be_hidden()
+    emit(ImageProgress("downloading"))
+    expect(status).to_contain_text("Downloading")
+    expect(eta).to_have_count(0)
+    expect(browser_page.locator("[data-image-preview]")).to_be_hidden()
+    expect(browser_page.locator("[data-image-preview][src]")).to_have_count(0)
+    expect(pending).to_be_visible()
+    assert surface.bounding_box() == queued_bounds
+    prompt.locator("summary").click()
+    emit(ImageResult((result,), ImageGeneration((), 1.0)))
+    finished = browser_page.get_by_alt_text("finished.png")
+    expect(finished).to_be_visible()
+    assert finished.bounding_box() == preview_bounds
+    assert surface.bounding_box() == queued_bounds
+    expect(prompt.locator(".jouzetsu-message-text")).to_be_visible()
+    expect(preview).to_have_count(0)
+
+
+def test_slow_preview_loads_skip_obsolete_frames_and_expire_on_download(
+    browser_page: Page, image_stream: ImageStream
+) -> None:
+    _, emit = image_stream
+    page = browser_page
+    pending: list[Route] = []
+    page.route("**/image-preview/**", lambda route: pending.append(route))
+    _open_chat_page(page)
+    dialog, _, _ = _open_image_prompt(page, "Mountain")
+    dialog.get_by_role("button", name="Generate", exact=True).click()
+    status = page.get_by_test_id("composer-action-status")
+    expect(status).to_contain_text("ComfyUI #2")
+    preview = ImagePreview("image/png", image_bytes())
+    for step in range(1, 4):
+        emit(ImageProgress("running", operation=ImageOperation.SAMPLING, steps=(step, 4), preview=replace(preview)))
+        expect(status).to_contain_text(f"Step {step}/4")
+    assert len(pending) == 1
+    with page.expect_request("**/image-preview/**"):
+        pending[0].fulfill(content_type=preview.media_type, body=preview.data)
+    expect(page.get_by_role("img", name="Generation preview")).to_be_visible()
+    assert pending[1].request.url.endswith("?v=3")
+    emit(ImageProgress("downloading"))
+    expect(status).to_contain_text("Downloading")
+    pending[1].fulfill(content_type=preview.media_type, body=preview.data)
+    expect(page.locator("[data-image-preview][src]")).to_have_count(0)
+    expect(page.locator("[data-streaming-pending]")).to_be_visible()
+    page.get_by_test_id("stop-generation-button").click()
+    expect(page.locator("[data-image-preview]")).to_have_count(0)
+
+
+def test_regeneration_preview_occupies_the_saved_gallery_position(
+    browser_page: Page, browser_server: BrowserServer, image_stream: ImageStream
+) -> None:
+    model, emit = image_stream
+    images = tuple(
+        browser_server.state.images.store(image_bytes(color=color), f"{color}.png") for color in ("red", "blue")
+    )
+    message = Message(
+        role="assistant",
+        content="Mountain",
+        images=images,
+        attributions=(GenerationAttribution(model, "Studio", "Edit"),),
+    )
+    browser_server.state.chats[0].messages.append(message)
+    _expose_event_source(browser_page)
+    _open_chat_page(browser_page)
+    gallery = browser_page.get_by_test_id("message-list").get_by_test_id("image-gallery")
+    saved = gallery.get_by_role("link")
+    expect(saved).to_have_count(2)
+    original = gallery.bounding_box()
+    assert original
+    pending: list[Route] = []
+    browser_page.route("**/image-preview/**", lambda route: pending.append(route), times=1)
+    browser_page.get_by_role("button", name="Regenerate image").click()
+    expect(browser_page.get_by_test_id("composer-action-status")).to_contain_text("ComfyUI #2")
+    assert gallery.bounding_box() == original
+    with browser_page.expect_request("**/image-preview/**"):
+        emit(ImageProgress("running", preview=ImagePreview("image/png", image_bytes())))
+    expect(saved).to_have_count(2)
+    pending[0].fulfill(status=404)
+    browser_page.wait_for_function("() => document.querySelector('[data-image-preview]')?.complete")
+    expect(saved).to_have_count(2)
+    emit(ImageProgress("running", preview=ImagePreview("image/png", image_bytes(size=(96, 32)))))
+    frame = gallery.get_by_role("img", name="Generation preview")
+    expect(frame).to_be_visible()
+    expect(saved).to_have_count(0)
+    assert gallery.locator(".jouzetsu-generation-tile").bounding_box() == original
+    frame.evaluate("image => { window.loadedFrame = image; }")
+    _refresh_chat_from_event(browser_page)
+    assert frame.evaluate("image => image === window.loadedFrame")
+    emit(ImageResult(tuple(reversed(images)), ImageGeneration((), 1.0)))
+    expect(browser_page.get_by_role("button", name="Regenerate image")).to_be_visible()
+    expect(saved).to_have_count(2)
+    expect(saved.first.get_by_role("img")).to_have_attribute("alt", "blue.png")
+    assert gallery.bounding_box() == original
 
 
 def test_paired_workflow_switches_with_chat_source_across_tabs(
@@ -4630,6 +4734,50 @@ def test_unknown_utility_tab_replaces_the_url_with_the_selected_tab(
     assert name
     expect(browser_page).to_have_url(f"{browser_server.base_url}{path}?tab={name}#page-section")
     assert browser_page.evaluate("history.length === window.initialHistoryLength")
+
+
+def test_dragging_a_text_selection_onto_the_backdrop_keeps_the_dialog_open(browser_page: Page) -> None:
+    _open_utility_page(browser_page, "/backends")
+    browser_page.get_by_role("button", name="Configure Browser test model", exact=True).click()
+    dialog = browser_page.locator("dialog[data-model-dialog][open]")
+    alias = dialog.locator('input[name="alias"]')
+    alias.fill("Unsaved alias")
+    alias.hover()
+    browser_page.mouse.down()
+    browser_page.mouse.move(0, 0, steps=5)
+    browser_page.mouse.up()
+
+    expect(dialog).to_be_visible()
+    expect(alias).to_have_value("Unsaved alias")
+    assert alias.evaluate("input => input.selectionStart < input.selectionEnd")
+
+    browser_page.mouse.down()
+    alias.hover()
+    browser_page.mouse.up()
+    expect(dialog).to_be_visible()
+
+    browser_page.mouse.click(0, 0)
+    expect(dialog).to_be_hidden()
+
+
+def test_cancelled_backdrop_press_cannot_dismiss_a_dialog(touch_browser_page: Page) -> None:
+    page = touch_browser_page
+    _open_utility_page(page, "/backends")
+    page.get_by_role("button", name="Configure Browser test model", exact=True).tap()
+    dialog = page.locator("dialog[data-model-dialog][open]")
+    dialog.evaluate("""dialog => {
+        const send = (type, pointerId) => dialog.dispatchEvent(new PointerEvent(type, {
+            bubbles: true, isPrimary: true, pointerId, pointerType: "touch", clientX: 2, clientY: 2,
+        }));
+        send("pointerdown", 1);
+        send("pointercancel", 1);
+        send("click", 1);
+        send("pointerdown", 2);
+        send("click", 3);
+    }""")
+    expect(dialog).to_be_visible()
+    page.touchscreen.tap(2, 2)
+    expect(dialog).to_be_hidden()
 
 
 @pytest.mark.parametrize("viewport_width", [390, 1280])

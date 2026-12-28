@@ -79,17 +79,16 @@ def chat_view(state: AppState, chat_id: str, *, live: bool = False) -> ChatView:
         live_response = job.preview
     status = session.runtime_status
     error = session.latest_error
+    image_job = job if job is not None and job.mode is GenerationMode.IMAGE else None
     preview_url = None
     image_progress = None
     if error is not None and status.phase in (RuntimePhase.ERROR, RuntimePhase.OFFLINE):
         status = replace(status, detail=str(error).partition(". ")[0])
-    elif job is not None and job.mode is GenerationMode.IMAGE and error is None:
-        status = _image_status(state, job)
-        # Reserve the preview slot only for image jobs, including between frames.
-        preview_url = ""
-        image_progress = job.image_progress
+    elif image_job is not None and error is None:
+        status = _image_status(state, image_job)
+        image_progress = image_job.image_progress
         if image_progress and image_progress.preview:
-            preview_url = f"/chats/{chat_id}/image-preview/{job.id}?v={job.preview_revision}"
+            preview_url = f"/chats/{chat_id}/image-preview/{image_job.id}?v={image_job.preview_revision}"
     selected = session.chat.inference.selected_backend_id
     streaming = live and session.is_generating
     selected_model = None if streaming else session.chat.inference.selected_model
@@ -125,6 +124,7 @@ def chat_view(state: AppState, chat_id: str, *, live: bool = False) -> ChatView:
     return ChatView(
         chat=session.chat,
         image_workflows=() if live else _image_workflows(state),
+        image_job_id=image_job.id if image_job and not image_job.preview.is_generated_image else None,
         image_preview_url=preview_url,
         image_progress=image_progress,
         generating=session.is_generating,

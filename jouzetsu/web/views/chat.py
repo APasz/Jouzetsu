@@ -56,6 +56,7 @@ from .controls import (
     post_button as _post_button,
     reset_form_button as _reset_form_button,
 )
+from .feedback import render_streaming_pending
 from .icons import render_icon as _icon
 from .images import (
     IMAGE_DIALOG_ID,
@@ -81,6 +82,7 @@ class ChatView:
     starter_prompts: tuple[StarterPrompt, ...]
     message_action_style: MessageActionStyle
     image_workflows: tuple[ModelChoice, ...] = ()
+    image_job_id: str | None = None
     image_preview_url: str | None = None
     image_progress: ImageProgress | None = None
     generating_title: bool = False
@@ -101,6 +103,14 @@ class ChatView:
     def has_image_dialog(self) -> bool:
         """Keep the selected workflow and release form available during chat generation."""
         return bool(self.image_workflows) or self.chat.image_draft is not None
+
+    @property
+    def streaming_text_message(self) -> Message | None:
+        """Only text replies accept incremental Markdown updates."""
+        reply = self.live_response
+        if reply is None or self.image_job_id is not None or reply.is_generated_image:
+            return None
+        return reply
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,12 +193,6 @@ def _safe_edit_message(chat: Chat, message_id: str) -> Message | None:
     if message is None or message.role not in {"user", "assistant"} or message.is_generated_image:
         return None
     return message
-
-
-def _streaming_assistant_message(view: ChatView) -> Message | None:
-    """Return the active assistant reply while the current chat is generating."""
-
-    return view.live_response
 
 
 def _composer_status(view: ChatView, *, editing_message: Message | None) -> _ComposerStatus:
@@ -869,10 +873,10 @@ def render_chat_live_fragment(
     chat: Chat = view.chat
     editing_message: Message | None = _safe_edit_message(chat, edit_message_id)
     status: _ComposerStatus = _composer_status(view, editing_message=editing_message)
-    streaming_message: Message | None = _streaming_assistant_message(view)
+    streaming_message = view.streaming_text_message
     reasoning: str = view.generation_reasoning
     streaming_content: HTML | None = None
-    if streaming_message is not None and not streaming_message.is_generated_image:
+    if streaming_message is not None:
         streaming_content = Span(
             render_markdown(streaming_message.content),
             data_live_streaming_message_id=streaming_message.id,
@@ -893,6 +897,7 @@ def render_chat_live_fragment(
             ),
         ),
         id="chat-live-fragment",
+        data_image_job_id=view.image_job_id,
         data_image_preview_url=view.image_preview_url,
         data_chat_id=chat.id,
         data_revision=chat.revision,
@@ -987,6 +992,9 @@ def render_message(view: ChatView, messages: list[Message], index: int, *, editi
     is_last_assistant: bool = is_last and message.role == "assistant" and not generated_image
     is_streaming: bool = view.live_response is not None and message.id == view.live_response.id
     is_regenerating: bool = generating and view.live_response is None and message.id == view.replacement_id
+    image_job_id = view.image_job_id if is_streaming or is_regenerating else None
+    image_message = generated_image or image_job_id is not None
+    streaming_text = is_streaming and view.streaming_text_message is not None
     can_change: bool = not generating and not editing
     can_merge: bool = (
         can_change
@@ -1116,25 +1124,17 @@ def render_message(view: ChatView, messages: list[Message], index: int, *, editi
         )
 
     text: HTML | str
-    if generated_image:
+    if image_message:
         text = message.content
-    elif is_streaming and not message.content:
-        text = Span(
-            Span(cls="jouzetsu-streaming-pending-dot", aria_hidden="true"),
-            Span(cls="jouzetsu-streaming-pending-dot", aria_hidden="true"),
-            Span(cls="jouzetsu-streaming-pending-dot", aria_hidden="true"),
-            cls="jouzetsu-streaming-pending",
-            role="status",
-            aria_label="Jouzetsu is responding",
-            data_streaming_pending="true",
-        )
+    elif streaming_text and not message.content:
+        text = render_streaming_pending()
     else:
         text = render_markdown(message.content)
     body = Div(
         text,
         cls="jouzetsu-message-text",
-        data_streaming_message_id=message.id if is_streaming else None,
-        data_streaming_text=message.content if is_streaming else None,
+        data_streaming_message_id=message.id if streaming_text else None,
+        data_streaming_text=message.content if streaming_text else None,
     )
     action_classes: str = "jouzetsu-message-actions"
     if view.message_action_style is MessageActionStyle.SEMANTIC:
@@ -1142,16 +1142,10 @@ def render_message(view: ChatView, messages: list[Message], index: int, *, editi
 
     return Article(
         Div(
-            Img(
-                src=view.image_preview_url or None,
-                hidden=not view.image_preview_url,
-                alt="Generation preview",
-                data_image_preview="true",
-            )
-            if view.image_preview_url is not None and (is_streaming or is_regenerating)
+            render_message_gallery(message.images, job_id=image_job_id, preview_url=view.image_preview_url)
+            if message.images or image_job_id is not None
             else None,
-            render_message_gallery(message.images) if message.images else None,
-            None if generated_image else body,
+            None if image_message else body,
             Div(
                 Small(
                     cls="jouzetsu-message-updated-at",
@@ -1163,13 +1157,13 @@ def render_message(view: ChatView, messages: list[Message], index: int, *, editi
             ),
             cls="jouzetsu-message-surface",
         ),
-        Details(Summary("Image prompt"), body, cls="jouzetsu-image-prompt") if generated_image else None,
+        Details(Summary("Image prompt"), body, cls="jouzetsu-image-prompt") if image_message else None,
         id="streaming-message" if is_streaming else None,
         cls=" ".join(classes),
         data_message_id=message.id,
         data_can_delete_image="true" if message.images and can_change else None,
         data_replacement_id=view.replacement_id if is_streaming else None,
-        data_generated_image="true" if generated_image else None,
+        data_generated_image="true" if image_message else None,
     )
 
 

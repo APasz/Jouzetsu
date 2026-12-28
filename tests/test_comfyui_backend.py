@@ -339,6 +339,14 @@ def test_image_web_request_preserves_draft_and_text_profile(tmp_path: Path) -> N
                     assert job is not None and job.mode is GenerationMode.IMAGE
                     assert (await client.post(url, data=form, headers=headers)).status_code == 409
                     _ = await runtime.update_draft(chat.id, 0, "Next image", workflow=workflow)
+                    pending = chat_view(state, chat.id)
+                    assert pending.image_job_id == job.id and pending.image_preview_url is None
+                    assert pending.live_response is not None and pending.live_response.content == prompt
+                    assert pending.streaming_text_message is None
+                    assert "&lt;b&gt;flowers&lt;/b&gt;" in repr(render_chat_fragment(pending))
+                    live = repr(render_chat_live_fragment(pending))
+                    assert f'data-image-job-id="{job.id}"' in live
+                    assert "flowers" not in live and "data-live-streaming-message-id" not in live
                     waiting.set()
                     await job.wait()
                     assert job.phase is JobPhase.FINISHED
