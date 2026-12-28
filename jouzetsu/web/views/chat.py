@@ -79,6 +79,7 @@ class ChatView:
     starter_prompts: tuple[StarterPrompt, ...]
     message_action_style: MessageActionStyle
     image_workflows: tuple[ModelChoice, ...] = ()
+    image_preview_url: str | None = None
     generating_title: bool = False
     generation_block_reason: str = ""
     history_generation_block_reason: str = ""
@@ -220,7 +221,9 @@ def _render_composer_status_content(
             aria_live="off",
             data_composer_status_timers="true",
         ),
-        _render_composer_status_load_progress(status.load_progress),
+        _render_composer_status_load_progress(
+            status.load_progress, sampling=status.state is _ComposerStatusState.GENERATING
+        ),
     )
 
 
@@ -244,7 +247,7 @@ def _render_composer_status_timer(
     )
 
 
-def _render_composer_status_load_progress(progress: float | None) -> HTML:
+def _render_composer_status_load_progress(progress: float | None, *, sampling: bool) -> HTML:
     """Render a subtle, accessible load meter when numerical progress is available."""
 
     percent: float | None = _progress_percent(progress)
@@ -259,11 +262,11 @@ def _render_composer_status_load_progress(progress: float | None) -> HTML:
         hidden=percent is None,
         role="progressbar",
         aria_live="off",
-        aria_label="Model loading progress",
+        aria_label="Image sampling progress" if sampling else "Model loading progress",
         aria_valuemin="0",
         aria_valuemax="100",
         aria_valuenow=percent_text,
-        aria_valuetext=(f"{round(percent):d}% loaded" if percent is not None else None),
+        aria_valuetext=(f"{round(percent):d}% {'sampled' if sampling else 'loaded'}" if percent is not None else None),
         data_composer_status_progress="true",
         data_composer_status_load_progress=percent_text,
     )
@@ -869,6 +872,7 @@ def render_chat_live_fragment(
             ),
         ),
         id="chat-live-fragment",
+        data_image_preview_url=view.image_preview_url,
         data_chat_id=chat.id,
         data_revision=chat.revision,
         data_draft_revision=chat.draft_revision,
@@ -1117,6 +1121,14 @@ def render_message(view: ChatView, messages: list[Message], index: int, *, editi
 
     return Article(
         Div(
+            Img(
+                src=view.image_preview_url or None,
+                hidden=not view.image_preview_url,
+                alt="Generation preview",
+                data_image_preview="true",
+            )
+            if view.image_preview_url is not None and (is_streaming or is_regenerating)
+            else None,
             render_message_gallery(message.images) if message.images else None,
             None if generated_image else body,
             Div(
@@ -1543,7 +1555,7 @@ def _format_runtime_status(status: RuntimeStatus) -> _ComposerStatus:
         return timed_status(_ComposerStatusState.REASONING, token_detail)
     if status.phase is RuntimePhase.GENERATING:
         token_detail = count_label(status.output_tokens, "token") if status.output_tokens else status.detail
-        return timed_status(_ComposerStatusState.GENERATING, token_detail)
+        return timed_status(_ComposerStatusState.GENERATING, token_detail, load_progress=status.progress)
     if status.phase is RuntimePhase.QUEUED:
         return timed_status(_ComposerStatusState.QUEUED, status.detail)
     if status.phase is RuntimePhase.STOPPING:

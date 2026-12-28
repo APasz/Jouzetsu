@@ -10,7 +10,7 @@ from .backend_protocol import GenerationRequest, InferenceMessage
 from .config import CONTINUE_PROMPT_CONTENT, GenerationSettings
 from .image_generation import ImageInputs
 from .inference_jobs import GenerationJob, GenerationMode
-from .models import CHAT_TITLE_MAX_LENGTH, Chat, Message
+from .models import CHAT_TITLE_MAX_LENGTH, Chat, ImageAttachment, Message
 from .sampling import SamplingParameters
 
 BRITISH_ENGLISH_INSTRUCTION = (
@@ -56,8 +56,9 @@ def prepare_image_job(
     inputs: ImageInputs = (),
     *,
     replacement_id: str | None = None,
+    source: ImageAttachment | None = None,
 ) -> GenerationJob:
-    """Only the explicit prompt goes to the workflow, independent of the chat profile."""
+    """Pass only explicitly selected workflow inputs, independent of the chat profile."""
     if not config.kind.generates_images or config.id != model.backend_id:
         raise ValueError("select an image generation backend")
     if not prompt.strip():
@@ -69,6 +70,7 @@ def prepare_image_job(
         registered.descriptor.capabilities,
         config.parameter_support,
         image_inputs=inputs,
+        image_source=source,
     )
     return GenerationJob(
         uuid4().hex,

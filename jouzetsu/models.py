@@ -52,7 +52,7 @@ CHARACTER_STORY_PROMPT_CLOSING: str = (
     "unless they ask you to."
 )
 CHARACTER_CUSTOM_PROMPT_PREVIEW_EMPTY: str = "Enter a custom instruction."
-CHAT_SCHEMA_VERSION: Final[int] = 7
+CHAT_SCHEMA_VERSION: Final[int] = 8
 CHAT_TITLE_MAX_LENGTH: Final[int] = 48
 _TITLE_QUOTE_PAIRS: Final[tuple[tuple[str, str], ...]] = (('"', '"'), ("'", "'"), ("“", "”"), ("‘", "’"))
 CHARACTER_SCHEMA_VERSION: Final[int] = 1
@@ -111,6 +111,7 @@ class ImageDraftJSON(TypedDict):
     prompt: str
     revision: int
     parameters: dict[str, str]
+    source: ImageAttachmentJSON | None
 
 
 class ImageSettingJSON(TypedDict):
@@ -122,6 +123,7 @@ class ImageSettingJSON(TypedDict):
 class ImageGenerationJSON(TypedDict):
     settings: list[ImageSettingJSON]
     duration_seconds: float
+    source: ImageAttachmentJSON | None
 
 
 class MessageJSON(TypedDict):
@@ -713,6 +715,11 @@ def image_attachments_from_json(raw: object) -> tuple[ImageAttachment, ...]:
     return decode_images(raw)
 
 
+def validate_image_source(source: object) -> None:
+    if source is not None and not isinstance(source, ImageAttachment):
+        raise TypeError("image source must be an image attachment")
+
+
 def validate_image_references(raw: object) -> None:
     if not isinstance(raw, tuple) or not all(
         isinstance(image, ImageAttachment) for image in cast(tuple[object, ...], raw)
@@ -769,6 +776,11 @@ class Message:
         """Generated images are transcript results, never input to the chat model."""
         return self.role == "assistant" and bool(self.images)
 
+    def image_attachments(self) -> Iterator[ImageAttachment]:
+        yield from self.images
+        if self.image_generation and self.image_generation.source:
+            yield self.image_generation.source
+
     def update_content(self, content: str) -> None:
         """Replace content, clearing stale reasoning and review metadata."""
         if self.is_generated_image:
@@ -819,9 +831,11 @@ class ImageDraft:
     prompt: str
     revision: int
     parameters: ImageInputs = ()
+    source: ImageAttachment | None = None
 
     def __post_init__(self) -> None:
         validate_image_inputs(self.parameters)
+        validate_image_source(self.source)
         if not isinstance(cast(object, self.workflow), ModelRef):
             raise TypeError("image workflow must be a model reference")
         if not isinstance(cast(object, self.prompt), str):
@@ -901,6 +915,10 @@ class Chat:
         return self.image_draft.revision if self.image_draft is not None else 0
 
     @property
+    def image_draft_source(self) -> ImageAttachment | None:
+        return self.image_draft.source if self.image_draft else None
+
+    @property
     def character(self) -> CharacterChatBinding | None:
         """Return the sole cast member for compatibility with single-character chats."""
 
@@ -930,6 +948,8 @@ class Chat:
         if self.id != chat.id:
             raise ValueError("cannot change chat identity")
         displaced = list(self.draft_images) if self.draft_images != chat.draft_images else []
+        if self.image_draft_source and self.image_draft_source != chat.image_draft_source:
+            displaced.append(self.image_draft_source)
         messages: list[Message] = self.messages
         if self.messages is not chat.messages:
             existing_messages = self.message_index()
@@ -940,12 +960,12 @@ class Chat:
                 if message is None:
                     message = candidate
                 else:
-                    if message.images != candidate.images:
-                        displaced.extend(message.images)
+                    if message.images != candidate.images or message.image_generation != candidate.image_generation:
+                        displaced.extend(message.image_attachments())
                     message.apply(candidate)
                 messages.append(message)
             for removed in existing_messages.values():
-                displaced.extend(removed.images)
+                displaced.extend(removed.image_attachments())
         self.title = chat.title
         self.title_source = chat.title_source
         self.created_at = chat.created_at
@@ -974,9 +994,20 @@ class Chat:
     def image_attachments(self) -> Iterator[ImageAttachment]:
         """Include both pending uploads and saved galleries, regardless of role."""
         yield from self.draft_images
+        if self.image_draft_source:
+            yield self.image_draft_source
         for message in self.messages:
             if message.images:
-                yield from message.images
+                yield from message.image_attachments()
+
+    def image_source(self, image_id: str) -> ImageAttachment | None:
+        """Only images still referenced by this chat can be submitted to a workflow."""
+        if not image_id:
+            return None
+        for image in self.image_attachments():
+            if image.id == image_id:
+                return image
+        raise ValueError("The source image is no longer available in this chat.")
 
     def add_message(self, role: Role, content: str = "") -> Message:
         msg: Message = Message(role=role, content=content)

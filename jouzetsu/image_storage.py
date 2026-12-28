@@ -228,7 +228,7 @@ class ImageStorage:
                 with Image.open(path) as preview:
                     preview.verify()
             except OSError, UnidentifiedImageError:
-                _, preview_data = self._prepare(self._read_original(image), image.name)
+                _, preview_data = self._prepare(self.read_original(image), image.name)
                 # A cancelled request can release its reservation while this worker is decoding.
                 with self._write_guard.protect(original, path):
                     if not original.is_file():
@@ -240,9 +240,9 @@ class ImageStorage:
         """Reject missing originals before mutating a transcript for generation."""
 
         for image in {image_source_key(image): image for image in images}.values():
-            _ = self._read_original(image)
+            _ = self.read_original(image)
 
-    def _read_original(self, image: ImageAttachment) -> bytes:
+    def read_original(self, image: ImageAttachment) -> bytes:
         try:
             data: bytes = self.path_for(image).read_bytes()
         except FileNotFoundError as exc:
@@ -259,7 +259,7 @@ class ImageStorage:
         the uploaded original remains untouched.
         """
 
-        data: bytes = self._read_original(image)
+        data: bytes = self.read_original(image)
         media_type: ImageMediaType = image.media_type
         if media_type is ImageMediaType.WEBP:
             with Image.open(BytesIO(data)) as source:

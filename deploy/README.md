@@ -170,13 +170,32 @@ The helper exports the selected Git commit into a temporary local directory and
 transfers that snapshot. Ignored files and edits made after the export cannot
 become part of the deployed code. The Pi is updated directly as before.
 
-Only `jouzetsu/`, `scripts/`, `deploy/`, `tests/`, `pyproject.toml`, `uv.lock` and
+Only `jouzetsu/`, `scripts/`, `deploy/`, `tests/`, `examples/`, `pyproject.toml`, `uv.lock` and
 `README.md` are transferred into `app/`, with the private-path exclusions above.
 Rsync deletes obsolete code while protecting `.venv/`, `config.json`, `data/` and
 the local `jouzetsu/web/static/icon.svg` override.
-Production mutable files reside outside that transfer root. The separately
+The committed examples are fixtures for the Pi test suite and do not install
+active workflows. Production mutable files reside outside that transfer root. The separately
 transferred local deployment settings contain machine identifiers, not application
 credentials. A dry run neither stops services nor copies settings or changes files.
+
+To include the desktop's trusted ComfyUI workflows in a deployment, use
+
+```sh
+bash deploy.sh --workflows --dry-run
+bash deploy.sh --workflows
+```
+
+The flag uses the desktop app's workflow validator, preferring the checkout's
+`.venv`. It snapshots regular, non-hidden `data/comfyui/*.json` files from the
+local checkout and rejects invalid graphs before contacting the Pi.
+This separate transfer updates
+matching names in `/srv/projects/jouzetsu/data/comfyui/` and saves the previous
+version of each changed workflow beside it with a `.bak` suffix. Only the
+most recent backup is kept. Remote-only workflows remain in place. Subfolders,
+symlinks, samples, model weights and chat data stay out of the transfer.
+Check the local workflow list before deployment. These files are outside Git
+and the recorded commit covers the application code only.
 
 After installation, restart and HTTP readiness succeed, the helper atomically
 writes `/srv/projects/jouzetsu/deployment.json` with `commit` (the full object ID)
@@ -193,8 +212,8 @@ can leave partially updated code requiring manual attention. Existing installati
 gain the record after their next successful normal deployment.
 
 An update stops at the first failed transfer/install/check. Inspect the error and
-logs, correct it and rerun deployment. No automated rollback or backups are
-provided. Keep independent backups of irreplaceable data.
+logs, correct it and rerun deployment. There is no automated rollback.
+Keep independent backups of irreplaceable data.
 
 ## Network boundary and Tailscale
 

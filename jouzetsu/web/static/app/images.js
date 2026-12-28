@@ -1,87 +1,33 @@
 import { csrfHeaders } from './forms.js';
-import { DraftController } from './drafts.js';
-import { RETRY_IMAGE_DRAFT_NOTICE_ACTION } from './notices.js';
 
-const imageDialog = () => document.querySelector('[data-image-dialog]');
-export const imageForm = (dialog) => dialog?.querySelector('form[data-chat-mutation]');
-
-export const imageWorkflow = (select) => select.value || select.dataset.unavailableWorkflow;
-
-export const prepareWorkflowControls = (root) => {
-    // Without a minimum, the browser anchors step validation to the value attribute.
-    for (const input of root.querySelectorAll('input[data-parameter-default]:not([min], [step="any"])')) {
-        if (input.defaultValue === input.dataset.parameterDefault) continue;
-        const edit = input.value;
-        input.defaultValue = input.dataset.parameterDefault;
-        input.value = edit;
-    }
+/** @returns {Promise<{draft_revision: number, source_id?: string}>} */
+export const saveImages = async (action, body) => {
+    const response = await window.fetch(action, {
+        method: 'POST', headers: csrfHeaders(), body, cache: 'no-store',
+    });
+    if (response.status === 403) throw new Error('Image upload is not allowed');
+    if (response.status === 409) throw new Error('Draft changed elsewhere. Reload before retrying this upload.');
+    if (!response.ok) throw new Error('Could not save images');
+    const error = new URL(response.url, window.location.origin).searchParams.get('error');
+    if (error) throw new Error(error);
+    return response.json();
 };
-
-export const showWorkflowControls = (dialog) => {
-    const select = dialog.querySelector('select[name="workflow"]');
-    const selected = imageWorkflow(select);
-    const backend = select.selectedOptions[0]?.dataset.memoryBackend;
-    for (const action of dialog.querySelector('[data-memory-actions]').children) {
-        action.hidden = action.dataset.memoryBackend !== backend;
-    }
-    const controls = dialog.querySelector('[data-workflow-controls]');
-    for (const group of controls.querySelectorAll('[data-workflow-fields]')) {
-        group.disabled = group.hidden = group.dataset.workflowFields !== selected;
-    }
-    controls.hidden = !controls.querySelector('[data-workflow-fields]:enabled [data-parameter-default]');
-};
-
-const activeParameters = (dialog) => dialog.querySelectorAll('[data-workflow-fields]:enabled [name]');
-
-const currentImageDraft = () => {
-    const dialog = imageDialog();
-    if (!dialog) return null;
-    const fields = imageForm(dialog).elements;
-    const parameters = new URLSearchParams();
-    for (const control of activeParameters(dialog)) {
-        const unavailable = control.selectedOptions?.[0]?.dataset.unavailableChoice;
-        parameters.append(control.name, unavailable ?? control.value);
-    }
-    return {
-        chatId: fields.namedItem('chat_id').value,
-        revision: Number(dialog.dataset.imageDraftRevision),
-        value: fields.namedItem('prompt').value,
-        workflow: imageWorkflow(fields.namedItem('workflow')),
-        parameters: parameters.toString(),
-    };
-};
-
-export const createImageDrafts = (notices) => new DraftController(currentImageDraft, (message, isError, action) => {
-    const form = imageForm(imageDialog());
-    if (form) notices.announceForForm(form, message, isError, action);
-    else notices.announce(message, isError, action);
-}, {
-    url: '/chat/image-draft',
-    retryAction: RETRY_IMAGE_DRAFT_NOTICE_ACTION,
-    onSaved(chatId, revision) {
-        const dialog = imageDialog();
-        if (dialog?.closest('#chat-fragment')?.dataset.chatId === chatId) {
-            dialog.dataset.imageDraftRevision = String(revision);
-            if (dialog.querySelector(`[data-notice-action="${RETRY_IMAGE_DRAFT_NOTICE_ACTION}"]`)) {
-                notices.clearForForm(imageForm(dialog));
-            }
-        }
-    },
-});
 
 export class ImageController {
     #announce;
     #syncPrimary;
     #drafts;
+    #uploadSource;
     #refresh = async () => {};
     #queue = Promise.resolve(true);
     #pending = 0;
     #failed = [];
 
-    constructor({ announce, syncPrimary, drafts }) {
+    constructor({ announce, syncPrimary, drafts, uploadSource }) {
         this.#announce = announce;
         this.#syncPrimary = syncPrimary;
         this.#drafts = drafts;
+        this.#uploadSource = uploadSource;
         document.addEventListener('paste', (event) => {
             const files = event.clipboardData?.files;
             if (!files?.length || !this.#uploadTarget(event, '.jouzetsu-composer')) return;
@@ -141,21 +87,23 @@ export class ImageController {
 
     handleChange(control) {
         if (!(control instanceof HTMLInputElement) || control.type !== 'file') return;
+        if (control.matches('[data-source-file]') && control.files?.length) {
+            void this.#uploadSource(control.closest('dialog'), control.files[0]);
+            control.value = '';
+            return;
+        }
         const form = control.form;
         if (!(form instanceof HTMLFormElement) || form.dataset.imageUploadForm !== 'true' || !control.files?.length) return;
         form.requestSubmit();
     }
 
     handleClick(target) {
-        const reset = target.closest('[data-reset-workflow]');
-        if (reset) {
-            for (const control of activeParameters(reset.closest('dialog'))) {
-                control.value = control.dataset.parameterDefault;
-            }
-            reset.dispatchEvent(new Event('input', { bubbles: true }));
+        const action = target.closest('[data-reset-workflow], [data-swap-dimensions], [data-remove-source]');
+        if (action) {
+            action.dispatchEvent(new Event('input', { bubbles: true }));
             return true;
         }
-        const button = target.closest('[data-image-picker]');
+        const button = target.closest('[data-image-picker], [data-source-upload]');
         if (!(button instanceof HTMLButtonElement)) return false;
         const input = button.parentElement?.querySelector('input[type="file"]');
         if (!(input instanceof HTMLInputElement)) return false;
@@ -180,7 +128,16 @@ export class ImageController {
     #uploadTarget(event, scope = '#chat-fragment') {
         const target = event.target;
         if (!(target instanceof Element) || !target.closest(scope)) return false;
-        if (!target.closest('dialog')) return Boolean(this.#uploadForm());
+        const dialog = target.closest('dialog');
+        if (!dialog) return Boolean(this.#uploadForm());
+        if (dialog.querySelector('[data-source-picker]:enabled')) {
+            const files = event.clipboardData?.files ?? event.dataTransfer.files;
+            event.preventDefault();
+            if (event.type === 'dragover') event.dataTransfer.dropEffect = 'copy';
+            else if (files.length === 1) void this.#uploadSource(dialog, files[0]);
+            else this.#announce('Choose one source image.', true);
+            return false;
+        }
         // Block file navigation while leaving normal text paste intact.
         if (event.type === 'dragover' || event.type === 'drop') {
             event.preventDefault();
@@ -251,13 +208,7 @@ export class ImageController {
                         const value = form?.elements.namedItem(name)?.value;
                         if (value !== undefined) body.set(name, value);
                     }
-                    const response = await window.fetch(action, {
-                        method: 'POST', headers: csrfHeaders(), body, cache: 'no-store',
-                    });
-                    if (!response.ok) throw new Error(response.status === 403 ? 'Image upload is not allowed' : 'Could not save images');
-                    const error = new URL(response.url, window.location.origin).searchParams.get('error');
-                    if (error) throw new Error(error);
-                    const result = await response.json();
+                    const result = await saveImages(action, body);
                     this.#drafts.savedRevision(body.get('chat_id'), result.draft_revision);
                     await this.#refresh();
                     return succeeded;

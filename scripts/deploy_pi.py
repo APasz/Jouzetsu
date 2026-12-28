@@ -1,9 +1,10 @@
-"""Deploy code from this checkout without copying desktop configuration or production data."""
+"""Deploy committed code and optionally synchronise trusted desktop ComfyUI workflows."""
 
 from __future__ import annotations
 
 import argparse
 import shlex
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -13,7 +14,7 @@ from pathlib import Path
 from deploy.configuration import LOCAL_CONFIGURATION, PROJECT_ROOT, load_deployment_settings
 
 SOURCE_ROOT = Path(__file__).resolve().parents[1]
-CODE_PATHS = ("jouzetsu", "scripts", "deploy", "tests", "pyproject.toml", "uv.lock", "README.md")
+CODE_PATHS = ("jouzetsu", "scripts", "deploy", "tests", "examples", "pyproject.toml", "uv.lock", "README.md")
 
 
 def committed_revision(source: Path) -> str:
@@ -134,11 +135,53 @@ def sync_local_configuration(source: Path, destination: str) -> None:
     )
 
 
+def workflow_transfer(source: Path, staging: Path, destination: str, *, dry_run: bool) -> list[str]:
+    """Snapshot top-level workflow files before stopping the service. Never prune remote data."""
+    # Ordinary deployments only need the standard library. Workflow validation uses the app.
+    try:
+        from jouzetsu.backend_protocol import BackendError
+        from jouzetsu.comfyui_workflow import Workflow
+    except (ImportError, SyntaxError) as exc:
+        raise ValueError("Workflow validation requires the app environment. Run uv sync and retry deploy.sh.") from exc
+
+    staging.mkdir()
+    files: list[str] = []
+    for path in sorted(source.iterdir()):
+        if path.suffix != ".json" or path.name.startswith(".") or path.is_symlink() or not path.is_file():
+            continue
+        target = staging / path.name
+        _ = shutil.copyfile(path, target)
+        try:
+            _ = Workflow.load(target)
+        except BackendError as exc:
+            raise ValueError(str(exc)) from exc
+        files.append(str(target))
+    if not files:
+        raise ValueError(f"No workflow files found in {source}")
+    return [
+        "rsync",
+        "--checksum",
+        "--itemize-changes",
+        "--perms",
+        "--chmod=F660",
+        "--backup",
+        "--suffix=.bak",
+        "--delay-updates",
+        *(["--dry-run"] if dry_run else []),
+        "--",
+        *files,
+        destination.rstrip("/") + "/",
+    ]
+
+
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     _ = parser.add_argument("--sync-only", action="store_true", help="initial transfer before the service exists")
     _ = parser.add_argument(
-        "--dry-run", action="store_true", help="preview the code transfer without stopping or changing anything"
+        "--workflows", action="store_true", help="also copy local data/comfyui/*.json, backing up replaced workflows"
+    )
+    _ = parser.add_argument(
+        "--dry-run", action="store_true", help="preview transfers without stopping or changing anything"
     )
     arguments = parser.parse_args(argv)
     try:
@@ -151,6 +194,17 @@ def main(argv: Sequence[str] | None = None) -> None:
     with tempfile.TemporaryDirectory(prefix="jouzetsu-deploy-") as temporary:
         source = Path(temporary)
         export_committed_source(SOURCE_ROOT, commit, source)
+        workflows = None
+        if arguments.workflows:
+            try:
+                workflows = workflow_transfer(
+                    SOURCE_ROOT / "data" / "comfyui",
+                    source / ".workflows",
+                    f"{host}:{PROJECT_ROOT / 'data' / 'comfyui'}",
+                    dry_run=arguments.dry_run,
+                )
+            except (OSError, ValueError) as exc:
+                parser.exit(2, f"{exc}\n")
         print(f"{'Previewing' if arguments.dry_run else 'Deploying'} commit {commit}", flush=True)
         if not arguments.sync_only and not arguments.dry_run:
             remote(host, ["systemctl", "stop", "jouzetsu.service"], administrator=True, sudo_password=sudo_password)
@@ -158,6 +212,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             rsync_arguments(source, f"{host}:{PROJECT_ROOT / 'app'}", dry_run=arguments.dry_run),
             check=True,
         )
+        if workflows:
+            print("Synchronising local ComfyUI workflows", flush=True)
+            subprocess.run(workflows, check=True)
         if arguments.dry_run:
             return
     sync_local_configuration(

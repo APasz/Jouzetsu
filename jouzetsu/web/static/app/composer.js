@@ -387,7 +387,7 @@ export class ComposerController {
         currentProgress.hidden = false;
         currentProgress.dataset.composerStatusLoadProgress = percentText;
         currentProgress.setAttribute('aria-valuenow', percentText);
-        currentProgress.setAttribute('aria-valuetext', `${Math.round(percent)}% loaded`);
+        for (const name of ['aria-label', 'aria-valuetext']) currentProgress.setAttribute(name, nextProgress.getAttribute(name));
         currentFill.style.setProperty(
             COMPOSER_STATUS_LOAD_PROGRESS_PROPERTY,
             `${percentText}%`,

@@ -33,7 +33,15 @@ from playwright.sync_api import (
 
 from jouzetsu.backend_codec import backend_fingerprint
 from jouzetsu.backend_models import BackendConfig, GenerationAttribution, ModelRef, RegisteredModel, new_backend_id
-from jouzetsu.backend_protocol import BackendError, BackendErrorCategory, ModelDownloads
+from jouzetsu.backend_protocol import (
+    BackendError,
+    BackendErrorCategory,
+    GenerationRequest,
+    ImagePreview,
+    ImageProgress,
+    ImageResult,
+    ModelDownloads,
+)
 from jouzetsu.config import (
     CONTINUE_PROMPT_CONTENT,
     ConfigStore,
@@ -43,7 +51,7 @@ from jouzetsu.config import (
     StarterPrompt,
 )
 from jouzetsu.huggingface import parse_huggingface_model
-from jouzetsu.image_generation import SEED_PARAMETER, WorkflowParameter
+from jouzetsu.image_generation import NEGATIVE_KEY, SEED_PARAMETER, SOURCE_PARAMETER, ImageGeneration, WorkflowParameter
 from jouzetsu.model_downloads import (
     DownloadPhase,
     DownloadProgress,
@@ -2558,6 +2566,139 @@ def test_failed_image_draft_retries_independently_of_composer(
         chat = browser_server.state.chats[0]
         assert chat.image_draft and chat.image_draft.prompt == "Recover this"
         assert chat.draft_revision == 0 and not chat.messages
+
+
+def test_image_progress_updates_in_place_and_preview_expires(
+    browser_page: Page, browser_server: BrowserServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = _configure_comfyui_backend(browser_server)
+    choice = ModelChoice(workflow_key(backend.id, backend.models[0].descriptor.key), "Edit")
+    sample, download, finish = Event(), Event(), Event()
+    result = browser_server.state.images.store(image_bytes(color="green"), "finished.png")
+
+    async def stream(_request: GenerationRequest) -> AsyncGenerator[ImageProgress | ImageResult]:
+        yield ImageProgress("pending", position=2)
+        _ = await asyncio.to_thread(sample.wait, 10)
+        yield ImageProgress("running", sampling=(2, 8), preview=ImagePreview("image/png", image_bytes()))
+        _ = await asyncio.to_thread(download.wait, 10)
+        yield ImageProgress("downloading")
+        _ = await asyncio.to_thread(finish.wait, 10)
+        yield ImageResult((result,), ImageGeneration((), 1.0))
+
+    monkeypatch.setattr(browser_server.client, "stream", stream)
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(choice,)):
+        _open_chat_page(browser_page)
+        dialog, _, _ = _open_image_prompt(browser_page, "Mountain")
+        dialog.get_by_role("button", name="Generate", exact=True).click()
+        status = browser_page.get_by_test_id("composer-action-status")
+        try:
+            expect(status).to_contain_text("ComfyUI #2")
+            sample.set()
+            expect(status).to_contain_text("Step 2/8")
+            expect(status.get_by_role("progressbar", name="Image sampling progress")).to_have_attribute(
+                "aria-valuenow", "25.000"
+            )
+            preview = browser_page.get_by_role("img", name="Generation preview")
+            expect(preview).to_be_visible()
+            browser_page.wait_for_function("() => document.querySelector('[data-image-preview]')?.naturalWidth > 0")
+            download.set()
+            expect(status).to_contain_text("Downloading")
+            expect(browser_page.locator("[data-image-preview]")).to_be_hidden()
+            expect(browser_page.locator("[data-image-preview][src]")).to_have_count(0)
+        finally:
+            sample.set()
+            download.set()
+            finish.set()
+        expect(browser_page.get_by_alt_text("finished.png")).to_be_visible()
+        expect(preview).to_have_count(0)
+
+
+def test_workflow_dimensions_negative_prompt_and_source_are_draft_scoped(
+    touch_browser_page: Page,
+    browser_server: BrowserServer,
+) -> None:
+    page = touch_browser_page
+    _ = _seed_gallery(browser_server, generated=True)
+    chat = browser_server.state.chats[0]
+    original = chat.messages[-1].images[0]
+    parameters = (
+        SOURCE_PARAMETER,
+        WorkflowParameter(NEGATIVE_KEY, "Negative prompt", "blurry"),
+        WorkflowParameter("8.value", "Canvas width", 1024, 64, 4096, 16, dimension="width"),
+        WorkflowParameter("9.value", "Height", 1024, 64, 4096, 16, dimension="height"),
+    )
+    choice = replace(_image_choice("Edit"), workflow_parameters=parameters)
+    text_choice = _image_choice("Text")
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(choice, text_choice)):
+        _open_chat_page(page)
+        dialog, workflow, _ = _open_image_prompt(page, "Edit the scene")
+        _ = workflow.select_option(choice.key)
+        source = dialog.get_by_role("combobox", name="Source image")
+        _ = source.select_option(original.id)
+        preview = dialog.get_by_role("img", name="Source preview")
+        expect(preview).to_have_attribute("src", f"/images/{original.id}?thumbnail=1")
+        negative = dialog.get_by_role("textbox", name="Negative prompt")
+        expect(negative).to_have_value("blurry")
+        negative.fill("blur\nnoise")
+        width = dialog.get_by_role("spinbutton", name="Canvas width")
+        height = dialog.get_by_role("spinbutton", name="Height")
+        _ = dialog.get_by_role("combobox", name="Apply aspect ratio").select_option("16:9")
+        expect(width).to_have_value("1360")
+        expect(height).to_have_value("768")
+        dialog.get_by_role("button", name="Swap width and height").click()
+        expect(width).to_have_value("768")
+        expect(height).to_have_value("1360")
+        with page.expect_response(lambda response: response.url.endswith(f"/chats/{chat.id}/images")) as upload:
+            dialog.locator("[data-source-file]").set_input_files(
+                {"name": "source.png", "mimeType": "image/png", "buffer": image_bytes(color="purple")}
+            )
+        assert upload.value.ok
+        saved = chat.image_draft_source
+        assert saved and saved.id != original.id and saved.name == "source.png"
+        assert not chat.draft_images
+        expect(preview).to_have_attribute("src", f"/images/{saved.id}?thumbnail=1")
+        page.reload()
+        _ = _open_image_prompt(page)
+        expect(source).to_have_value(saved.id)
+        expect(negative).to_have_value("blur\nnoise")
+        expect(width).to_have_value("768")
+        dialog.get_by_role("button", name="Reset settings").click()
+        expect(width).to_have_value("1024")
+        expect(negative).to_have_value("blurry")
+        expect(source).to_have_value(saved.id)
+        with page.expect_response("**/chat/image-draft"):
+            _ = workflow.select_option(label="Text")
+        expect(source).not_to_be_visible()
+        expect(negative).not_to_be_visible()
+        assert dialog.locator("form[data-chat-mutation]").evaluate("form => !new FormData(form).has('source_id')")
+        page.reload()
+        _ = _open_image_prompt(page)
+        expect(workflow).to_have_value(text_choice.key)
+        _ = workflow.select_option(choice.key)
+        expect(source).to_have_value(saved.id)
+        with page.expect_response("**/chat/image-draft"):
+            dialog.get_by_role("button", name="Remove source").click()
+        expect(source).to_have_value("")
+        assert chat.image_draft_source is None
+        assert not browser_server.state.images.path_for(saved).exists()
+
+
+def test_aspect_presets_respect_asymmetric_limits_and_unaligned_maxima(browser_page: Page) -> None:
+    choice = replace(
+        _image_choice("Panorama"),
+        workflow_parameters=(
+            WorkflowParameter("1.width", "Width", 1024, 768, 1280, 64, dimension="width"),
+            WorkflowParameter("1.height", "Height", 512, 256, 780, 128, dimension="height"),
+        ),
+    )
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(choice,)):
+        _open_chat_page(browser_page)
+        dialog, _, _ = _open_image_prompt(browser_page)
+        ratio = dialog.get_by_role("combobox", name="Apply aspect ratio")
+        expect(ratio.locator('option[value="3:4"]')).to_be_disabled()
+        _ = ratio.select_option("1:1")
+        expect(dialog.get_by_role("spinbutton", name="Width")).to_have_value("768")
+        expect(dialog.get_by_role("spinbutton", name="Height")).to_have_value("768")
 
 
 def test_saved_parameter_edit_does_not_change_the_workflow_step_base(browser_page: Page) -> None:

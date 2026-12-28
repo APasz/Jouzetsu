@@ -10,7 +10,7 @@ import { addCsrfToken, liveFormBody, preservePasswordVisibility, randomIdentifie
 import { synchronizeBackendControls } from './backends.js';
 import { synchronizeModelPickers } from './model-picker.js';
 import { COMPOSER_MENU_SELECTOR } from './composer.js';
-import { imageForm, imageWorkflow, prepareWorkflowControls, showWorkflowControls } from './images.js';
+import { imageForm, imageWorkflow, prepareWorkflowControls, showWorkflowControls } from './workflows.js';
 
 const FULL_REFRESH = 'full';
 const COMPOSER_REFRESH = 'composer';
@@ -945,6 +945,15 @@ export class ChatController {
             )) {
                 this.scheduleFullRefresh();
                 return;
+            }
+            const url = next.dataset.imagePreviewUrl;
+            if (url !== undefined) {
+                const preview = current.querySelector('[data-image-preview]');
+                if (preview && url !== (preview.getAttribute('src') ?? '')) {
+                    preview.hidden = !url;
+                    if (url) preview.src = url;
+                    else preview.removeAttribute('src');
+                }
             }
             const nextMessage = next.querySelector('[data-live-streaming-message-id]');
             if (nextMessage instanceof HTMLElement && !this.#messages.syncStreamingContent(nextMessage)) {

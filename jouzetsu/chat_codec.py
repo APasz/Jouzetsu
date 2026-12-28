@@ -116,9 +116,14 @@ def _decode_image_draft(decoder: JsonDecoder, raw: object, *, path: str) -> Imag
         )
         for key, value in decoder.mapping(values.get("parameters"), path=f"{path}.parameters").items()
     )
+    source = _decode_source(values.get("source"), path=path)
     return decoder.construct(
-        lambda: ImageDraft(ModelRef(BackendId(backend_id), model_id), prompt, revision, parameters), path=path
+        lambda: ImageDraft(ModelRef(BackendId(backend_id), model_id), prompt, revision, parameters, source), path=path
     )
+
+
+def _decode_source(raw: object, *, path: str) -> ImageAttachment | None:
+    return None if raw is None else decode_image_attachment(raw, path=f"{path}.source")
 
 
 def _decode_generation(decoder: JsonDecoder, raw: object, *, path: str) -> ImageGeneration | None:
@@ -139,7 +144,8 @@ def _decode_generation(decoder: JsonDecoder, raw: object, *, path: str) -> Image
             decoder.issue(f"{location}.value", "must be a scalar")
             continue
         settings.append(ImageSetting(key, label, value))
-    return decoder.construct(lambda: ImageGeneration(tuple(settings), seconds), path=path)
+    source = _decode_source(values.get("source"), path=path)
+    return decoder.construct(lambda: ImageGeneration(tuple(settings), seconds, source), path=path)
 
 
 def decode_message(raw: object, *, path: str = "message") -> Message:
@@ -239,6 +245,7 @@ def encode_message(message: Message) -> MessageJSON:
         "updated_at": message.updated_at,
         "attributions": [encode_attribution(item) for item in message.attributions],
         "image_generation": {
+            "source": encode_image_attachment(generation.source) if generation.source else None,
             "duration_seconds": generation.duration_seconds,
             "settings": [{"key": item.key, "label": item.label, "value": item.value} for item in generation.settings],
         }
@@ -263,6 +270,7 @@ def encode_chat(chat: Chat) -> ChatJSON:
         "draft": chat.draft,
         "draft_images": [encode_image_attachment(image) for image in chat.draft_images],
         "image_draft": {
+            "source": encode_image_attachment(chat.image_draft.source) if chat.image_draft.source else None,
             "backend_id": chat.image_draft.workflow.backend_id,
             "model_id": chat.image_draft.workflow.model_id,
             "prompt": chat.image_draft.prompt,

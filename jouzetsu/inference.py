@@ -36,6 +36,7 @@ from .backend_protocol import (
     BackendErrorCategory,
     BackendHealth,
     BackendReachability,
+    ImageProgress,
     ImageResult,
     InferenceBackend,
     MemoryRelease,
@@ -298,6 +299,11 @@ class InferenceRuntime:
     def job(self, chat_id: str) -> GenerationJob | None:
         return self.registry.get(chat_id).job if chat_id in self.registry else None
 
+    def queue_position(self, job: GenerationJob) -> int | None:
+        """One-based position among jobs awaiting local dispatch."""
+        queue = self._backends[job.request.model.backend_id].queue
+        return next((i for i, item in enumerate(queue, 1) if item is job), None)
+
     def _reject(self, chat_id: str, error: BackendError) -> None:
         self.registry.get(chat_id).reject(error)
 
@@ -342,7 +348,7 @@ class InferenceRuntime:
                     del candidates[image_id]
             if not candidates:
                 return ImageCleanup.DEFERRED
-            return await run_in_worker(self._remove_unarchived_images, candidates)
+            return await complete_before_cancelling(run_in_worker(self._remove_unarchived_images, candidates))
 
     def _remove_unarchived_images(self, candidates: dict[str, ImageAttachment]) -> ImageCleanup:
         try:
@@ -470,7 +476,7 @@ class InferenceRuntime:
             chat = self._editable(chat_id, expected_revision)
 
             async def publish() -> None:
-                if chat.draft_images:
+                if chat.draft_images or chat.image_draft_source:
                     await self.persistence.save_chat_candidate(chat)
                 await self.persistence.delete_chat(chat_id)
                 _ = self.registry.remove(chat_id)
@@ -488,6 +494,8 @@ class InferenceRuntime:
         *,
         workflow: ModelRef | None = None,
         image_inputs: ImageInputs = (),
+        source_id: str | None = None,
+        uploaded_source: ImageAttachment | None = None,
     ) -> int:
         """Save either the composer or workflow draft under its own revision."""
         async with self._lock(chat_id):
@@ -501,15 +509,22 @@ class InferenceRuntime:
                 raise RevisionConflict("shared draft revision changed")
             revision += 1
             if workflow is None:
-                if image_inputs:
+                if image_inputs or source_id or uploaded_source:
                     raise ValueError("workflow parameters require an image draft")
                 candidate = replace(chat, draft=content, draft_images=images, draft_revision=revision)
             else:
                 if images:
                     raise ValueError("an image generation draft cannot contain attachments")
-                candidate = replace(chat, image_draft=ImageDraft(workflow, content, revision, image_inputs))
-            if chat.draft_images != candidate.draft_images and not set(chat.draft_images).issubset(
-                candidate.draft_images
+                if uploaded_source and source_id:
+                    raise ValueError("select just one source image")
+                # An omitted picker preserves the draft. Only an explicit empty selection clears it.
+                source = uploaded_source or (
+                    chat.image_draft_source if source_id is None else chat.image_source(source_id)
+                )
+                candidate = replace(chat, image_draft=ImageDraft(workflow, content, revision, image_inputs, source))
+            if (chat.image_draft_source and chat.image_draft_source != candidate.image_draft_source) or (
+                chat.draft_images != candidate.draft_images
+                and not set(chat.draft_images).issubset(candidate.draft_images)
             ):
                 # Never unlink an attachment while the previous draft can still be restored.
                 await self._commit(chat, candidate, kind=ChangeKind.DRAFT)
@@ -601,11 +616,18 @@ class InferenceRuntime:
 
     @_command
     async def generate_image(
-        self, chat_id: str, expected_revision: int, workflow: ModelRef, prompt: str, inputs: ImageInputs = ()
+        self,
+        chat_id: str,
+        expected_revision: int,
+        workflow: ModelRef,
+        prompt: str,
+        inputs: ImageInputs = (),
+        *,
+        source_id: str = "",
     ) -> GenerationJob:
         async with self._lock(chat_id), self._config_lock:
-            self._editable(chat_id, expected_revision)
-            job = self._enqueue_image(chat_id, workflow, prompt, inputs)
+            chat = self._editable(chat_id, expected_revision)
+            job = self._enqueue_image(chat_id, workflow, prompt, inputs, source=chat.image_source(source_id))
         await self._notify(ChangeKind.STATUS, chat_id)
         return job
 
@@ -620,16 +642,32 @@ class InferenceRuntime:
             settings = message.image_generation.variation_inputs if message.image_generation else ()
             # Require the captured graph to accept a new seed, including for legacy messages.
             inputs = (*settings, (SEED_KEY, ""))
-            job = self._enqueue_image(chat_id, message.attributions[0].model, message.content, inputs, message.id)
+            job = self._enqueue_image(
+                chat_id,
+                message.attributions[0].model,
+                message.content,
+                inputs,
+                message.id,
+                source=message.image_generation.source if message.image_generation else None,
+            )
         await self._notify(ChangeKind.STATUS, chat_id)
         return job
 
     def _enqueue_image(
-        self, chat_id: str, workflow: ModelRef, prompt: str, inputs: ImageInputs, replacement_id: str | None = None
+        self,
+        chat_id: str,
+        workflow: ModelRef,
+        prompt: str,
+        inputs: ImageInputs,
+        replacement_id: str | None = None,
+        *,
+        source: ImageAttachment | None = None,
     ) -> GenerationJob:
         try:
             config = self.configuration.backend(workflow.backend_id)
-            job = prepare_image_job(chat_id, config, workflow, prompt, inputs, replacement_id=replacement_id)
+            job = prepare_image_job(
+                chat_id, config, workflow, prompt, inputs, replacement_id=replacement_id, source=source
+            )
         except KeyError as exc:
             raise ValueError("the image workflow is no longer registered") from exc
         self._enqueue(job, config)
@@ -745,7 +783,15 @@ class InferenceRuntime:
                             BackendErrorCategory.PROTOCOL,
                             "The backend returned events after completion.",
                         )
-                    if isinstance(event, ImageResult):
+                    if isinstance(event, ImageProgress):
+                        if job.mode is not GenerationMode.IMAGE:
+                            raise BackendError(BackendErrorCategory.PROTOCOL, "Unexpected image progress.")
+                        if event.preview and (
+                            not job.image_progress or event.preview is not job.image_progress.preview
+                        ):
+                            job.preview_revision += 1
+                        job.image_progress = event
+                    elif isinstance(event, ImageResult):
                         if job.mode is not GenerationMode.IMAGE:
                             raise BackendError(
                                 BackendErrorCategory.PROTOCOL, "Unexpected image result from chat backend."
@@ -835,6 +881,7 @@ class InferenceRuntime:
             )
             job.fail(BackendError(BackendErrorCategory.OTHER, "Generation failed unexpectedly."))
         finally:
+            job.image_progress = None
             job.begin_saving()
             # Persistence finishes before cancellation is delivered or locks release.
             try:
@@ -864,14 +911,12 @@ class InferenceRuntime:
                 await self._retain_unsaved_output(job, exc)
                 return
         await self._complete_job(job)
-        if job.image_output is not None and (job.cancelled or job.error is not None):
-            _ = await self._remove_unused_images(job.image_output.images)
 
     async def _complete_job(self, job: GenerationJob) -> None:
         """Release a saved job and enqueue first-response naming through the same FIFO."""
 
         async with self._lock(job.chat_id), self._config_lock:
-            self._release(job)
+            released = self._release(job)
             chat = self.registry.get(job.chat_id).chat
             if (
                 not self._closing
@@ -881,6 +926,7 @@ class InferenceRuntime:
                 and chat.title_source is ChatTitleSource.AUTO
             ):
                 _ = self._accept(chat, GenerationMode.AUTO_TITLE)
+        _ = await self._remove_unused_images(released)
         await self._notify(ChangeKind.STATUS, job.chat_id)
 
     async def _retain_unsaved_output(self, job: GenerationJob, error: Exception) -> None:
@@ -955,10 +1001,12 @@ class InferenceRuntime:
             candidate.touch()
             await self._commit(chat, candidate)
 
-    def _release(self, job: GenerationJob) -> None:
+    def _release(self, job: GenerationJob) -> tuple[ImageAttachment, ...]:
+        """Release ownership synchronously. Collect abandoned files outside the scheduler locks."""
         self.registry.get(job.chat_id).release(job)
         if job.task is None:
             job.done.set()
+        return tuple(job.image_attachments()) if job.cancelled or job.error else ()
 
     @_command
     async def retry_save(self, chat_id: str) -> None:
@@ -988,7 +1036,7 @@ class InferenceRuntime:
         if job in runtime.queue:
             runtime.queue.remove(job)
             _ = job.request_cancel()
-            self._release(job)
+            _ = await self._remove_unused_images(self._release(job))
             await self._notify(ChangeKind.STATUS, chat_id)
         elif job.task is not None:
             self._request_cancel(job)
@@ -1012,10 +1060,14 @@ class InferenceRuntime:
         await self._notify(ChangeKind.CHAT, chat_id)
 
     async def _fail_queued(self, runtime: BackendRuntime, error: BackendError) -> None:
-        while runtime.queue:
-            job = runtime.queue.popleft()
+        failed = tuple(runtime.queue)
+        runtime.queue.clear()
+        released: list[ImageAttachment] = []
+        for job in failed:
             job.fail(error)
-            self._release(job)
+            released.extend(self._release(job))
+        _ = await self._remove_unused_images(released)
+        for job in failed:
             await self._notify(ChangeKind.STATUS, job.chat_id)
 
     @_command
@@ -1587,6 +1639,7 @@ class InferenceRuntime:
 
     async def shutdown(self) -> bool:
         self._closing = True
+        released: list[ImageAttachment] = []
         if self._monitor_task is not None:
             _ = self._monitor_task.cancel()
         for runtime in self._backends.values():
@@ -1595,7 +1648,7 @@ class InferenceRuntime:
             while runtime.queue:
                 job = runtime.queue.popleft()
                 _ = job.request_cancel()
-                self._release(job)
+                released.extend(self._release(job))
             for job in runtime.active.values():
                 self._request_cancel(job)
         tasks = [
@@ -1610,6 +1663,7 @@ class InferenceRuntime:
             tasks.append(self._monitor_task)
         try:
             async with asyncio.timeout(_SHUTDOWN_SECONDS):
+                _ = await self._remove_unused_images(released)
                 await self._commands_idle.wait()
                 if tasks:
                     _ = await asyncio.wait(tasks)

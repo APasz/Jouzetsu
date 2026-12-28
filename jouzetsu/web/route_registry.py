@@ -210,6 +210,20 @@ class _ImageResponse(FileResponse):
 
 
 def _register_page_routes(context: RouteContext) -> None:
+    @context.route("GET", "/chats/{chat_id}/image-preview/{job_id}", "image_preview")
+    async def image_preview(request: Request) -> Response:
+        _ = await context.access.require(request)
+        job = context.state.inference.job(_path_text(request, "chat_id"))
+        if (
+            not job
+            or job.id != _path_text(request, "job_id")
+            or not job.image_progress
+            or not job.image_progress.preview
+        ):
+            raise HTTPException(404, "Image preview unavailable")
+        preview = job.image_progress.preview
+        return Response(preview.data, media_type=preview.media_type, headers={"Cache-Control": "private, no-store"})
+
     @context.route("GET", "/images/{image_id}", "image_attachment")
     async def image_attachment(request: Request) -> Response:
         _ = await context.access.require(request)
@@ -631,6 +645,14 @@ def _image_workflow(form: _FormValues) -> ModelRef:
     return ModelRef(BackendId(backend_id), name)
 
 
+def _selected_source(form: _FormValues) -> str | None:
+    """Preserve an omitted picker and distinguish it from an explicit removal."""
+    sources = form.texts("source_id")
+    if len(sources) > 1:
+        raise ValueError("select just one source image")
+    return sources[0] if sources else None
+
+
 def _image_inputs(form: _FormValues) -> ImageInputs:
     return tuple(
         (name.removeprefix(PARAMETER_PREFIX), form.text(name))
@@ -661,6 +683,7 @@ def _register_chat_routes(context: RouteContext) -> None:
                 images=context.state.session(chat_id).chat.draft_images if workflow is None else (),
                 workflow=workflow,
                 image_inputs=_image_inputs(form) if workflow is not None else (),
+                source_id=_selected_source(form),
             )
         except RevisionConflict as exc:
             return PlainTextResponse(str(exc), status_code=409)
@@ -680,7 +703,12 @@ def _register_chat_routes(context: RouteContext) -> None:
             message_id = _path_text(request, "message_id", required=False) or form.text("message_id")
             if action == "generate-image":
                 return await runtime.generate_image(
-                    chat_id, revision, _image_workflow(form), form.text("prompt"), _image_inputs(form)
+                    chat_id,
+                    revision,
+                    _image_workflow(form),
+                    form.text("prompt"),
+                    _image_inputs(form),
+                    source_id=_selected_source(form) or "",
                 )
             if action == "regenerate-image":
                 return await runtime.regenerate_image(chat_id, revision, message_id)
@@ -887,13 +915,17 @@ def _register_chat_routes(context: RouteContext) -> None:
             )
         )
 
-        async def operation() -> None:
+        async def operation() -> JSONResponse:
             chat_id = form.required_text("chat_id")
-            if chat_id != _path_text(request, "chat_id"):
-                raise ValueError("chat target mismatch")
+            revision = _revision(form, "draft_revision")
             uploads = form.uploads("images")
             if not uploads:
                 raise ValueError("select at least one image")
+            workflow = _image_workflow(form) if form.has("workflow") else None
+            if workflow and len(uploads) != 1:
+                raise ValueError("select exactly one source image")
+            if _selected_source(form):
+                raise ValueError("select just one source image")
             images: list[ImageAttachment] = []
             total_bytes = 0
             limits = context.state.images.limits
@@ -904,22 +936,26 @@ def _register_chat_routes(context: RouteContext) -> None:
                     if total_bytes > limits.max_batch_bytes:
                         raise ValueError("the combined images exceed the upload limit")
                     images.append(await store(data, upload.filename or "image"))
+                if workflow:
+                    saved_revision = await context.state.inference.update_draft(
+                        chat_id,
+                        revision,
+                        form.text("prompt"),
+                        workflow=workflow,
+                        image_inputs=_image_inputs(form),
+                        uploaded_source=images[0],
+                    )
+                    return JSONResponse({"draft_revision": saved_revision, "source_id": images[0].id})
                 chat = context.state.session(chat_id).chat
                 merged_images = tuple({image.id: image for image in (*chat.draft_images, *images)}.values())
                 limits.validate_image_count(len(merged_images))
-                await context.state.inference.update_draft(
-                    chat_id,
-                    _revision(form, "draft_revision"),
-                    chat.draft,
-                    images=merged_images,
+                saved_revision = await context.state.inference.update_draft(
+                    chat_id, revision, chat.draft, images=merged_images
                 )
+                return JSONResponse({"draft_revision": saved_revision})
 
         try:
-            result = await context.mutations.perform(request, operation, notice="")
-            if result.status_code != 303:
-                return result
-            chat = context.state.session(form.required_text("chat_id")).chat
-            return JSONResponse({"draft_revision": chat.draft_revision})
+            return await context.mutations.perform(request, operation, notice="")
         finally:
             await request.close()
 
@@ -927,25 +963,19 @@ def _register_chat_routes(context: RouteContext) -> None:
     async def remove_chat_image(request: Request) -> Response:
         form = await _form_values(request)
 
-        async def operation() -> None:
+        async def operation() -> JSONResponse:
             chat_id = form.required_text("chat_id")
-            if chat_id != _path_text(request, "chat_id"):
-                raise ValueError("chat target mismatch")
             chat = context.state.session(chat_id).chat
             image_id = _path_text(request, "image_id")
-            await context.state.inference.update_draft(
+            saved_revision = await context.state.inference.update_draft(
                 chat_id,
                 _revision(form, "draft_revision"),
                 chat.draft,
                 images=tuple(image for image in chat.draft_images if image.id != image_id),
             )
+            return JSONResponse({"draft_revision": saved_revision})
 
-        result = await context.mutations.perform(request, operation, notice="")
-        if result.status_code != 303:
-            return result
-        return JSONResponse(
-            {"draft_revision": context.state.session(form.required_text("chat_id")).chat.draft_revision}
-        )
+        return await context.mutations.perform(request, operation, notice="")
 
 
 def _revision(form: _FormValues, field: str = "revision") -> int:

@@ -6,7 +6,7 @@ from typing import Final, Literal
 
 from ...backend_codec import backend_fingerprint
 from ...backend_models import BackendId
-from ...image_generation import ImageInputs, WorkflowParameter
+from ...image_generation import NEGATIVE_KEY, SOURCE_PARAMETER, ImageInputs, WorkflowParameter
 from ...models import Chat, ImageAttachment, ImageMediaType
 from ..html import (
     H2,
@@ -38,6 +38,8 @@ IMAGE_DIALOG_ID: Final[str] = "generate-image-dialog"
 _GENERATION_FORM_ID: Final = "generate-image-form"
 _VIEWER_ID: Final = "image-viewer"
 PARAMETER_PREFIX: Final = "parameter."
+_ASPECT_RATIOS: Final = ((1, 1), (4, 3), (3, 4), (3, 2), (2, 3), (16, 9), (9, 16), (21, 9))
+_ACCEPT_IMAGES: Final = ",".join(media.value for media in ImageMediaType)
 
 
 def workflow_key(backend_id: BackendId, model_id: str) -> str:
@@ -45,10 +47,27 @@ def workflow_key(backend_id: BackendId, model_id: str) -> str:
     return f"{backend_id}:{model_id}"
 
 
+def _textarea_value(text: str) -> str:
+    # HTML discards one initial newline in a textarea.
+    return "\n" + text if text.startswith(("\n", "\r")) else text
+
+
 def _parameter_field(parameter: WorkflowParameter, saved: str | None) -> HTML:
     name = PARAMETER_PREFIX + parameter.key
     default = parameter.form_default
     value = default if saved is None else saved
+    if parameter.key == NEGATIVE_KEY:
+        return field(
+            parameter.label,
+            Textarea(
+                _textarea_value(value),
+                name=name,
+                rows=2,
+                placeholder="Optional",
+                data_parameter_default=default,
+            ),
+            classes="jouzetsu-negative-prompt",
+        )
     if choices := parameter.options:
         unavailable = value not in choices
         control = Select(
@@ -70,21 +89,87 @@ def _parameter_field(parameter: WorkflowParameter, saved: str | None) -> HTML:
             step=parameter.step if parameter.step is not None else "any",
             required=parameter.default is not None,
             placeholder="Random" if parameter.default is None else None,
+            data_dimension=parameter.dimension,
             data_parameter_default=default,
         )
     return field(parameter.label, control)
 
 
+def _dimension_actions(parameters: tuple[WorkflowParameter, ...]) -> HTML | None:
+    axes = [item.dimension for item in parameters if item.dimension]
+    if axes.count("height") != 1 or axes.count("width") != 1:
+        return None
+    return Div(
+        Select(
+            Option("Aspect ratio…", value=""),
+            *(Option(f"{width}:{height}", value=f"{width}:{height}") for width, height in _ASPECT_RATIOS),
+            aria_label="Apply aspect ratio",
+            data_aspect_ratio="true",
+        ),
+        Button("Swap width and height", type="button", cls="jouzetsu-button", data_swap_dimensions="true"),
+        cls="jouzetsu-dimension-actions",
+    )
+
+
+def _source_picker(chat: Chat, selected: ImageAttachment | None, *, enabled: bool) -> HTML:
+    """Share a single list and thumbnail across all image-to-image workflows."""
+    images = {image.id: image for image in chat.image_attachments()}
+    return Fieldset(
+        Img(
+            alt="Source preview",
+            src=f"/images/{selected.id}?thumbnail=1" if enabled and selected else None,
+            hidden=not (enabled and selected),
+            loading="lazy",
+            width=72,
+            height=72,
+        ),
+        field(
+            SOURCE_PARAMETER.label,
+            Select(
+                Option("Choose from this chat…", value=""),
+                *(
+                    Option(
+                        f"{image.name} · {image.width} × {image.height}",
+                        value=image.id,
+                        selected=selected is not None and selected.id == image.id,
+                    )
+                    for image in reversed(images.values())
+                ),
+                name="source_id",
+                required=True,
+            ),
+        ),
+        Button("Upload image", type="button", cls="jouzetsu-button", data_source_upload="true"),
+        Button("Remove source", type="button", cls="jouzetsu-button", data_remove_source="true", hidden=not selected),
+        Input(type="file", accept=_ACCEPT_IMAGES, hidden=True, data_source_file="true"),
+        Small("The source is saved with the result and sent to ComfyUI.", cls="jouzetsu-form-help"),
+        cls="jouzetsu-workflow-fields jouzetsu-source-picker",
+        data_source_picker="true",
+        hidden=not enabled,
+        disabled=not enabled,
+    )
+
+
 def _workflow_controls(
-    workflows: tuple[ModelChoice, ...], selected: str, inputs: ImageInputs, *, unavailable: bool
+    chat: Chat,
+    workflows: tuple[ModelChoice, ...],
+    selected: str,
+    inputs: ImageInputs,
+    source: ImageAttachment | None,
+    *,
+    unavailable: bool,
 ) -> HTML:
     values = dict(inputs)
+    source_workflows = {item.key for item in workflows if SOURCE_PARAMETER in item.workflow_parameters}
     groups = [
         Fieldset(
             *(
                 _parameter_field(parameter, values.get(parameter.key) if item.key == selected else None)
                 for parameter in item.workflow_parameters
+                if parameter != SOURCE_PARAMETER
             ),
+            _dimension_actions(item.workflow_parameters),
+            data_requires_source="true" if item.key in source_workflows else None,
             cls="jouzetsu-form-grid jouzetsu-workflow-fields",
             data_workflow_fields=item.key,
             aria_label="Workflow settings",
@@ -102,6 +187,7 @@ def _workflow_controls(
             )
         )
     return Div(
+        _source_picker(chat, source, enabled=selected in source_workflows) if source_workflows else None,
         *groups,
         data_workflow_controls="true",
         hidden=not any(item.key == selected and item.workflow_parameters for item in workflows),
@@ -159,6 +245,7 @@ def render_generation_dialog(chat: Chat, workflows: tuple[ModelChoice, ...]) -> 
     draft = chat.image_draft
     prompt = ""
     inputs: ImageInputs = ()
+    source = chat.image_draft_source
     if draft is not None:
         selected = workflow_key(draft.workflow.backend_id, draft.workflow.model_id)
         prompt = draft.prompt
@@ -169,8 +256,11 @@ def render_generation_dialog(chat: Chat, workflows: tuple[ModelChoice, ...]) -> 
         prompt = previous.content
         if previous.image_generation:
             inputs = previous.image_generation.variation_inputs
+            source = previous.image_generation.source
     else:
-        selected = workflows[0].key
+        selected = next(
+            (item.key for item in workflows if SOURCE_PARAMETER not in item.workflow_parameters), workflows[0].key
+        )
     unavailable = all(workflow.key != selected for workflow in workflows)
     return Dialog(
         Div(
@@ -184,8 +274,7 @@ def render_generation_dialog(chat: Chat, workflows: tuple[ModelChoice, ...]) -> 
                 field(
                     "Image prompt",
                     Textarea(
-                        # HTML discards one initial newline in a textarea.
-                        "\n" + prompt if prompt.startswith(("\n", "\r")) else prompt,
+                        _textarea_value(prompt),
                         name="prompt",
                         rows=5,
                         required=True,
@@ -193,7 +282,7 @@ def render_generation_dialog(chat: Chat, workflows: tuple[ModelChoice, ...]) -> 
                         placeholder="Describe the image you want…",
                     ),
                 ),
-                _workflow_controls(workflows, selected, inputs, unavailable=unavailable),
+                _workflow_controls(chat, workflows, selected, inputs, source, unavailable=unavailable),
                 P(
                     "Edits are saved with this chat. Generate sends the prompt and settings to ComfyUI.",
                     cls="jouzetsu-form-help",
@@ -391,7 +480,7 @@ def render_image_upload_control() -> HTML:
             type="file",
             name="images",
             multiple=True,
-            accept=",".join(media.value for media in ImageMediaType),
+            accept=_ACCEPT_IMAGES,
             form=_IMAGE_UPLOAD_FORM_ID,
             aria_label="Add images",
             hidden=True,

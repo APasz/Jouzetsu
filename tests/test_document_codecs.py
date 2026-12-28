@@ -37,6 +37,7 @@ from jouzetsu.chat_codec import (
     encode_chat,
 )
 from jouzetsu.document_migrations import migrate_chat
+from jouzetsu.image_generation import ImageGeneration, ImageSetting
 from jouzetsu.json_codec import FutureSchemaVersionError, JsonValidationError
 from jouzetsu.models import (
     CHARACTER_SCHEMA_VERSION,
@@ -303,9 +304,33 @@ def test_older_chats_preserve_image_drafts_without_inventing_generation_metadata
     if version == 5:
         del document["image_draft"]
     else:
-        del cast(dict[str, object], document["image_draft"])["parameters"]
+        draft = cast(dict[str, object], document["image_draft"])
+        del draft["parameters"], draft["source"]
     for message in cast(list[dict[str, object]], document["messages"]):
         del message["image_generation"]
+    untouched = copy.deepcopy(document)
+    assert decode_chat(document) == chat
+    assert document == untouched
+
+
+def test_v7_chat_keeps_image_settings_without_a_source() -> None:
+    chat = _chat()
+    chat.messages.append(
+        Message(
+            role="assistant",
+            content="prompt",
+            images=chat.draft_images,
+            attributions=chat.messages[-1].attributions,
+            image_generation=ImageGeneration((ImageSetting("seed", "Seed", 42),), 1.0),
+        )
+    )
+    document = encode_chat(chat)
+    document["schema_version"] = 7
+    draft = document["image_draft"]
+    generation = document["messages"][-1]["image_generation"]
+    assert draft and generation
+    for value in (draft, generation):
+        del cast(dict[str, object], value)["source"]
     untouched = copy.deepcopy(document)
     assert decode_chat(document) == chat
     assert document == untouched

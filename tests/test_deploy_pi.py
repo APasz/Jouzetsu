@@ -316,6 +316,9 @@ def test_deployment_updates_only_code_and_preserves_runtime_files(tmp_path: Path
         for directory in ("jouzetsu", ".venv", "data", "private", "deploy/private"):
             (root / directory).mkdir(parents=True)
     _ = (source / "jouzetsu" / "app.py").write_text("new code")
+    example = Path("examples/comfyui/Sketch.json")
+    (source / example.parent).mkdir(parents=True)
+    _ = (source / example).write_text("example")
     _ = (source / "config.json").write_text("desktop settings")
     _ = (source / "data" / "chat.json").write_text("desktop chat")
     _ = (source / "private" / "secret.txt").write_text("desktop secret")
@@ -341,6 +344,7 @@ def test_deployment_updates_only_code_and_preserves_runtime_files(tmp_path: Path
     subprocess.run(rsync_arguments(source, str(target)), check=True, capture_output=True)
 
     assert (target / "jouzetsu" / "app.py").read_text() == "new code"
+    assert (target / example).read_text() == "example"
     assert not (target / "jouzetsu" / "obsolete.py").exists()
     assert not (target / "private" / "secret.txt").exists()
     assert not (target / "deploy" / "private" / "report.txt").exists()
@@ -371,3 +375,42 @@ def test_explicit_local_configuration_transfer_is_owner_only(tmp_path: Path) -> 
     sync_local_configuration(source, str(target))
     assert target.read_text() == source.read_text()
     assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
+def test_workflow_transfer_snapshots_only_workflows_and_backs_up_replacements(tmp_path: Path) -> None:
+    source, target = tmp_path / "local", tmp_path / "remote"
+    (source / "samples").mkdir(parents=True)
+    target.mkdir()
+    name = "Sketch ink.json"
+    _ = (target / name).write_text("old")
+    workflow = '{"1": {"class_type": "CLIPTextEncode", "inputs": {"text": "{{prompt}}"}}}'
+    _ = (source / name).write_text(workflow)
+    _ = (source / "other.json").write_text(workflow)
+    _ = (target / "server.json").write_text("server")
+    _ = (source / "samples" / name).write_text("sample")
+    _ = (source / "notes.txt").write_text("private")
+    (source / "link.json").symlink_to(source / "notes.txt")
+    preview = deploy_pi.workflow_transfer(source, tmp_path / "preview", str(target), dry_run=True)
+    subprocess.run(preview, check=True, capture_output=True)
+    assert (target / name).read_text() == "old" and not (target / "other.json").exists()
+    transfer = deploy_pi.workflow_transfer(source, tmp_path / "staging", str(target), dry_run=False)
+    _ = (source / name).write_text("later edit")
+    for _ in range(2):
+        subprocess.run(transfer, check=True, capture_output=True)
+    assert (target / name).read_text() == workflow
+    assert (target / f"{name}.bak").read_text() == "old"
+    assert (target / "server.json").read_text() == "server"
+    assert (target / "other.json").read_text() == workflow
+    assert stat.S_IMODE((target / name).stat().st_mode) == 0o660
+    assert {path.name for path in target.iterdir()} == {name, f"{name}.bak", "server.json", "other.json"}
+
+
+def test_invalid_workflows_fail_before_stopping_the_service(
+    repository: Path, simulated_deployment: list[list[str]]
+) -> None:
+    folder = repository / "data" / "comfyui"
+    folder.mkdir(parents=True)
+    _ = (folder / "broken.json").write_text("{}")
+    with pytest.raises(SystemExit) as error:
+        deploy_pi.main(["--workflows"])
+    assert error.value.code == 2 and simulated_deployment == []

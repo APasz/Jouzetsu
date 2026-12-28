@@ -6,8 +6,8 @@ from dataclasses import replace
 
 from ..backend_models import GenerationProfile
 from ..backend_protocol import BackendReachability, ModelAvailability
-from ..inference_jobs import GenerationMode, JobPhase
-from ..runtime import RuntimePhase
+from ..inference_jobs import GenerationJob, GenerationMode, JobPhase
+from ..runtime import RuntimePhase, RuntimeStatus
 from ..state import AppState
 from .icon import app_icon_url
 from .views.chat import ChatSettingsView, ChatView, NavigationView
@@ -44,6 +44,25 @@ def _image_workflows(state: AppState) -> tuple[ModelChoice, ...]:
     return tuple(choices)
 
 
+def _image_status(state: AppState, job: GenerationJob) -> RuntimeStatus:
+    status = job.status
+    detail = job.model_name
+    if job.phase is JobPhase.QUEUED and (position := state.inference.queue_position(job)):
+        detail = f"Local #{position} · {detail}"
+    if progress := job.image_progress:
+        if progress.stage == "pending" and not job.cancelled:
+            position_text = f" #{progress.position}" if progress.position else ""
+            return replace(status, phase=RuntimePhase.QUEUED, detail=f"ComfyUI{position_text} · {detail}")
+        if progress.stage == "uploading":
+            detail = f"Uploading · {detail}"
+        elif progress.stage == "downloading":
+            detail = f"Downloading · {detail}"
+        elif progress.sampling:
+            step, total = progress.sampling
+            return replace(status, progress=step / total, detail=f"Step {step}/{total} · {detail}")
+    return replace(status, detail=detail)
+
+
 def chat_view(state: AppState, chat_id: str) -> ChatView:
     session = state.session(chat_id)
     job = state.inference.job(chat_id)
@@ -52,10 +71,15 @@ def chat_view(state: AppState, chat_id: str) -> ChatView:
         live_response = job.preview
     status = session.runtime_status
     error = session.latest_error
+    preview_url = None
     if error is not None and status.phase in (RuntimePhase.ERROR, RuntimePhase.OFFLINE):
         status = replace(status, detail=str(error).partition(". ")[0])
     elif job is not None and job.mode is GenerationMode.IMAGE and error is None:
-        status = replace(status, detail=job.model_name)
+        status = _image_status(state, job)
+        # Reserve the preview slot only for image jobs, including between frames.
+        preview_url = ""
+        if job.image_progress and job.image_progress.preview:
+            preview_url = f"/chats/{chat_id}/image-preview/{job.id}?v={job.preview_revision}"
     selected = session.chat.inference.selected_backend_id
     profile = session.chat.inference.selected_profile
     backend = next((item for item in state.config.backends.backends if item.id == selected), None)
@@ -90,6 +114,7 @@ def chat_view(state: AppState, chat_id: str) -> ChatView:
     return ChatView(
         chat=session.chat,
         image_workflows=_image_workflows(state) if job is None else (),
+        image_preview_url=preview_url,
         generating=session.is_generating,
         generating_title=job is not None and job.mode.is_title,
         runtime_status=status,

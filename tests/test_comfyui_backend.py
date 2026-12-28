@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import struct
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
@@ -26,7 +27,7 @@ from jouzetsu.backend_protocol import BackendError, BackendErrorCategory
 from jouzetsu.comfyui_backend import Workflow
 from jouzetsu.config import ConfigStore
 from jouzetsu.image_storage import ImageLimits
-from jouzetsu.inference import ChatBusy, GenerationMode, JobPhase, RevisionConflict
+from jouzetsu.inference import ChatBusy, GenerationJob, GenerationMode, JobPhase, RevisionConflict
 from jouzetsu.inference_requests import prepare_job
 from jouzetsu.models import ChatTitleSource, ImageDraft
 from jouzetsu.state import AppState
@@ -36,6 +37,8 @@ from jouzetsu.web.view_models import chat_view
 from jouzetsu.web.views.chat import render_chat_fragment, render_chat_live_fragment
 from jouzetsu.web.views.images import workflow_key
 
+_EXAMPLES = Path(__file__).parents[1] / "examples" / "comfyui"
+_EDIT_EXAMPLE = _EXAMPLES / "SDXL Image to image.json"
 _WORKFLOW = "Sketch: ink"
 _OUTPUT = {"filename": "test #1.png", "type": "temp", "subfolder": "my folder"}
 
@@ -62,11 +65,26 @@ def _completed(req: web.Request, *images: dict[str, str]) -> web.Response:
     return web.json_response({"id": req.path.rsplit("/", 1)[-1], "status": "completed", "outputs": outputs})
 
 
+async def _upload_receipt(req: web.Request, expected: bytes, *, reject: bool = False) -> web.Response:
+    fields = await req.post()
+    file = fields["image"]
+    assert isinstance(file, web.FileField)
+    assert file.file.read() == expected and fields["subfolder"] == "jouzetsu"
+    name = "../outside.png" if reject else file.filename
+    return web.json_response({"name": name, "subfolder": fields["subfolder"], "type": "input"})
+
+
 @asynccontextmanager
 async def _app(
-    root: Path, handler: Callable[[web.Request], Awaitable[web.StreamResponse]] | None = None
+    root: Path,
+    handler: Callable[[web.Request], Awaitable[web.StreamResponse]] | None = None,
+    *,
+    websocket: Callable[[web.Request], Awaitable[web.WebSocketResponse]] | None = None,
+    graph: str | None = None,
 ) -> AsyncGenerator[tuple[AppState, ModelRef]]:
     async def route(req: web.Request) -> web.StreamResponse:
+        if req.path.endswith("/ws"):
+            return await websocket(req) if websocket else web.Response(status=404)
         if req.path.endswith("/system_stats"):
             return web.json_response({"system": {"comfyui_version": "0.50.0"}})
         if handler is None:
@@ -77,7 +95,7 @@ async def _app(
         store = ConfigStore.for_home(root)
         config = store.load()
         config.paths.comfyui_directory.mkdir()
-        _ = (config.paths.comfyui_directory / f"{_WORKFLOW}.json").write_text(_graph())
+        _ = (config.paths.comfyui_directory / f"{_WORKFLOW}.json").write_text(_graph() if graph is None else graph)
         chat = backend()
         image = BackendConfig.create(BackendKind.COMFYUI, "Studio", url)
         config.backends = BackendConfiguration((chat, image), chat.id)
@@ -95,7 +113,7 @@ def _client(app: WebApplication, client_ip: str = "127.0.0.1") -> httpx.AsyncCli
 
 
 def test_example_binds_only_designated_inputs_without_mutating_template() -> None:
-    path = Path(__file__).parents[1] / "examples" / "comfyui" / "FLUX.2 Klein 4B.json"
+    path = _EXAMPLES / "FLUX.2 Klein 4B.json"
     workflow = Workflow.load(path)
     prompt = 'café "{{seed}}" \n {"class_type": "other"}'
     first = workflow.bind(prompt)
@@ -107,7 +125,7 @@ def test_example_binds_only_designated_inputs_without_mutating_template() -> Non
     assert second["8"]["inputs"]["value"] == 768
     assert second["10"]["inputs"]["steps"] == 7
     assert second["10"]["inputs"]["width"] == second["11"]["inputs"]["width"] == ["8", 0]
-    for key, invalid in (("8.value", "769"), ("11.batch_size", "0"), ("seed", "-1"), ("4.clip", "1")):
+    for key, invalid in (("8.value", "776"), ("11.batch_size", "0"), ("seed", "-1"), ("4.clip", "1")):
         with pytest.raises(ValueError):
             _ = workflow.bind(prompt, ((key, invalid),))
     assert workflow.graph == json.loads(path.read_text())
@@ -915,5 +933,260 @@ def test_manual_memory_release_checks_external_queue_and_fingerprint(tmp_path: P
                 finish.set()
                 await release
             assert releases == 1
+
+    asyncio.run(exercise())
+
+
+def test_workflow_source_and_negative_prompt_are_explicit(tmp_path: Path) -> None:
+    path = tmp_path / "Edit.json"
+    workflow = Workflow.load(_EDIT_EXAMPLE)
+    with pytest.raises(ValueError, match="source image"):
+        _ = workflow.prepare("test")
+    for inputs, expected in (
+        ((), "blurry"),
+        ((("negative_prompt", ""),), ""),
+        ((("negative_prompt", "{{prompt}}"),), "{{prompt}}"),
+    ):
+        graph, settings = workflow.prepare("test", inputs, source_name="test.png")
+        assert graph["2"]["inputs"]["image"] == "test.png"
+        assert graph["3"]["inputs"]["text"] == expected
+        assert "jouzetsu" not in graph["3"].get("_meta", {})
+        assert {item.key: item.value for item in settings}["negative_prompt"] == expected
+    with pytest.raises(ValueError, match="no longer accepts"):
+        _ = workflow.prepare("test", (("image", "../outside.png"),), source_name="test.png")
+    _ = path.write_text(_EDIT_EXAMPLE.read_text().replace("LoadImage", "Other"))
+    with pytest.raises(BackendError, match="Invalid workflow"):
+        _ = Workflow.load(path)
+
+
+def test_draft_source_survives_omitted_picker_and_immediate_archival(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        async with _app(tmp_path) as (state, workflow):
+            chat = await state.new_chat()
+            runtime = state.inference
+            source = state.images.store(image_bytes(), "draft.png")
+            revision = await runtime.update_draft(chat.id, 0, "edit", workflow=workflow, uploaded_source=source)
+            _ = await runtime.update_draft(chat.id, revision, "new prompt", workflow=workflow)
+            assert chat.image_draft_source == source
+            await runtime.delete_chat(chat.id, chat.revision)
+            assert not state.storage.unarchived_image_ids((source.id,))
+
+    asyncio.run(exercise())
+
+
+def test_image_source_belongs_to_chat_and_survives_regeneration(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        uploads = 0
+        submitted: list[dict[str, object]] = []
+        reject_upload = False
+
+        async def handler(req: web.Request) -> web.Response:
+            nonlocal uploads
+            if req.path.endswith("/upload/image"):
+                uploads += 1
+                return await _upload_receipt(req, image_bytes(), reject=reject_upload)
+            if req.path.endswith("/prompt"):
+                payload = await _submission(req)
+                submitted.append(json_object(payload["prompt"]))
+                return web.json_response({"prompt_id": payload["prompt_id"]})
+            if req.path.endswith("/view"):
+                return web.Response(body=image_bytes(color="green"))
+            return _completed(req)
+
+        async with _app(tmp_path, handler, graph=_EDIT_EXAMPLE.read_text()) as (state, workflow):
+            chat, other = await state.new_chat(), await state.new_chat()
+            runtime = state.inference
+            source = state.images.store(image_bytes(), "private name.png")
+            _ = await runtime.update_draft(chat.id, 0, "edit", workflow=workflow, uploaded_source=source)
+            with pytest.raises(ValueError, match="this chat"):
+                _ = await runtime.generate_image(other.id, other.revision, workflow, "edit", source_id=source.id)
+            with pytest.raises(ValueError, match="this chat"):
+                _ = await runtime.update_draft(other.id, 0, "edit", workflow=workflow, source_id=source.id)
+            inputs = (("negative_prompt", "avoid this"),)
+            job = await runtime.generate_image(chat.id, chat.revision, workflow, "edit", inputs, source_id=source.id)
+            _ = await runtime.update_draft(chat.id, 1, "next", workflow=workflow, source_id="")
+            await job.wait()
+            assert job.phase is JobPhase.FINISHED and not chat.image_draft_source
+            message = chat.messages[0]
+            assert message.image_generation and message.image_generation.source == source
+            again = await runtime.regenerate_image(chat.id, chat.revision, message.id)
+            await again.wait()
+            assert again.phase is JobPhase.FINISHED
+            saved = next(item for item in state.storage.load_all() if item.id == chat.id)
+            assert saved == chat and saved.fork_through(message.id).image_source(source.id) == source
+            assert uploads == len(submitted) == 2
+            for graph in submitted:
+                assert "private name" not in str(graph)
+                assert json_object(graph["2"])["inputs"] == {"image": f"jouzetsu/{source.id}.png"}
+                assert json_object(json_object(graph["3"])["inputs"])["text"] == "avoid this"
+            reject_upload = True
+            failed = await runtime.regenerate_image(chat.id, chat.revision, message.id)
+            await failed.wait()
+            assert failed.phase is JobPhase.FAILED and len(submitted) == 2 and chat == saved
+            _ = await runtime.delete_message_image(chat.id, chat.revision, message.id, 0, message.images[0].id)
+            assert not state.images.path_for(source).exists()
+
+    asyncio.run(exercise())
+
+
+def test_cancelling_queued_and_running_edits_collects_only_released_sources(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        running = asyncio.Event()
+        cancelled: list[str] = []
+        prompt_id = ""
+
+        async def handler(req: web.Request) -> web.Response:
+            nonlocal prompt_id
+            if req.path.endswith("/upload/image"):
+                return await _upload_receipt(req, image_bytes(color="blue"))
+            if req.path.endswith("/prompt"):
+                assert not prompt_id
+                prompt_id = str((await _submission(req))["prompt_id"])
+                return web.json_response({"prompt_id": prompt_id})
+            if req.path.endswith("/cancel"):
+                cancelled.append(req.path)
+                return web.json_response({"cancelled": True})
+            running.set()
+            return web.json_response({"id": prompt_id, "status": "in_progress"})
+
+        async with _app(tmp_path, handler, graph=_EDIT_EXAMPLE.read_text()) as (state, workflow):
+            runtime = state.inference
+            jobs: list[tuple[GenerationJob, Path]] = []
+            for color in ("blue", "yellow"):
+                chat = await state.new_chat()
+                source = state.images.store(image_bytes(color=color), "draft.png")
+                revision = await runtime.update_draft(chat.id, 0, "edit", workflow=workflow, uploaded_source=source)
+                job = await runtime.generate_image(chat.id, chat.revision, workflow, "edit", source_id=source.id)
+                _ = await runtime.update_draft(chat.id, revision, "edit", workflow=workflow, source_id="")
+                jobs.append((job, state.images.path_for(source)))
+
+            await asyncio.wait_for(running.wait(), 3)
+            (active, first), (queued, second) = jobs
+            assert first.exists() and second.exists()
+            assert "Local #1" in chat_view(state, queued.chat_id).runtime_status.detail
+            await runtime.cancel(queued.chat_id)
+            assert queued.phase is JobPhase.CANCELLED and first.exists() and not second.exists()
+            await runtime.cancel(active.chat_id)
+            assert active.phase is JobPhase.CANCELLED and not first.exists()
+            assert len(cancelled) == 1 and cancelled[0].endswith(f"/api/jobs/{prompt_id}/cancel")
+
+    asyncio.run(exercise())
+
+
+def test_slow_queue_lookup_does_not_block_job_completion(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        lookup = asyncio.Event()
+        release = asyncio.Event()
+
+        async def handler(req: web.Request) -> web.Response:
+            if req.path.endswith("/prompt"):
+                return web.json_response({"prompt_id": (await _submission(req))["prompt_id"]})
+            if req.path.endswith("/api/jobs"):
+                lookup.set()
+                await release.wait()
+                return web.json_response({"jobs": []})
+            if req.path.endswith("/view"):
+                return web.Response(body=image_bytes())
+            if lookup.is_set():
+                return _completed(req)
+            return web.json_response({"id": req.path.rsplit("/", 1)[-1], "status": "pending"})
+
+        async with _app(tmp_path, handler) as (state, workflow):
+            chat = await state.new_chat()
+            try:
+                with patch("jouzetsu.comfyui_backend._POLL_SECONDS", 0.01):
+                    job = await state.inference.generate_image(chat.id, chat.revision, workflow, "test")
+                    await asyncio.wait_for(lookup.wait(), 3)
+                    await asyncio.wait_for(job.wait(), 0.75)
+                    assert job.phase is JobPhase.FINISHED
+            finally:
+                release.set()
+
+    asyncio.run(exercise())
+
+
+def test_live_progress_is_job_scoped_and_http_completion_survives_socket_loss(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        socket_ready = asyncio.Event()
+        progress_ready = asyncio.Event()
+        finish = asyncio.Event()
+        prompt_id = ""
+        client_id = ""
+        preview = image_bytes(color="blue")
+
+        async def socket(req: web.Request) -> web.WebSocketResponse:
+            nonlocal client_id
+            client_id = req.query["clientId"]
+            ws = web.WebSocketResponse()
+            _ = await ws.prepare(req)
+            flags = json_object(cast(object, await ws.receive_json()))
+            assert flags["data"] == {"supports_preview_metadata": True}
+            socket_ready.set()
+            await progress_ready.wait()
+            for job_id, media_type, frame in (
+                ("unrelated", "image/png", image_bytes()),
+                (prompt_id, "image/jpeg", image_bytes(format="JPEG")[:-10]),
+                (prompt_id, "image/png", preview),
+            ):
+                metadata = json.dumps({"prompt_id": job_id, "image_type": media_type}).encode()
+                await ws.send_bytes(struct.pack(">II", 4, len(metadata)) + metadata + frame)
+                await ws.send_json({"type": "progress", "data": {"prompt_id": job_id, "value": 2, "max": 8}})
+            await ws.send_json({"type": "progress", "data": {"prompt_id": "unrelated", "value": 7, "max": 8}})
+            _ = await ws.close()
+            return ws
+
+        async def handler(req: web.Request) -> web.Response:
+            nonlocal prompt_id
+            if req.path.endswith("/prompt"):
+                await socket_ready.wait()
+                payload = await _submission(req)
+                prompt_id = str(payload["prompt_id"])
+                assert payload["client_id"] == client_id
+                return web.json_response({"prompt_id": prompt_id})
+            if req.path.endswith("/api/jobs"):
+                return web.json_response(
+                    {
+                        "jobs": [
+                            {"id": "external", "status": "in_progress", "priority": 1},
+                            {"id": prompt_id, "status": "pending", "priority": 2},
+                        ]
+                    }
+                )
+            if req.path.endswith("/view"):
+                return web.Response(body=image_bytes())
+            if not progress_ready.is_set():
+                return web.json_response({"id": prompt_id, "status": "pending"})
+            await finish.wait()
+            return _completed(req)
+
+        async with _app(tmp_path, handler, websocket=socket) as (state, workflow):
+            chat = await state.new_chat()
+            app = WebApplication(state.config, state, on_startup=noop, on_shutdown=noop)
+            try:
+                with patch("jouzetsu.comfyui_backend._POLL_SECONDS", 0.01):
+                    job = await state.inference.generate_image(chat.id, chat.revision, workflow, "test")
+                    async with asyncio.timeout(3):
+                        while "ComfyUI #2" not in chat_view(state, chat.id).runtime_status.detail:
+                            await asyncio.sleep(0.01)
+                        progress_ready.set()
+                        while not (job.image_progress and job.image_progress.preview and job.image_progress.sampling):
+                            await asyncio.sleep(0.01)
+                    view = chat_view(state, chat.id)
+                    assert view.runtime_status.progress == 0.25
+                    assert "Step 2/8" in repr(render_chat_live_fragment(view))
+                    assert view.image_preview_url and view.image_preview_url in repr(render_chat_fragment(view))
+                    async with _client(app) as client:
+                        response = await client.get(view.image_preview_url)
+                        assert response.content == preview and "no-store" in response.headers["cache-control"]
+                        assert (await client.get(view.image_preview_url.replace(job.id, "other"))).status_code == 404
+                        finish.set()
+                        await job.wait()
+                        assert (await client.get(view.image_preview_url)).status_code == 404
+                    assert job.phase is JobPhase.FINISHED and job.image_progress is None
+                    assert len(chat.messages) == 1 and len(chat.messages[0].images) == 1
+            finally:
+                progress_ready.set()
+                finish.set()
+                app.close_event_streams()
 
     asyncio.run(exercise())

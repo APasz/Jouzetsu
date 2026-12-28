@@ -2,7 +2,7 @@
 
 Chat v2 added images, v3 added inference profiles and receipts, v4 retired the
 single-backend fields, v5 added generated titles, v6 added image drafts and
-v7 added workflow controls and image generation metadata.
+v7 added workflow controls and image generation metadata. v8 added source images.
 Only historical documents receive defaults here.
 """
 
@@ -33,17 +33,26 @@ def migrate_chat(raw: object) -> JsonObject:
     version = decoder.document_version(values, path="chat", supported=CHAT_SCHEMA_VERSION)
     if version == CHAT_SCHEMA_VERSION:
         return values
-    if version in (5, 6):
+    if version in (5, 6, 7):
         values["schema_version"] = CHAT_SCHEMA_VERSION
         if version == 5:
             values["image_draft"] = None
         elif values.get("image_draft") is not None:
             draft = decoder.mapping(values["image_draft"], path="chat.image_draft")
-            values["image_draft"] = {**draft, "parameters": {}}
-        values["messages"] = [
-            {**decoder.mapping(message, path=f"chat.messages[{index}]"), "image_generation": None}
-            for index, message in enumerate(decoder.list(values.get("messages"), path="chat.messages"))
-        ]
+            if version == 6:
+                draft["parameters"] = {}
+            values["image_draft"] = {**draft, "source": None}
+        messages: list[JsonObject] = []
+        for index, raw_message in enumerate(decoder.list(values.get("messages"), path="chat.messages")):
+            path = f"chat.messages[{index}]"
+            message = decoder.mapping(raw_message, path=path)
+            if version < 7:
+                message["image_generation"] = None
+            elif message.get("image_generation") is not None:
+                generation = decoder.mapping(message["image_generation"], path=f"{path}.image_generation")
+                message["image_generation"] = {**generation, "source": None}
+            messages.append(message)
+        values["messages"] = messages
         decoder.raise_if_invalid()
         return values
 

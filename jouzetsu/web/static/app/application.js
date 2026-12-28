@@ -6,7 +6,8 @@ import { DeviceActivityController } from './device-activity.js';
 import { DraftController } from './drafts.js';
 import { byId, localizeMessageUpdatedTimes, rememberChat } from './dom.js';
 import { addCsrfToken, randomIdentifier, togglePasswordVisibility } from './forms.js';
-import { createImageDrafts, ImageController, prepareWorkflowControls, showWorkflowControls } from './images.js';
+import { ImageController } from './images.js';
+import { createImageDrafts, handleWorkflowInput, prepareWorkflowControls, showWorkflowControls, uploadSource } from './workflows.js';
 import { MessageController } from './messages.js';
 import { ModelPickerController } from './model-picker.js';
 import { NoticeController, RETRY_DRAFT_NOTICE_ACTION, RETRY_IMAGE_DRAFT_NOTICE_ACTION } from './notices.js';
@@ -112,6 +113,7 @@ export const startApplication = () => {
     const modelPickers = new ModelPickerController();
     const images = new ImageController({
         announce: notices.announce.bind(notices), syncPrimary: composer.syncPrimary.bind(composer), drafts,
+        uploadSource: (dialog, file) => uploadSource(dialog, file, imageDrafts, notices),
     });
     const chat = new ChatController({ composer, messages, drafts, imageDrafts, notices, panels, images });
     rememberChat();
@@ -300,8 +302,7 @@ export const startApplication = () => {
         if (!(input instanceof Element)) return;
         const imageDialog = input.closest('[data-image-dialog]');
         if (imageDialog) {
-            if (input.matches('select[name="workflow"]')) showWorkflowControls(imageDialog);
-            imageDrafts.handleInput();
+            if (handleWorkflowInput(imageDialog, input)) imageDrafts.handleInput();
             return;
         }
         if (input.closest(EDITABLE_SURFACE_SELECTOR)) input.closest('form')?.setAttribute('data-local-dirty', 'true');

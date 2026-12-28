@@ -7,12 +7,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from types import MappingProxyType
-from typing import Final, Protocol, cast, runtime_checkable
+from typing import Final, Literal, Protocol, cast, runtime_checkable
 
 from .backend_models import BackendId, ModelRef, validate_model_descriptor
 from .image_generation import ImageGeneration, ImageInputs, WorkflowParameter, validate_image_inputs
 from .model_downloads import DownloadProgress, ModelDownloadRequest
-from .models import ImageAttachment, Role, validate_image_references
+from .models import ImageAttachment, Role, validate_image_references, validate_image_source
 from .runtime import (
     REASONING_OPTIONS,
     ChatStreamEvent,
@@ -127,9 +127,11 @@ class GenerationRequest:
     parameters: SamplingParameters = DEFAULT_SAMPLING
     reasoning: ReasoningOption | None = None
     image_inputs: ImageInputs = ()
+    image_source: ImageAttachment | None = None
 
     def __post_init__(self) -> None:
         validate_image_inputs(self.image_inputs)
+        validate_image_source(self.image_source)
         if self.reasoning is not None and self.reasoning not in REASONING_OPTIONS:
             raise ValueError("unknown reasoning option")
         if not isinstance(cast(object, self.messages), tuple) or not all(
@@ -257,6 +259,36 @@ class QueueInspection(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class ImagePreview:
+    """An ephemeral, job-scoped preview. Never enters the attachment store."""
+
+    media_type: Literal["image/jpeg", "image/png"]
+    data: bytes = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class ImageProgress:
+    """Only queued jobs have a position and only running jobs have sampler output."""
+
+    stage: Literal["uploading", "pending", "running", "downloading"]
+    position: int | None = None
+    sampling: tuple[int, int] | None = None
+    preview: ImagePreview | None = None
+
+    def __post_init__(self) -> None:
+        if self.position is not None and (
+            self.stage != "pending" or type(self.position) is not int or self.position < 1
+        ):
+            raise ValueError("invalid image queue position")
+        if self.stage != "running" and (self.sampling is not None or self.preview is not None):
+            raise ValueError("image sampling requires a running job")
+        if self.sampling is not None:
+            step, total = self.sampling
+            if type(step) is not int or type(total) is not int or total <= 0 or not 0 <= step <= total:
+                raise ValueError("invalid image sampling progress")
+
+
+@dataclass(frozen=True, slots=True)
 class ImageResult:
     """Terminal event for a completed, locally stored image batch."""
 
@@ -269,6 +301,9 @@ class ImageResult:
             raise ValueError("image generation must return at least one image")
         if not isinstance(cast(object, self.generation), ImageGeneration):
             raise TypeError("generated images require generation metadata")
+
+
+type BackendEvent = ChatStreamEvent | ImageProgress | ImageResult
 
 
 class InferenceBackend(Protocol):
@@ -288,6 +323,6 @@ class InferenceBackend(Protocol):
 
     async def discover_models(self) -> ModelDiscovery: ...
 
-    def stream(self, request: GenerationRequest) -> AsyncGenerator[ChatStreamEvent | ImageResult]: ...
+    def stream(self, request: GenerationRequest) -> AsyncGenerator[BackendEvent]: ...
 
     async def close(self) -> None: ...

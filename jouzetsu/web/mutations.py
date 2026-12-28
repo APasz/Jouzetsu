@@ -61,6 +61,8 @@ class Mutations:
             if target is not None and target != chat_id:
                 raise ValueError("chat target mismatch")
             result = await operation()
+            if isinstance(result, Response):
+                return result
             if isinstance(result, Chat):
                 chat_id = result.id
             elif isinstance(result, BackendConfig):

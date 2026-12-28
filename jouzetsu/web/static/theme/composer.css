@@ -269,8 +269,43 @@
     margin-right: auto;
 }
 
-.jouzetsu-workflow-fields .jouzetsu-field:has([name="parameter.seed"]) {
+.jouzetsu-workflow-fields .jouzetsu-field:has([name="parameter.seed"]),
+.jouzetsu-negative-prompt,
+.jouzetsu-dimension-actions {
     grid-column: 1 / -1;
+}
+
+.jouzetsu-workflow-fields .jouzetsu-negative-prompt textarea {
+    min-height: 56px;
+}
+
+.jouzetsu-dimension-actions,
+.jouzetsu-source-picker {
+    display: flex;
+    align-items: end;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.jouzetsu-dimension-actions select,
+.jouzetsu-source-picker .jouzetsu-field {
+    flex: 1 1 140px;
+}
+
+.jouzetsu-dimension-actions select {
+    padding: 7px 8px;
+}
+
+.jouzetsu-source-picker {
+    margin-bottom: 12px;
+}
+
+.jouzetsu-source-picker img {
+    object-fit: contain;
+}
+
+.jouzetsu-source-picker small {
+    flex-basis: 100%;
 }
 
 .jouzetsu-image-remove {

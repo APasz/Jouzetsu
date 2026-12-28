@@ -109,8 +109,8 @@ Jouzetsu's local files.
 Initial limits allow 32 images per message, 64 MiB per image, 512 MiB per
 upload, and 100 million pixels per image. The upload policy is centralised
 in `ImageLimits` for future settings.
-Chat documents use schema version 7, including backend profiles, generation
-attribution, image settings, independent transcript and draft revisions,
+Chat documents use schema version 8, including backend profiles, generation
+attribution, image settings and sources, independent transcript and draft revisions,
 and submission receipts.
 Current chat and character documents reject unknown fields and incorrect JSON
 types, including nested messages, images, and profile fields. Historical chat
@@ -143,12 +143,28 @@ The dialog saves your selected workflow, prompt and settings with the chat
 across devices, even if you close it without generating. Without a draft,
 it starts with the chat's most recent generated image and a random seed.
 If the workflow is unavailable, your prompt stays editable. **Reset settings**
-restores the workflow defaults and leaves the prompt alone.
+restores the workflow defaults, including the negative prompt, and keeps the
+main prompt and source image.
+
+**Aspect ratio** adjusts both dimensions to keep roughly the same pixel count,
+rounded to the workflow's allowed sizes. **Swap width and height** changes
+orientation. Both shortcuts appear when the workflow exposes a single pair
+of dimensions. You can still enter exact sizes.
+
+For image-to-image workflows, choose one **Source image** from this chat,
+upload one, or paste or drop it into the dialog. The source stays with the
+image draft and generated result, independently of the message composer.
+Switching workflows keeps the source in the draft until you replace it or
+choose **Remove source**. Only workflows with an image input receive it.
+Generating sends the original file to the selected ComfyUI server. ComfyUI
+can retain it in its `input/jouzetsu/` directory after local deletion.
+Removing an image from the transcript leaves the file available while a
+draft, result, fork or recoverable chat still uses it.
 
 **Message details** shows the workflow, output resolution, settings and
 actual seed used. Generation time includes ComfyUI queueing and execution
 and excludes downloads. **Regenerate image** uses the original prompt and
-recorded controls with a fresh seed. It replaces the entire batch in place
+recorded controls and source with a fresh seed. It replaces the entire batch in place
 only after the replacement is saved. The dialog draft stays unchanged.
 Regeneration requires the workflow to be available and use `{{seed}}`.
 It runs the currently installed graph. Older images without recorded
@@ -194,6 +210,12 @@ Open **Backends → ComfyUI → ComfyUI queue** to see running and pending jobs
 from all clients in execution order. The list refreshes while open and shows
 job IDs, submission times and workflow names for jobs Jouzetsu is tracking.
 Jobs still waiting locally in Jouzetsu appear once submitted to ComfyUI.
+The chat status distinguishes the local queue from the server queue. Positions
+start at one, and the server count includes running jobs. During sampling,
+the status shows the current step and elapsed time. A live preview appears
+when the sampler sends a tagged preview. Jouzetsu requests automatic previews
+over ComfyUI's `/ws` connection. If unavailable, job status checks continue
+over HTTP. Previews are transient and never become chat attachments.
 
 **Stop** cancels just the selected job. Unloading is manual. If your chat
 model occupies most of the GPU, unload it before generating an image.
@@ -204,9 +226,10 @@ The next generation loads the models again.
 
 #### Workflow controls
 
-Jouzetsu detects width and height (64–4096 in steps of 8), batch size
+Jouzetsu detects width and height (64–4096 in steps of 8, or 16 for SD3
+and FLUX.2 latent nodes), batch size
 (1–32), steps (1–150), CFG (0–100) and denoise (0–1) on supported empty
-latent, KSampler and scheduler nodes. Shared `PrimitiveInt` or
+latent, ImageScale, RepeatLatentBatch, KSampler and scheduler nodes. Shared `PrimitiveInt` or
 `PrimitiveFloat` inputs appear once and keep their graph connections.
 Values outside automatic ranges stay fixed unless you override the limits.
 
@@ -234,6 +257,30 @@ primitive once, on its `value` or a connected input. Refresh workflows
 after editing. Jouzetsu validates the defaults at discovery and the
 submitted values before queueing. It strips the local definitions before
 sending the graph to ComfyUI.
+
+Use `"{{negative_prompt}}"` for an editable negative prompt. It starts empty
+unless one of the bound inputs declares a default. Clearing the field sends
+an empty string. For example, a negative conditioning node could use
+
+```json
+{
+  "class_type": "CLIPTextEncode",
+  "inputs": {"clip": ["1", 1], "text": "{{negative_prompt}}"},
+  "_meta": {"jouzetsu": {"text": {"default": "blurry, watermark"}}}
+}
+```
+
+Use `{"class_type": "LoadImage", "inputs": {"image": "{{image}}"}}` for
+image-to-image workflows. All such nodes share one required source. Connect
+the image through **ImageScale** and **VAEEncode** to the sampler's latent
+input for denoising, or to **ReferenceLatent** for a reference-guided edit
+model such as FLUX.2 Klein. Use **RepeatLatentBatch** after encoding to
+expose a batch size for denoising. The graph determines cropping, scaling
+and how the sampler uses the source.
+
+The [SDXL image-to-image example](examples/comfyui/SDXL%20Image%20to%20image.json)
+uses a centre crop and starts at 0.65 denoise. Set `ckpt_name` to the
+installed SDXL checkpoint filename. Lower denoise keeps more of the source.
 
 ### Rewrite checkpoint: Gate 3 browser integration
 

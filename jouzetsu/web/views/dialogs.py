@@ -112,6 +112,8 @@ def _image_details(message: Message) -> tuple[HTML, ...]:
     sizes = dict.fromkeys(f"{image.width} × {image.height}" for image in message.images)
     rows = [_detail_row("Resolution", ", ".join(sizes))]
     if generation := message.image_generation:
+        if generation.source:
+            rows.append(_detail_row("Source image", generation.source.name))
         rows.append(_detail_row("Generation time", f"{generation.duration_seconds:.2f} s"))
         rows.extend(_detail_row(item.label, str(item.value)) for item in generation.settings)
     return tuple(rows)

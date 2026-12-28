@@ -6,15 +6,21 @@ import math
 import secrets
 from dataclasses import dataclass
 from fractions import Fraction
-from typing import Final, NamedTuple, cast
+from typing import TYPE_CHECKING, Final, Literal, NamedTuple, cast
 
 from .json_codec import is_utf8_text
+
+if TYPE_CHECKING:
+    from .models import ImageAttachment
 
 # ComfyUI's browser editor must be able to represent every generated seed exactly.
 _SEED_BITS: Final = 53
 _MAX_SEED: Final = 2**_SEED_BITS - 1
 _BOOLEAN_OPTIONS: Final = ("True", "False")
 SEED_KEY: Final = "seed"
+NEGATIVE_KEY: Final = "negative_prompt"
+SOURCE_KEY: Final = "image"
+type Dimension = Literal["width", "height"]
 
 type ImageInputs = tuple[tuple[str, str], ...]
 type ParameterValue = int | float | str | bool
@@ -47,8 +53,12 @@ class ImageGeneration:
 
     settings: tuple[ImageSetting, ...]
     duration_seconds: float
+    source: ImageAttachment | None = None
 
     def __post_init__(self) -> None:
+        from .models import validate_image_source
+
+        validate_image_source(self.source)
         if not isinstance(cast(object, self.settings), tuple) or not all(
             isinstance(cast(object, item), ImageSetting) for item in self.settings
         ):
@@ -68,6 +78,8 @@ class ImageGeneration:
                 raise ValueError("non-finite image setting")
             if key == SEED_KEY and (type(value) is not int or not 0 <= value <= _MAX_SEED):
                 raise ValueError("invalid image seed")
+            if key == NEGATIVE_KEY and not isinstance(value, str):
+                raise ValueError("invalid negative prompt")
 
     @property
     def variation_inputs(self) -> ImageInputs:
@@ -86,19 +98,32 @@ class WorkflowParameter:
     maximum: int | float | None = None
     step: int | float | None = None
     choices: tuple[str, ...] = ()
+    dimension: Dimension | None = None
 
     def __post_init__(self) -> None:
         if not all(text.strip() and is_utf8_text(text) for text in (self.label, self.key)):
             raise ValueError("invalid parameter label or key")
         if (self.default is None) != (self.key == SEED_KEY):
             raise ValueError("only a random seed can have no default")
+        if self.dimension is not None and (
+            self.dimension not in ("width", "height")
+            or not all(type(value) is int for value in (self.default, self.minimum, self.maximum, self.step))
+        ):
+            raise ValueError("image dimensions require an integer default, limits and increment")
         if not isinstance(cast(object, self.choices), tuple) or not all(
             isinstance(cast(object, item), str) and is_utf8_text(item) for item in self.choices
         ):
             raise TypeError("parameter choices must be an immutable tuple of UTF-8 strings")
+        text_binding = self.key in (NEGATIVE_KEY, SOURCE_KEY)
+        if text_binding and (not isinstance(self.default, str) or self.choices or not is_utf8_text(self.default)):
+            raise ValueError("invalid workflow text binding")
         if isinstance(self.default, (str, bool)):
             if any(value is not None for value in (self.minimum, self.maximum, self.step)):
-                raise ValueError("choice parameters cannot have numeric limits")
+                raise ValueError("text and choice parameters cannot have numeric limits")
+            if text_binding:
+                if self.key == SOURCE_KEY and self.default:
+                    raise ValueError("a workflow cannot supply a source image path")
+                return
             if isinstance(self.default, str) and self.default not in self.choices:
                 raise ValueError("choices must include the workflow default")
             if isinstance(self.default, bool) and self.choices:
@@ -122,6 +147,10 @@ class WorkflowParameter:
         """Apply the same type, range and step constraints used by the form."""
         if raw is None or (self.key == SEED_KEY and raw == ""):
             return self.default if self.default is not None else secrets.randbits(_SEED_BITS)
+        if self.key == NEGATIVE_KEY:
+            if not is_utf8_text(raw):
+                raise ValueError("invalid negative prompt")
+            return raw
         if isinstance(self.default, (str, bool)):
             if raw not in self.options:
                 raise ValueError(f"Invalid choice for {self.label}.")
@@ -136,11 +165,16 @@ class WorkflowParameter:
             or (self.maximum is not None and number > self.maximum)
         ):
             raise ValueError(f"{self.label} is outside the permitted range.")
-        if self.step is not None and not (type(number) is int and self.step == 1):
+        if self.step is not None:
             base = self.minimum if self.minimum is not None else self.default or 0
-            if (Fraction(str(number)) - Fraction(str(base))) % Fraction(str(self.step)):
+            if type(number) is int and type(base) is int and type(self.step) is int:
+                remainder = (number - base) % self.step
+            else:
+                remainder = (Fraction(str(number)) - Fraction(str(base))) % Fraction(str(self.step))
+            if remainder:
                 raise ValueError(f"Invalid increment for {self.label}.")
         return number
 
 
 SEED_PARAMETER: Final = WorkflowParameter(SEED_KEY, "Seed", None, 0, _MAX_SEED, 1)
+SOURCE_PARAMETER: Final = WorkflowParameter(SOURCE_KEY, "Source image", "")

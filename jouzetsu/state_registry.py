@@ -39,9 +39,8 @@ class ChatRegistry:
         """Include results awaiting a durable save or retry."""
         for session in self._sessions_by_id.values():
             yield from session.chat.image_attachments()
-            job = session.job
-            if job is not None:
-                yield from job.image_output.images if job.image_output else job.preview.images
+            if job := session.job:
+                yield from job.image_attachments()
 
     def __bool__(self) -> bool:
         return bool(self._sessions_by_id)

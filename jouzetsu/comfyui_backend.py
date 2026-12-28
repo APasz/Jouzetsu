@@ -7,6 +7,7 @@ import logging
 import math
 import time
 from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -31,10 +32,12 @@ from .backend_protocol import (
     BackendError,
     BackendErrorCategory,
     GenerationRequest,
+    ImageProgress,
     ImageResult,
     ModelDiscovery,
     QueueJob,
 )
+from .comfyui_progress import ComfyProgress
 from .comfyui_workflow import Graph, Workflow
 from .image_generation import ImageGeneration, ImageSetting
 from .image_storage import ImageLimits, ImageStorage
@@ -50,6 +53,7 @@ _QUEUE_TIMEOUT_SECONDS: Final = 5
 _JOB_TIMEOUT_SECONDS: Final = 1800
 _CANCEL_TIMEOUT_SECONDS: Final = 5
 _DOWNLOAD_CHUNK_BYTES: Final = 64 * 1024
+_INPUT_FOLDER: Final = "jouzetsu"
 
 
 def _load_workflows(directory: Path) -> tuple[dict[str, Workflow], tuple[str, ...]]:
@@ -234,7 +238,7 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
         self._workflows = workflows
         return discovery
 
-    def stream(self, request: GenerationRequest) -> AsyncGenerator[ImageResult]:
+    def stream(self, request: GenerationRequest) -> AsyncGenerator[ImageProgress | ImageResult]:
         """Capture the current graph without starting or mutating the remote queue."""
         request.validate_backend(self.id)
         if self._images is None:
@@ -245,21 +249,38 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
         message = request.messages[0]
         if len(request.messages) != 1 or message.role != "user" or message.images or not message.content.strip():
             raise BackendError(BackendErrorCategory.INCOMPATIBLE, "ComfyUI requires one explicit text prompt.")
-        graph, settings = workflow.prepare(message.content, request.image_inputs)
-        return self._generate(request.model.model_id, graph, settings, self._images)
+        source = request.image_source
+        source_name = f"{_INPUT_FOLDER}/{self._images.path_for(source).name}" if source else None
+        graph, settings = workflow.prepare(message.content, request.image_inputs, source_name=source_name)
+        return self._generate(request.model.model_id, graph, settings, self._images, source)
 
     async def _generate(
-        self, workflow: str, graph: Graph, settings: tuple[ImageSetting, ...], images: ImageStorage
-    ) -> AsyncGenerator[ImageResult]:
+        self,
+        workflow: str,
+        graph: Graph,
+        settings: tuple[ImageSetting, ...],
+        images: ImageStorage,
+        source: ImageAttachment | None,
+    ) -> AsyncGenerator[ImageProgress | ImageResult]:
         limits = images.limits
-        started = time.monotonic()
+        if source:
+            yield ImageProgress("uploading")
+            await self._upload(images, source)
         prompt_id = str(uuid4())
-        self._submitted_workflows[prompt_id] = workflow
-        try:
-            result = await self._execute(graph, prompt_id)
-        finally:
-            del self._submitted_workflows[prompt_id]
-        generation = ImageGeneration(settings, time.monotonic() - started)
+        progress = ComfyProgress(prompt_id)
+        async with progress.listen(self._transport):
+            self._submitted_workflows[prompt_id] = workflow
+            started = time.monotonic()
+            try:
+                operation = asyncio.create_task(self._execute(graph, progress))
+                async with aclosing(progress.events(operation)) as updates:
+                    async for update in updates:
+                        yield update
+                result = await operation
+            finally:
+                del self._submitted_workflows[prompt_id]
+            generation = ImageGeneration(settings, time.monotonic() - started, source)
+        yield ImageProgress("downloading")
         async with images.batch() as store:
             try:
                 outputs = _outputs(result, limits)
@@ -274,7 +295,40 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
                 raise protocol_error("ComfyUI returned an invalid image or exceeded the image limits.") from exc
             yield ImageResult(tuple(attachments), generation)
 
-    async def _wait_for_job(self, job_url: str, prompt_id: str) -> dict[str, object]:
+    async def _upload(self, images: ImageStorage, source: ImageAttachment) -> None:
+        """Upload a verified original under its digest and require the same reference back."""
+        filename = images.path_for(source).name
+        try:
+            async with images.reading(source):
+                data = await run_in_worker(images.read_original, source)
+        except (ValueError, OSError) as exc:
+            raise BackendError(BackendErrorCategory.OTHER, "The source image is missing or damaged.") from exc
+        form = aiohttp.FormData()
+        form.add_field("image", data, filename=filename, content_type=source.media_type.value)
+        form.add_field("subfolder", _INPUT_FOLDER)
+        session = await self._transport.session()
+        try:
+            async with session.post(
+                f"{self._transport.base_url}/upload/image",
+                data=form,
+                allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=STREAM_IDLE_TIMEOUT, sock_connect=CONNECT_TIMEOUT),
+            ) as response:
+                if response.status != 200:
+                    raise protocol_error(f"Source image upload failed (ComfyUI HTTP {response.status}).")
+                receipt = json_object(cast(object, await response.json(content_type=None)))
+        except TimeoutError as exc:
+            raise BackendError(BackendErrorCategory.TIMEOUT, "The source image upload timed out.") from exc
+        except (aiohttp.ClientError, ValueError, RecursionError) as exc:
+            raise protocol_error("The source image upload failed.") from exc
+        if (
+            receipt.get("name") != filename
+            or receipt.get("subfolder") != _INPUT_FOLDER
+            or receipt.get("type") != "input"
+        ):
+            raise protocol_error("ComfyUI did not confirm the source image.")
+
+    async def _wait_for_job(self, job_url: str, progress: ComfyProgress) -> dict[str, object]:
         """Retry only timed-out status reads, resetting the budget on each successful poll."""
         timeouts = 0
         while True:
@@ -286,18 +340,23 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
                 timeouts += 1
             else:
                 timeouts = 0
-                if job is None or job.get("id") != prompt_id:
+                if job is None or job.get("id") != progress.prompt_id:
                     raise protocol_error("ComfyUI returned a different job.")
                 status = job.get("status")
                 if status in ("completed", "failed", "cancelled"):
                     return job
                 if status not in _QUEUE_STATUSES:
                     raise protocol_error("ComfyUI returned an unknown job status.")
+                progress.poll(pending=status == "pending", queue=self.queue_jobs)
             await asyncio.sleep(_POLL_SECONDS)
 
-    async def _execute(self, graph: Graph, prompt_id: str) -> dict[str, object]:
+    async def _execute(self, graph: Graph, progress: ComfyProgress) -> dict[str, object]:
         base = self._transport.base_url
+        prompt_id = progress.prompt_id
         job_url = f"{base}/api/jobs/{prompt_id}"
+        payload: dict[str, object] = {"prompt": graph, "prompt_id": prompt_id}
+        if progress.client_id:
+            payload.update(client_id=progress.client_id, extra_data={"preview_method": "auto"})
         accepted = False
         try:
             async with asyncio.timeout(_JOB_TIMEOUT_SECONDS):
@@ -305,7 +364,7 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
                     self._transport.json_request(
                         "POST",
                         f"{base}/prompt",
-                        payload={"prompt": graph, "prompt_id": prompt_id},
+                        payload=payload,
                         failure=BackendErrorCategory.INCOMPATIBLE,
                     )
                 )
@@ -317,7 +376,7 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
                         "ComfyUI rejected part of the workflow. Check the nodes and models.",
                     )
                 accepted = True
-                job = await self._wait_for_job(job_url, prompt_id)
+                job = await self._wait_for_job(job_url, progress)
         except (asyncio.CancelledError, TimeoutError, BackendError) as exc:
             if not accepted and isinstance(exc, HttpStatusError) and exc.status == 400:
                 raise BackendError(

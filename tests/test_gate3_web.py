@@ -260,6 +260,8 @@ def test_image_draft_is_revisioned_and_persisted_independently(tmp_path: Path) -
             assert (await c.post(url, data=form)).status_code == 403
             invalid = await c.post(url, data={**form, "workflow": "invalid"}, headers=headers)
             assert invalid.status_code == 400
+            duplicate = await c.post(url, data={**form, "source_id": [image.id, image.id]}, headers=headers)
+            assert duplicate.status_code == 400
             saved = await c.post(url, data=form, headers=headers)
             assert saved.json() == {"draft_revision": 1}
             stale = await c.post(url, data={**form, "draft": "Stale"}, headers=headers)
@@ -269,6 +271,33 @@ def test_image_draft_is_revisioned_and_persisted_independently(tmp_path: Path) -
             assert chat.draft_revision == 1 and chat.revision == 0 and not chat.messages
         await h.close()
         assert h.state.storage.load_all() == [chat]
+
+    asyncio.run(exercise())
+
+
+def test_source_upload_returns_its_own_revision_and_rejects_stale_replacements(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        h = WebHarness(tmp_path)
+        chat = await h.state.new_chat()
+        url = f"/chats/{chat.id}/images"
+        form = {
+            "chat_id": chat.id,
+            "draft_revision": "0",
+            "workflow": workflow_key(new_backend_id(), "Edit"),
+            "prompt": "Sketch",
+        }
+        async with client(h) as c:
+            headers = {**csrf_headers(await c.get(f"/chats/{chat.id}")), "HX-Request": "true"}
+            files = {"images": ("source.png", image_bytes(), "image/png")}
+            response = await c.post(url, data=form, files=files, headers=headers)
+            source = chat.image_draft_source
+            assert source and response.json() == {"source_id": source.id, "draft_revision": 1}
+            assert not chat.draft_images and chat.draft_revision == 0
+            files = {"images": ("other.png", image_bytes(color="blue"), "image/png")}
+            conflict = await c.post(url, data=form, files=files, headers=headers)
+            assert conflict.status_code == 409 and chat.image_draft_source == source
+            assert list(h.state.images.directory.rglob("*.png")) == [h.state.images.path_for(source)]
+        await h.close()
 
     asyncio.run(exercise())
 

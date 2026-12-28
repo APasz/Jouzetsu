@@ -4,15 +4,22 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterator
 from dataclasses import dataclass, field, replace
 from enum import Enum
 
 from .atomic_write import CommitUncertainError
-from .backend_protocol import BackendError, BackendErrorCategory, GenerationRequest, ImageResult
+from .backend_protocol import (
+    BackendError,
+    BackendErrorCategory,
+    BackendEvent,
+    GenerationRequest,
+    ImageProgress,
+    ImageResult,
+)
 from .config import SpellingReplacement
-from .models import Message
-from .runtime import ChatStreamEvent, GenerationMetrics, ModelReady, ReasoningOption, RuntimePhase, RuntimeStatus
+from .models import ImageAttachment, Message
+from .runtime import GenerationMetrics, ModelReady, ReasoningOption, RuntimePhase, RuntimeStatus
 
 
 class ChatBusy(ValueError):
@@ -72,7 +79,9 @@ class GenerationJob:
     task: asyncio.Task[None] | None = field(default=None, init=False)
     done: asyncio.Event = field(default_factory=asyncio.Event, init=False)
     ready: ModelReady | None = field(default=None, init=False)
-    prepared_stream: AsyncGenerator[ChatStreamEvent | ImageResult] | None = field(default=None, init=False, repr=False)
+    prepared_stream: AsyncGenerator[BackendEvent] | None = field(default=None, init=False, repr=False)
+    image_progress: ImageProgress | None = field(default=None, init=False)
+    preview_revision: int = field(default=0, init=False)
     image_output: ImageResult | None = field(default=None, init=False)
     text_fragments: list[str] = field(default_factory=list, init=False)
     reasoning_fragments: list[str] = field(default_factory=list, init=False)
@@ -134,6 +143,12 @@ class GenerationJob:
     def cancelled(self) -> bool:
         """Cancellation intent survives final saving; it never releases resources."""
         return self._cancelled
+
+    def image_attachments(self) -> Iterator[ImageAttachment]:
+        """Keep the captured source and any unsaved results alive independently of draft edits."""
+        if self.request.image_source:
+            yield self.request.image_source
+        yield from self.image_output.images if self.image_output else self.preview.images
 
     @property
     def text(self) -> str:

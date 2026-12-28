@@ -4,19 +4,29 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final, NotRequired, TypedDict, cast
 
 from .backend_http import json_object
 from .backend_models import validate_model_id
 from .backend_protocol import BackendError, BackendErrorCategory
-from .image_generation import SEED_KEY, SEED_PARAMETER, ImageInputs, ImageSetting, ParameterValue, WorkflowParameter
+from .image_generation import (
+    NEGATIVE_KEY,
+    SEED_KEY,
+    SEED_PARAMETER,
+    SOURCE_KEY,
+    SOURCE_PARAMETER,
+    Dimension,
+    ImageInputs,
+    ImageSetting,
+    ParameterValue,
+    WorkflowParameter,
+)
 from .image_storage import ImageLimits
 
-_PROMPT: Final = "{{prompt}}"
-_SEED: Final = "{{seed}}"
 _PROMPT_KEY: Final = "prompt"
+_PLACEHOLDERS: Final = {"{{" + key + "}}": key for key in (_PROMPT_KEY, SEED_KEY, NEGATIVE_KEY, SOURCE_KEY)}
 
 
 class Node(TypedDict):
@@ -35,16 +45,20 @@ class _Range:
     minimum: int
     maximum: int
     step: int | None = None
+    dimension: Dimension | None = None
 
 
-_DIMENSIONS: Final = {"width": _Range("Width", 64, 4096, 8), "height": _Range("Height", 64, 4096, 8)}
+_DIMENSIONS: Final = {"width": _Range("Width", 64, 4096, 8, "width"), "height": _Range("Height", 64, 4096, 8, "height")}
 _LATENT: Final = {**_DIMENSIONS, "batch_size": _Range("Batch size", 1, ImageLimits().max_images_per_message)}
+_LATENT_16: Final = {**_LATENT, **{key: replace(value, step=16) for key, value in _DIMENSIONS.items()}}
 _STEPS: Final = _Range("Steps", 1, 150)
 _SAMPLING: Final = {"steps": _STEPS, "cfg": _Range("CFG", 0, 100), "denoise": _Range("Denoise", 0, 1)}
 _COMMON: Final = {
     "EmptyLatentImage": _LATENT,
-    "EmptySD3LatentImage": _LATENT,
-    "EmptyFlux2LatentImage": _LATENT,
+    "EmptySD3LatentImage": _LATENT_16,
+    "EmptyFlux2LatentImage": _LATENT_16,
+    "ImageScale": _DIMENSIONS,
+    "RepeatLatentBatch": {"amount": _LATENT["batch_size"]},
     "Flux2Scheduler": {**_DIMENSIONS, "steps": _STEPS},
     "KSampler": _SAMPLING,
     "KSamplerAdvanced": _SAMPLING,
@@ -84,6 +98,7 @@ def _parameter(
         limit("max", preset.maximum if preset else None),
         limit("step", step),
         tuple(cast(list[str], choices)),
+        dimension=preset.dimension if preset and type(value) is int else None,
     )
 
 
@@ -110,30 +125,47 @@ def _compile_controls(graph: Graph) -> tuple[Bindings, tuple[WorkflowParameter, 
     bindings: Bindings = {}
     targets: dict[tuple[str, str], _Range | None] = {}
     overrides: dict[tuple[str, str], dict[str, object] | None] = {}
-    has_prompt = has_seed = False
+    placeholders: set[str] = set()
+    negative_default: str | None = None
     for node_id, node in graph.items():
         inputs = node["inputs"]
+        metadata = json_object(node.get("_meta", {}))
+        controls = json_object(metadata.pop("jouzetsu", {}))
         for name, value in inputs.items():
-            if value in (_PROMPT, _SEED):
-                bindings.setdefault(node_id, {})[name] = _PROMPT_KEY if value == _PROMPT else SEED_KEY
-                has_prompt |= value == _PROMPT
-                has_seed |= value == _SEED
+            if not isinstance(value, str) or (key := _PLACEHOLDERS.get(value)) is None:
+                continue
+            if key == SOURCE_KEY and (node["class_type"] != "LoadImage" or name != "image"):
+                raise ValueError("image binding requires LoadImage.image")
+            if key == NEGATIVE_KEY and name in controls:
+                options = json_object(controls.pop(name))
+                default = options.get("default")
+                if negative_default is not None or options.keys() != {"default"} or not isinstance(default, str):
+                    raise ValueError("define one text default for the negative prompt")
+                negative_default = default
+            bindings.setdefault(node_id, {})[name] = key
+            placeholders.add(key)
         for name, preset in _COMMON.get(node["class_type"], {}).items():
             if name in inputs and (target := _literal_target(graph, node_id, name)):
-                targets[target] = preset
-        metadata = json_object(node.get("_meta", {}))
-        for name, options in json_object(metadata.pop("jouzetsu", {})).items():
-            if name not in inputs or inputs[name] in (_PROMPT, _SEED):
+                previous = targets.get(target)
+                # A scheduler and an image scaler may share a stricter latent dimension.
+                if not previous or (preset.step or 1) >= (previous.step or 1):
+                    targets[target] = preset
+        for name, options in controls.items():
+            if name not in inputs or name in bindings.get(node_id, {}):
                 raise ValueError("custom controls require an existing literal input")
             target = _literal_target(graph, node_id, name) or (node_id, name)
             if target in overrides:
                 raise ValueError("multiple control definitions for the same input")
             overrides[target] = None if options is False else json_object(options)
             targets.setdefault(target, None)
-    if not has_prompt:
+    if _PROMPT_KEY not in placeholders:
         raise ValueError("missing prompt binding")
 
     parameters: list[WorkflowParameter] = []
+    if SOURCE_KEY in placeholders:
+        parameters.append(SOURCE_PARAMETER)
+    if NEGATIVE_KEY in placeholders:
+        parameters.append(WorkflowParameter(NEGATIVE_KEY, "Negative prompt", negative_default or ""))
     for target, preset in targets.items():
         options = overrides.get(target, {})
         if options is None:
@@ -150,7 +182,7 @@ def _compile_controls(graph: Graph) -> tuple[Bindings, tuple[WorkflowParameter, 
             continue
         parameters.append(parameter)
         bindings.setdefault(node_id, {})[name] = key
-    if has_seed:
+    if SEED_KEY in placeholders:
         parameters.append(SEED_PARAMETER)
     if len({parameter.key for parameter in parameters}) != len(parameters):
         raise ValueError("ambiguous workflow parameter names")
@@ -202,17 +234,25 @@ class Workflow:
         except (OSError, ValueError, TypeError, BackendError, RecursionError) as exc:
             raise BackendError(
                 BackendErrorCategory.INCOMPATIBLE,
-                f"Invalid workflow {path.name}. Use ComfyUI API JSON with {_PROMPT} and valid controls.",
+                f"Invalid workflow {path.name}. Use ComfyUI API JSON with {{{{prompt}}}} and valid controls.",
             ) from exc
 
-    def prepare(self, prompt: str, inputs: ImageInputs = ()) -> tuple[Graph, tuple[ImageSetting, ...]]:
+    def prepare(
+        self, prompt: str, inputs: ImageInputs = (), *, source_name: str | None = None
+    ) -> tuple[Graph, tuple[ImageSetting, ...]]:
         """Validate the requested settings and capture the exact submitted values."""
         supplied = dict(inputs)
         if len(supplied) != len(inputs):
             raise ValueError("duplicate workflow input")
+        if SOURCE_PARAMETER in self.parameters:
+            if not source_name:
+                raise ValueError("Choose a source image for this workflow.")
+        elif source_name is not None:
+            raise ValueError("This workflow does not accept a source image.")
         settings = tuple(
             ImageSetting(parameter.key, parameter.label, parameter.resolve(supplied.pop(parameter.key, None)))
             for parameter in self.parameters
+            if parameter.key != SOURCE_KEY
         )
         if SEED_KEY in supplied:
             raise ValueError("This workflow does not support a random seed.")
@@ -220,6 +260,8 @@ class Workflow:
             raise ValueError("The workflow no longer accepts these settings. Review the controls in Generate image.")
         values = {item.key: item.value for item in settings}
         values[_PROMPT_KEY] = prompt
+        if source_name is not None:
+            values[SOURCE_KEY] = source_name
         bound = self.graph.copy()
         for node_id, names in self.bindings.items():
             node = self.graph[node_id].copy()

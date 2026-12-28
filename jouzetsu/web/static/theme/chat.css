@@ -670,3 +670,13 @@
 .jouzetsu-viewer-stage.is-zoomed:active img {
     cursor: grabbing;
 }
+
+[data-image-preview] {
+    width: min(100%, 400px);
+    max-height: 42dvh;
+    object-fit: contain;
+}
+
+[data-image-preview]:not([hidden]) ~ .jouzetsu-message-text:has(.jouzetsu-streaming-pending) {
+    display: none;
+}
