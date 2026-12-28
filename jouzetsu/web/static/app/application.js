@@ -112,7 +112,7 @@ export const startApplication = () => {
     const characters = new CharacterEditorController();
     const messages = new MessageController();
     const drafts = new DraftController(currentComposerDraft, notices.announce.bind(notices));
-    const imageDrafts = createImageDrafts(notices);
+    const imageDrafts = createImageDrafts(notices, () => chat.scheduleComposerRefresh());
     const deviceActivity = new DeviceActivityController();
     const panels = new PanelController();
     const modelPickers = new ModelPickerController();

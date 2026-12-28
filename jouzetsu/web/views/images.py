@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Final, Literal
+import hashlib
+from collections import Counter
+from collections.abc import Iterator
+from typing import Final, Literal, NamedTuple
 
 from ...backend_codec import backend_fingerprint
 from ...backend_models import BackendId
@@ -36,6 +39,8 @@ from .model_controls import ModelChoice
 _IMAGE_UPLOAD_FORM_ID: Final[str] = "composer-image-upload"
 IMAGE_DIALOG_ID: Final[str] = "generate-image-dialog"
 _GENERATION_FORM_ID: Final = "generate-image-form"
+_IMAGE_WORKFLOW_SUFFIX: Final = " - Image to image"
+_NO_SOURCE_LABEL: Final = "None (text to image)"
 _VIEWER_ID: Final = "image-viewer"
 PARAMETER_PREFIX: Final = "parameter."
 _ASPECT_RATIOS: Final = ((1, 1), (4, 3), (3, 4), (3, 2), (2, 3), (16, 9), (9, 16), (21, 9))
@@ -52,20 +57,54 @@ def _textarea_value(text: str) -> str:
     return "\n" + text if text.startswith(("\n", "\r")) else text
 
 
-def _parameter_field(parameter: WorkflowParameter, saved: str | None) -> HTML:
-    name = PARAMETER_PREFIX + parameter.key
+class _WorkflowChoice(NamedTuple):
+    """One visible option and the optional source-driven variant on the same server."""
+
+    primary: ModelChoice
+    edit: ModelChoice | None
+
+    @property
+    def edit_key(self) -> str | None:
+        return self.edit.key if self.edit else None
+
+    @property
+    def requires_source(self) -> bool:
+        return SOURCE_PARAMETER in self.primary.workflow_parameters
+
+    def includes(self, key: str) -> bool:
+        return key == self.primary.key or key == self.edit_key
+
+
+def _workflow_choices(workflows: tuple[ModelChoice, ...]) -> tuple[_WorkflowChoice, ...]:
+    """Match filenames and input types, independently of aliases and discovery order."""
+    edits = {item.key: item for item in workflows if SOURCE_PARAMETER in item.workflow_parameters}
+    pairs = {
+        item.key: edit
+        for item in workflows
+        if item.key not in edits and (edit := edits.get(item.key + _IMAGE_WORKFLOW_SUFFIX))
+    }
+    paired_edits = {edit.key for edit in pairs.values()}
+    return tuple(_WorkflowChoice(item, pairs.get(item.key)) for item in workflows if item.key not in paired_edits)
+
+
+def _parameter_field(
+    parameter: WorkflowParameter, values: dict[str, str], *, text_key: str | None, image_key: str | None, editing: bool
+) -> HTML:
+    key = image_key if editing else text_key
     default = parameter.form_default
-    value = default if saved is None else saved
+    value = values.get(key, default) if key else default
+    attributes: dict[str, str | bool] = {
+        "name": PARAMETER_PREFIX + (key or parameter.key),
+        "data_parameter_default": default,
+        "disabled": key is None,
+    }
+    if text_key != image_key:
+        attributes["data_text_name"] = PARAMETER_PREFIX + text_key if text_key else ""
+        attributes["data_image_name"] = PARAMETER_PREFIX + image_key if image_key else ""
     if parameter.key == NEGATIVE_KEY:
         return field(
             parameter.label,
-            Textarea(
-                _textarea_value(value),
-                name=name,
-                rows=2,
-                placeholder="Optional",
-                data_parameter_default=default,
-            ),
+            Textarea(_textarea_value(value), rows=2, placeholder="Optional", **attributes),
             classes="jouzetsu-negative-prompt",
         )
     if choices := parameter.options:
@@ -75,13 +114,11 @@ def _parameter_field(parameter: WorkflowParameter, saved: str | None) -> HTML:
             if unavailable
             else None,
             *(Option(item, value=item, selected=item == value) for item in choices),
-            name=name,
             required=unavailable,
-            data_parameter_default=default,
+            **attributes,
         )
     else:
         control = Input(
-            name=name,
             type="number",
             value=value,
             min=parameter.minimum,
@@ -90,15 +127,20 @@ def _parameter_field(parameter: WorkflowParameter, saved: str | None) -> HTML:
             required=parameter.default is not None,
             placeholder="Random" if parameter.default is None else None,
             data_dimension=parameter.dimension,
-            data_parameter_default=default,
+            **attributes,
         )
     return field(parameter.label, control)
 
 
-def _dimension_actions(parameters: tuple[WorkflowParameter, ...]) -> HTML | None:
-    axes = [item.dimension for item in parameters if item.dimension]
-    if axes.count("height") != 1 or axes.count("width") != 1:
+def _dimension_actions(choice: _WorkflowChoice, selected: str) -> HTML | None:
+    def supports_resize(item: ModelChoice) -> bool:
+        axes = [parameter.dimension for parameter in item.workflow_parameters if parameter.dimension]
+        return axes.count("height") == axes.count("width") == 1
+
+    resizable = [item.key for item in choice if item is not None and supports_resize(item)]
+    if not resizable:
         return None
+    only = resizable[0] if choice.edit and len(resizable) == 1 else None
     return Div(
         Select(
             Option("Aspect ratio…", value=""),
@@ -108,12 +150,22 @@ def _dimension_actions(parameters: tuple[WorkflowParameter, ...]) -> HTML | None
         ),
         Button("Swap width and height", type="button", cls="jouzetsu-button", data_swap_dimensions="true"),
         cls="jouzetsu-dimension-actions",
+        data_resize_workflow=only,
+        hidden=only is not None and only != selected,
     )
 
 
-def _source_picker(chat: Chat, selected: ImageAttachment | None, *, enabled: bool) -> HTML:
+def _source_picker(
+    chat: Chat, selected: ImageAttachment | None, *, mode: Literal["hidden", "text", "edit", "required"]
+) -> HTML:
     """Share a single list and thumbnail across all image-to-image workflows."""
     images = {image.id: image for image in chat.image_attachments()}
+    paired = mode in ("text", "edit")
+    enabled = mode != "hidden"
+    # Older text drafts could retain a source while the picker was hidden.
+    retained = selected if mode == "text" else None
+    if retained:
+        selected = None
     return Fieldset(
         Img(
             alt="Source preview",
@@ -126,7 +178,7 @@ def _source_picker(chat: Chat, selected: ImageAttachment | None, *, enabled: boo
         field(
             SOURCE_PARAMETER.label,
             Select(
-                Option("Choose from this chat…", value=""),
+                Option("Choose from this chat…", value="", label=_NO_SOURCE_LABEL if paired else None),
                 *(
                     Option(
                         f"{image.name} · {image.width} × {image.height}",
@@ -136,13 +188,26 @@ def _source_picker(chat: Chat, selected: ImageAttachment | None, *, enabled: boo
                     for image in reversed(images.values())
                 ),
                 name="source_id",
-                required=True,
+                required=not paired,
+                data_no_source_label=_NO_SOURCE_LABEL,
+                data_retained_source=retained.id if retained else None,
             ),
         ),
         Button("Upload image", type="button", cls="jouzetsu-button", data_source_upload="true"),
         Button("Remove source", type="button", cls="jouzetsu-button", data_remove_source="true", hidden=not selected),
         Input(type="file", accept=_ACCEPT_IMAGES, hidden=True, data_source_file="true"),
-        Small("Generate sends the original image to ComfyUI and saves it with the result.", cls="jouzetsu-form-help"),
+        Small(
+            "Choose, paste or drop a source for image-to-image.",
+            cls="jouzetsu-form-help",
+            data_source_hint="true",
+            hidden=not paired or selected is not None,
+        ),
+        Small(
+            "Generate sends the original image to ComfyUI and saves it with the result.",
+            cls="jouzetsu-form-help",
+            data_source_notice="true",
+            hidden=paired and selected is None,
+        ),
         cls="jouzetsu-workflow-fields jouzetsu-source-picker",
         data_source_picker="true",
         hidden=not enabled,
@@ -150,75 +215,107 @@ def _source_picker(chat: Chat, selected: ImageAttachment | None, *, enabled: boo
     )
 
 
+def _parameter_fields(choice: _WorkflowChoice, values: dict[str, str], *, editing: bool) -> Iterator[HTML]:
+    """Render one input for each compatible pair. Keep ambiguous or mode-specific inputs independent."""
+    parameters = choice.primary.workflow_parameters
+    if choice.edit is None:
+        for item in parameters:
+            if item != SOURCE_PARAMETER:
+                yield _parameter_field(item, values, text_key=item.key, image_key=item.key, editing=False)
+        return
+
+    remaining = {item.key: item for item in choice.edit.workflow_parameters if item != SOURCE_PARAMETER}
+    counts = Counter(item.label for item in parameters)
+    edit_counts = Counter(item.label for item in remaining.values())
+    matches = {item.label: item for item in remaining.values() if counts[item.label] == edit_counts[item.label] == 1}
+    for item in parameters:
+        other = matches.get(item.label)
+        if other is not None:
+            del remaining[other.key]
+            if item.shares_control_with(other):
+                yield _parameter_field(item, values, text_key=item.key, image_key=other.key, editing=editing)
+                continue
+        yield _parameter_field(item, values, text_key=item.key, image_key=None, editing=editing)
+        if other is not None:
+            yield _parameter_field(other, values, text_key=None, image_key=other.key, editing=editing)
+    for item in remaining.values():
+        yield _parameter_field(item, values, text_key=None, image_key=item.key, editing=editing)
+
+
 def _workflow_controls(
     chat: Chat,
-    workflows: tuple[ModelChoice, ...],
+    choices: tuple[_WorkflowChoice, ...],
     selected: str,
     inputs: ImageInputs,
     source: ImageAttachment | None,
     *,
-    unavailable: bool,
+    active: _WorkflowChoice | None,
 ) -> HTML:
     values = dict(inputs)
-    source_workflows = {item.key for item in workflows if SOURCE_PARAMETER in item.workflow_parameters}
+    # Refresh the form only for changed graph definitions or a newer draft, independently of live input values.
+    schema = tuple((item.key, item.workflow_parameters) for choice in choices for item in choice if item is not None)
     groups = [
         Fieldset(
-            *(
-                _parameter_field(parameter, values.get(parameter.key) if item.key == selected else None)
-                for parameter in item.workflow_parameters
-                if parameter != SOURCE_PARAMETER
-            ),
-            _dimension_actions(item.workflow_parameters),
-            data_requires_source="true" if item.key in source_workflows else None,
+            *_parameter_fields(choice, values if choice is active else {}, editing=selected == choice.edit_key),
+            _dimension_actions(choice, selected),
+            data_requires_source="true" if choice.requires_source else None,
             cls="jouzetsu-form-grid jouzetsu-workflow-fields",
-            data_workflow_fields=item.key,
+            data_workflow_fields=choice.primary.key,
             aria_label="Workflow settings",
-            disabled=item.key != selected,
-            hidden=item.key != selected,
+            disabled=choice is not active,
+            hidden=choice is not active,
         )
-        for item in workflows
-        if item.workflow_parameters
+        for choice in choices
+        if choice.primary.workflow_parameters or choice.edit
     ]
-    if unavailable and inputs:
+    if active is None and inputs:
         groups.append(
             Fieldset(
                 *(Input(type="hidden", name=PARAMETER_PREFIX + key, value=value) for key, value in inputs),
                 data_workflow_fields=selected,
             )
         )
+    if active and active.edit:
+        mode = "edit" if selected == active.edit_key else "text"
+    else:
+        mode = "required" if active and active.requires_source else "hidden"
     return Div(
-        _source_picker(chat, source, enabled=selected in source_workflows) if source_workflows else None,
+        _source_picker(chat, source, mode=mode) if any(item.edit or item.requires_source for item in choices) else None,
         *groups,
         data_workflow_controls="true",
-        hidden=not any(item.key == selected and item.workflow_parameters for item in workflows),
+        data_workflow_schema=hashlib.sha256(repr(schema).encode()).hexdigest(),
+        hidden=active is None or not (active.primary.workflow_parameters or active.edit),
     )
 
 
-def _workflow_selector(workflows: tuple[ModelChoice, ...], selected: str, *, unavailable: bool) -> HTML:
+def _workflow_selector(choices: tuple[_WorkflowChoice, ...], selected: str, active: _WorkflowChoice | None) -> HTML:
+    def option(choice: _WorkflowChoice) -> HTML:
+        item = choice.primary
+        return Option(
+            item.label,
+            value=selected if choice is active else item.key,
+            selected=choice is active,
+            data_text_workflow=item.key if choice.edit else None,
+            data_image_workflow=choice.edit_key,
+            data_memory_form=memory_release_form_id(item.memory_release_backend)
+            if item.memory_release_backend
+            else None,
+        )
+
     return field(
         "Workflow",
         Select(
             Option(
-                "Previous workflow unavailable. Choose another." if workflows else "No workflows available.",
+                "Previous workflow unavailable. Choose another." if choices else "No workflows available.",
                 value="",
                 selected=True,
                 disabled=True,
             )
-            if unavailable
+            if active is None
             else None,
-            *(
-                Option(
-                    item.label,
-                    value=item.key,
-                    selected=item.key == selected,
-                    data_memory_form=memory_release_form_id(item.memory_release_backend)
-                    if item.memory_release_backend
-                    else None,
-                )
-                for item in workflows
-            ),
+            *(option(choice) for choice in choices),
             name="workflow",
-            data_unavailable_workflow=selected if unavailable else None,
+            data_unavailable_workflow=selected if active is None else None,
             required=True,
         ),
     )
@@ -263,7 +360,8 @@ def render_generation_dialog(chat: Chat, workflows: tuple[ModelChoice, ...], *, 
         selected = next(
             (item.key for item in workflows if SOURCE_PARAMETER not in item.workflow_parameters), workflows[0].key
         )
-    unavailable = all(workflow.key != selected for workflow in workflows)
+    choices = _workflow_choices(workflows)
+    active = next((choice for choice in choices if choice.includes(selected)), None)
     return Dialog(
         Div(
             Form(
@@ -272,7 +370,7 @@ def render_generation_dialog(chat: Chat, workflows: tuple[ModelChoice, ...], *, 
                     close_dialog_button(IMAGE_DIALOG_ID),
                     cls="jouzetsu-dialog-heading",
                 ),
-                _workflow_selector(workflows, selected, unavailable=unavailable),
+                _workflow_selector(choices, selected, active),
                 field(
                     "Image prompt",
                     Textarea(
@@ -284,7 +382,7 @@ def render_generation_dialog(chat: Chat, workflows: tuple[ModelChoice, ...], *, 
                         placeholder="Describe the image you want…",
                     ),
                 ),
-                _workflow_controls(chat, workflows, selected, inputs, source, unavailable=unavailable),
+                _workflow_controls(chat, choices, selected, inputs, source, active=active),
                 P(
                     "Jouzetsu saves this draft in the chat. Generate sends your prompt and settings to ComfyUI.",
                     cls="jouzetsu-form-help",

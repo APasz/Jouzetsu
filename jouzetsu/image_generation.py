@@ -143,6 +143,19 @@ class WorkflowParameter:
     def options(self) -> tuple[str, ...]:
         return _BOOLEAN_OPTIONS if isinstance(self.default, bool) else self.choices
 
+    def shares_control_with(self, other: WorkflowParameter) -> bool:
+        """Equivalent inputs can use different node IDs in two variants of a workflow."""
+        return (
+            self.label == other.label
+            and type(self.default) is type(other.default)
+            and self.default == other.default
+            and self.minimum == other.minimum
+            and self.maximum == other.maximum
+            and self.step == other.step
+            and self.choices == other.choices
+            and self.dimension == other.dimension
+        )
+
     def resolve(self, raw: str | None) -> ParameterValue:
         """Apply the same type, range and step constraints used by the form."""
         if raw is None or (self.key == SEED_KEY and raw == ""):

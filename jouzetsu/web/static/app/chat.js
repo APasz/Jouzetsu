@@ -10,7 +10,7 @@ import { addCsrfToken, liveFormBody, preservePasswordVisibility, randomIdentifie
 import { synchronizeBackendControls, synchronizeMemoryActions } from './backends.js';
 import { synchronizeModelPickers } from './model-picker.js';
 import { COMPOSER_MENU_SELECTOR } from './composer.js';
-import { imageForm, imageWorkflow, prepareWorkflowControls, showWorkflowControls } from './workflows.js';
+import { imageForm, imageWorkflow, prepareWorkflowControls, restoreImageWorkflow, showWorkflowControls } from './workflows.js';
 
 const FULL_REFRESH = 'full';
 const COMPOSER_REFRESH = 'composer';
@@ -77,7 +77,8 @@ const syncImageDialog = (dialog, next, dirty) => {
     // Another client can start a job or remove the selected workflow while the prompt is being typed.
     const select = dialog.querySelector('select[name="workflow"]');
     const choices = next?.querySelector('select[name="workflow"]');
-    dialog.querySelector('[data-generate-image]').disabled = next?.querySelector('[data-generate-image]').disabled ?? true;
+    const generate = dialog.querySelector('[data-generate-image]');
+    generate.disabled = next?.querySelector('[data-generate-image]').disabled ?? true;
     const actions = dialog.querySelector('[data-memory-actions]');
     actions.hidden = !choices;
     if (!choices) {
@@ -89,6 +90,15 @@ const syncImageDialog = (dialog, next, dirty) => {
     const incoming = Number(next.dataset.imageDraftRevision);
     if (incoming < revision) return;
     const newer = !dirty && incoming > revision;
+    const controls = dialog.querySelector('[data-workflow-controls]');
+    const updated = next.querySelector('[data-workflow-controls]');
+    const schemaChanged = controls.dataset.workflowSchema !== updated.dataset.workflowSchema;
+    dialog.toggleAttribute('data-workflow-refresh-pending', schemaChanged && dirty);
+    if (schemaChanged && dirty) {
+        // Keep the submitted workflow and its controls together until the pending draft is saved.
+        generate.disabled = true;
+        return;
+    }
     if (newer) {
         dialog.dataset.imageDraftRevision = next.dataset.imageDraftRevision;
         const prompt = dialog.querySelector('textarea');
@@ -99,20 +109,22 @@ const syncImageDialog = (dialog, next, dirty) => {
     if (newer || choicesChanged) {
         const selected = imageWorkflow(newer ? choices : select);
         if (choicesChanged) select.replaceChildren(...choices.options);
-        select.value = selected;
-        if (select.value) delete select.dataset.unavailableWorkflow;
-        else {
-            select.dataset.unavailableWorkflow = selected;
-            select.value = '';
-        }
+        restoreImageWorkflow(select, selected);
     }
     syncMemoryActions(actions, next.querySelector('[data-memory-actions]'));
-    const controls = dialog.querySelector('[data-workflow-controls]');
-    const updated = next.querySelector('[data-workflow-controls]');
-    prepareWorkflowControls(updated);
-    // A remote reset may match the original HTML while the live input values still differ.
-    if (newer || (!dirty && !controls.contains(document.activeElement) && !controls.isEqualNode(updated))) {
+    if (newer || schemaChanged) {
+        prepareWorkflowControls(updated);
         controls.replaceWith(updated);
+    } else if (!dirty) {
+        // Local saves only persist the active variant. Keep edits to its counterpart while updating the gallery.
+        const source = controls.querySelector('select[name="source_id"]');
+        const images = updated.querySelector('select[name="source_id"]');
+        if (source && images && !source.isEqualNode(images)) {
+            const selected = source.value;
+            source.replaceChildren(...images.options);
+            source.value = selected;
+            if (source.selectedIndex < 0) source.value = '';
+        }
     }
     showWorkflowControls(dialog);
 };

@@ -11,6 +11,7 @@ from pathlib import Path
 from threading import Event
 from typing import Final, Literal, TypedDict, cast
 from unittest.mock import AsyncMock, Mock, PropertyMock, patch
+from urllib.parse import parse_qs
 
 import pytest
 from browser_support import (
@@ -61,7 +62,7 @@ from jouzetsu.model_downloads import (
     HuggingFaceModel,
     ModelDownloadRequest,
 )
-from jouzetsu.models import Chat, ChatTitleSource, Message
+from jouzetsu.models import Chat, ChatTitleSource, ImageAttachment, ImageDraft, Message
 from jouzetsu.runtime import ModelCapabilities, ModelDescriptor
 from jouzetsu.web.views.images import workflow_key
 from jouzetsu.web.views.model_controls import ModelChoice
@@ -2339,6 +2340,29 @@ def _image_choice(name: str) -> ModelChoice:
     return ModelChoice(workflow_key(new_backend_id(), name), name)
 
 
+def _seed_source_image(server: BrowserServer) -> ImageAttachment:
+    image = server.state.images.store(image_bytes(), "original.png")
+    server.state.chats[0].messages.append(Message(role="user", content="Original", images=(image,)))
+    return image
+
+
+def _paired_workflows() -> tuple[ModelChoice, ModelChoice]:
+    width = WorkflowParameter("8.width", "Width", 1024, 64, 4096, 16, dimension="width")
+    denoise = WorkflowParameter("9.denoise", "Denoise", 1.0, 0, 1, 0.05)
+    text = replace(_image_choice("Ink: XL"), workflow_parameters=(width, denoise, SEED_PARAMETER))
+    edit = ModelChoice(
+        text.key + " - Image to image",
+        "Edit alias",
+        workflow_parameters=(
+            SOURCE_PARAMETER,
+            replace(denoise, default=0.65),
+            replace(width, key="21.width"),
+            SEED_PARAMETER,
+        ),
+    )
+    return text, edit
+
+
 def _open_image_prompt(
     page: Page, text: str | None = None, *, keyboard: bool = False
 ) -> tuple[Locator, Locator, Locator]:
@@ -2561,6 +2585,19 @@ def test_image_draft_syncs_without_generation_and_survives_reload(
         assert not chat.messages and not browser_server.client.requests
 
 
+def _hold_image_draft_acknowledgement(page: Page) -> None:
+    page.evaluate("""() => {
+        const original = window.fetch.bind(window);
+        window.fetch = async (url, options) => {
+            const response = await original(url, options);
+            if (new URL(url, location.href).pathname === '/chat/image-draft') {
+                await new Promise(resolve => { window.acknowledgeDraft = resolve; });
+            }
+            return response;
+        };
+    }""")
+
+
 def test_newer_image_draft_arriving_before_save_acknowledgement_is_applied(browser_page: Page) -> None:
     with patch("jouzetsu.web.view_models._image_workflows", return_value=(_image_choice("Ink"),)):
         _open_chat_page(browser_page)
@@ -2568,16 +2605,7 @@ def test_newer_image_draft_arriving_before_save_acknowledgement_is_applied(brows
         other.goto(browser_page.url)
         _, _, remote_prompt = _open_image_prompt(other)
         dialog, _, prompt = _open_image_prompt(browser_page)
-        browser_page.evaluate("""() => {
-            const original = window.fetch.bind(window);
-            window.fetch = async (url, options) => {
-                const response = await original(url, options);
-                if (new URL(url, location.href).pathname === '/chat/image-draft') {
-                    await new Promise(resolve => { window.acknowledgeDraft = resolve; });
-                }
-                return response;
-            };
-        }""")
+        _hold_image_draft_acknowledgement(browser_page)
         prompt.fill("First edit")
         expect(remote_prompt).to_have_value("First edit")
         with browser_page.expect_response(
@@ -2588,6 +2616,26 @@ def test_newer_image_draft_arriving_before_save_acknowledgement_is_applied(brows
         expect(prompt).to_have_value("Second edit")
         expect(dialog).to_have_attribute("data-image-draft-revision", "2")
         other.close()
+
+
+def test_workflow_refresh_during_save_applies_after_acknowledgement(browser_page: Page) -> None:
+    text, edit = _paired_workflows()
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(text, edit)) as available:
+        _expose_event_source(browser_page)
+        _open_chat_page(browser_page)
+        dialog, workflow, prompt = _open_image_prompt(browser_page)
+        _hold_image_draft_acknowledgement(browser_page)
+        prompt.fill("Saved during refresh")
+        browser_page.wait_for_function("() => Boolean(window.acknowledgeDraft)")
+        available.return_value = (text,)
+        _refresh_chat_from_event(browser_page)
+        generate = dialog.get_by_role("button", name="Generate", exact=True)
+        expect(generate).to_be_disabled()
+        browser_page.evaluate("window.acknowledgeDraft()")
+        expect(generate).to_be_enabled()
+        expect(workflow).to_have_value(text.key)
+        expect(prompt).to_have_value("Saved during refresh")
+        expect(dialog.get_by_role("combobox", name="Source image")).to_be_hidden()
 
 
 def test_image_draft_remains_editable_while_all_workflows_are_offline(browser_page: Page) -> None:
@@ -2716,6 +2764,215 @@ def test_image_progress_updates_in_place_and_preview_expires(
             finish.set()
         expect(browser_page.get_by_alt_text("finished.png")).to_be_visible()
         expect(preview).to_have_count(0)
+
+
+def test_paired_workflow_switches_with_chat_source_across_tabs(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    text, edit = _paired_workflows()
+    chat = browser_server.state.chats[0]
+    image = _seed_source_image(browser_server)
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(edit, text)):
+        _open_chat_page(browser_page)
+        browser_page.route("**/chat/generate-image", lambda route: route.fulfill(status=409, body="Workflow changed"))
+        other = browser_page.context.new_page()
+        other.goto(browser_page.url)
+        remote, remote_workflow, _ = _open_image_prompt(other)
+        dialog, workflow, prompt = _open_image_prompt(browser_page, "Draw a landscape")
+        expect(workflow.locator("option")).to_have_text([text.label])
+        expect(workflow).to_have_value(text.key)
+        source = dialog.get_by_role("combobox", name="Source image")
+        generate = dialog.get_by_role("button", name="Generate", exact=True)
+
+        def submit() -> dict[str, list[str]]:
+            with browser_page.expect_response("**/chat/generate-image") as submitted:
+                generate.click()
+            return parse_qs(submitted.value.request.post_data or "", keep_blank_values=True)
+
+        width = dialog.get_by_role("spinbutton", name="Width")
+        denoise = dialog.get_by_role("spinbutton", name="Denoise")
+        width.fill("1280")
+        _ = source.select_option(image.id)
+        expect(workflow).to_have_value(edit.key)
+        expect(dialog.get_by_role("spinbutton").first).to_have_accessible_name("Width")
+        expect(denoise).to_have_value("0.65")
+        expect(width).to_have_value("1280")
+        expect(remote_workflow).to_have_value(edit.key)
+        expect(remote.get_by_role("combobox", name="Source image")).to_have_value(image.id)
+        body = submit()
+        assert body["workflow"] == [edit.key] and body["source_id"] == [image.id]
+        assert body["parameter.9.denoise"] == ["0.65"]
+        assert body["parameter.21.width"] == ["1280"] and "parameter.8.width" not in body
+        expect(dialog.get_by_role("alert")).to_have_text("Workflow changed")
+        width.fill("768")
+        dialog.get_by_role("button", name="Remove source").click()
+        expect(width).to_have_value("768")
+        expect(denoise).to_have_value("1.0")
+        expect(prompt).to_have_value("Draw a landscape")
+        expect(remote_workflow).to_have_value(text.key)
+        assert chat.image_draft and chat.image_draft.source is None
+        assert dict(chat.image_draft.parameters) == {"8.width": "768", "9.denoise": "1.0", "seed": ""}
+        body = submit()
+        assert body["workflow"] == [text.key] and body["source_id"] == [""]
+        assert body["parameter.9.denoise"] == ["1.0"]
+        assert body["parameter.8.width"] == ["768"] and "parameter.21.width" not in body
+        other.close()
+
+
+def test_paired_workflow_upload_restores_the_right_settings(
+    touch_browser_page: Page, browser_server: BrowserServer
+) -> None:
+    page = touch_browser_page
+    text, edit = _paired_workflows()
+    chat = browser_server.state.chats[0]
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(text, edit)):
+        _expose_event_source(page)
+        _open_chat_page(page)
+        dialog, workflow, _ = _open_image_prompt(page, "Edit the scene")
+        dialog.get_by_role("spinbutton", name="Seed").fill("42")
+        upload = dialog.locator("[data-source-file]")
+        url = f"**/chats/{chat.id}/images"
+        page.route(url, lambda route: route.fulfill(status=500), times=1)
+        upload.set_input_files({"name": "failed.png", "mimeType": "image/png", "buffer": image_bytes()})
+        expect(dialog.get_by_role("alert")).to_contain_text("Could not save images")
+        expect(workflow).to_have_value(text.key)
+        with page.expect_response(url):
+            upload.set_input_files({"name": "source.png", "mimeType": "image/png", "buffer": image_bytes()})
+        expect(workflow).to_have_value(edit.key)
+        expect(dialog.get_by_role("button", name="Generate", exact=True)).to_be_in_viewport(ratio=1)
+        draft = chat.image_draft
+        assert draft and draft.source and workflow_key(draft.workflow.backend_id, draft.workflow.model_id) == edit.key
+        assert dict(draft.parameters) == {"21.width": "1024", "9.denoise": "0.65", "seed": "42"}
+        page.reload()
+        _ = _open_image_prompt(page)
+        expect(workflow).to_have_value(edit.key)
+        source = dialog.get_by_role("combobox", name="Source image")
+        expect(source).to_have_value(draft.source.id)
+        source.focus()
+        with page.expect_response("**/chat/image-draft"):
+            _ = source.select_option("")
+        expect(workflow).to_have_value(text.key)
+        assert chat.image_draft_source is None
+        _refresh_chat_from_event(page)
+        expect(source.locator("option")).to_have_count(1)
+
+
+def test_paired_workflow_keeps_a_legacy_text_draft_source_inactive(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    chat = browser_server.state.chats[0]
+    image = browser_server.state.images.store(image_bytes(), "old.png")
+    model = ModelRef(new_backend_id(), "Ink")
+    chat.image_draft = ImageDraft(model, "Landscape", 1, source=image)
+    text = ModelChoice(workflow_key(model.backend_id, model.model_id), "Landscape")
+    edit = ModelChoice(text.key + " - Image to image", "Edit", workflow_parameters=(SOURCE_PARAMETER,))
+    other = replace(_image_choice("Ink - Image to image"), workflow_parameters=(SOURCE_PARAMETER,))
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(text, edit, other)):
+        _open_chat_page(browser_page)
+        dialog, workflow, prompt = _open_image_prompt(browser_page)
+        expect(workflow.locator("option")).to_have_text([text.label, other.label])
+        expect(workflow).to_have_value(text.key)
+        source = dialog.get_by_role("combobox", name="Source image")
+        expect(source).to_have_value("")
+        with browser_page.expect_response("**/chat/image-draft"):
+            prompt.fill("New landscape")
+        assert chat.image_draft_source == image
+        _ = source.select_option(image.id)
+        expect(workflow).to_have_value(edit.key)
+
+
+def test_paired_workflow_keeps_incompatible_inputs_and_dimensions_separate(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    image = _seed_source_image(browser_server)
+    text, edit = _paired_workflows()
+    width = text.workflow_parameters[0]
+    height = replace(width, key="8.height", label="Height", dimension="height")
+    custom = WorkflowParameter("4.style", "Negative prompt", "ink", choices=("ink", "paint"))
+    text = replace(text, workflow_parameters=(width, height, custom))
+    edit = replace(
+        edit,
+        workflow_parameters=(
+            SOURCE_PARAMETER,
+            WorkflowParameter(NEGATIVE_KEY, "Negative prompt", "blur"),
+            WorkflowParameter("5.scale", "Megapixels", 1.0, 0.1, 3.0, 0.1),
+        ),
+    )
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(text, edit)):
+        _open_chat_page(browser_page)
+        dialog, _, _ = _open_image_prompt(browser_page)
+        aspect = dialog.get_by_role("combobox", name="Apply aspect ratio")
+        style = dialog.get_by_role("combobox", name="Negative prompt")
+        _ = style.select_option("paint")
+        _ = aspect.select_option("16:9")
+        _ = dialog.get_by_role("combobox", name="Source image").select_option(image.id)
+        expect(aspect).to_be_hidden()
+        expect(style).to_be_hidden()
+        expect(dialog.get_by_role("textbox", name="Negative prompt")).to_have_value("blur")
+        with browser_page.expect_response(
+            lambda response: (
+                response.url.endswith("/chat/image-draft")
+                and "parameter.5.scale=1.5" in (response.request.post_data or "")
+            )
+        ):
+            dialog.get_by_role("spinbutton", name="Megapixels").fill("1.5")
+        draft = browser_server.state.chats[0].image_draft
+        assert draft and dict(draft.parameters) == {NEGATIVE_KEY: "blur", "5.scale": "1.5"}
+        dialog.get_by_role("button", name="Remove source").click()
+        expect(style).to_have_value("paint")
+        expect(aspect).to_be_visible()
+        expect(dialog.get_by_role("spinbutton", name="Width")).to_have_value("1360")
+
+
+def test_paired_workflow_preserves_mode_settings_on_refresh(browser_page: Page, browser_server: BrowserServer) -> None:
+    text, edit = _paired_workflows()
+    image = _seed_source_image(browser_server)
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(text, edit)):
+        _expose_event_source(browser_page)
+        _open_chat_page(browser_page)
+        dialog, _, prompt = _open_image_prompt(browser_page)
+        denoise = dialog.get_by_role("spinbutton", name="Denoise")
+        denoise.fill("0.9")
+        source = dialog.get_by_role("combobox", name="Source image")
+        _ = source.select_option(image.id)
+        denoise.fill("0.4")
+        with browser_page.expect_response("**/chat/image-draft"):
+            prompt.fill("Sunset")
+        _refresh_chat_from_event(browser_page)
+        dialog.get_by_role("button", name="Remove source").click()
+        expect(denoise).to_have_value("0.9")
+        dialog.get_by_role("button", name="Reset settings").click()
+        _ = source.select_option(image.id)
+        expect(denoise).to_have_value("0.4")
+
+
+def test_paired_workflow_requires_replacing_an_unavailable_choice_after_switching(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    chat = browser_server.state.chats[0]
+    image = _seed_source_image(browser_server)
+    model = ModelRef(new_backend_id(), "Ink")
+    sampler = WorkflowParameter("7.sampler", "Sampler", "euler", choices=("euler", "heun"))
+    chat.image_draft = ImageDraft(model, "Landscape", 1, ((sampler.key, "obsolete"),))
+    text = ModelChoice(workflow_key(model.backend_id, model.model_id), "Ink", workflow_parameters=(sampler,))
+    edit = ModelChoice(
+        text.key + " - Image to image",
+        "Edit",
+        workflow_parameters=(SOURCE_PARAMETER, replace(sampler, key="9.sampler")),
+    )
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(text, edit)):
+        _open_chat_page(browser_page)
+        dialog, _, _ = _open_image_prompt(browser_page)
+        choice = dialog.get_by_role("combobox", name="Sampler")
+        assert not choice.evaluate("select => select.checkValidity()")
+        with browser_page.expect_response("**/chat/image-draft"):
+            _ = dialog.get_by_role("combobox", name="Source image").select_option(image.id)
+        assert not choice.evaluate("select => select.checkValidity()")
+        assert chat.image_draft.parameters == (("9.sampler", "obsolete"),)
+        _ = choice.select_option("heun")
+        dialog.get_by_role("button", name="Remove source").click()
+        expect(choice).to_have_value("heun")
+        assert choice.evaluate("select => select.checkValidity()")
 
 
 def test_workflow_dimensions_negative_prompt_and_source_are_draft_scoped(

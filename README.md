@@ -151,11 +151,18 @@ rounded to the workflow's allowed sizes. **Swap width and height** changes
 orientation. Both shortcuts appear when the workflow exposes a single pair
 of dimensions. You can still enter exact sizes.
 
-For image-to-image workflows, choose one **Source image** from this chat,
-upload one, or paste or drop it into the dialog. The source stays with the
-image draft and generated result, independently of the message composer.
-Switching workflows keeps the source in the draft until you replace it or
-choose **Remove source**. Only workflows with an image input receive it.
+Paired workflows appear once in **Generate image**.
+Leave **Source image** empty for text-to-image. Choose an image from this
+chat, upload one, or paste or drop one into the dialog to switch to
+image-to-image. **Remove source** switches back. Compatible settings carry
+over. Settings with different defaults, such as denoise, stay separate
+while the dialog is open. Only the active mode's settings are saved in the
+draft. Image-only workflows still require a source.
+
+The source stays with the image draft and generated result, independently
+of the message composer. Switching workflows keeps the source in the draft
+until you replace it or choose **Remove source**. Only workflows with an
+image input receive it.
 Generating sends the original file to the selected ComfyUI server. ComfyUI
 can retain it in its `input/jouzetsu/` directory after local deletion.
 Removing an image from the transcript leaves the file available while a
@@ -194,6 +201,11 @@ ComfyUI 0.50.0 and uses a separate ID for each job.
    Queued jobs keep the workflow captured at submission, even if you
    edit or rename its file.
    ComfyUI checks installed nodes and weights when it receives a job.
+
+To pair two workflows on the same server, name them `Name.json` and
+`Name - Image to image.json`. Only the second graph should use `{{image}}`.
+The dialog uses the first workflow's display name. Saved results and
+regeneration still refer to the exact graph used.
 
 For custom workflows, set the entire value of a text input to
 `"{{prompt}}"`. Set seed inputs to `"{{seed}}"` to expose one shared

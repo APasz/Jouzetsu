@@ -263,7 +263,23 @@
     min-width: 0;
 }
 
-[data-image-dialog]:has([data-workflow-controls][hidden]) [data-reset-workflow] {
+[data-image-dialog] .jouzetsu-dialog-body {
+    max-height: inherit;
+}
+
+[data-image-dialog] form[data-chat-mutation] {
+    overflow: auto;
+    /* Leave space for focus outlines inside the scrollable form. */
+    margin: -4px;
+    padding: 4px;
+}
+
+[data-image-dialog]:not(:has([data-parameter-default]:enabled)) [data-reset-workflow] {
+    display: none;
+}
+
+/* A shared settings grid can include inputs specific to just one variant. */
+[data-workflow-fields] .jouzetsu-field:has(> [disabled]) {
     display: none;
 }
 
