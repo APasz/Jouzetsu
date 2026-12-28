@@ -113,7 +113,9 @@ export class ComposerController {
     }
 
     handleMenuClick(target) {
-        const action = target.closest('[data-image-picker], [data-dialog-open], [data-send-only], [data-suggestion], [name="reasoning_level"]');
+        const action = target.closest(
+            '[data-image-picker], [data-dialog-open], [data-send-only], [data-suggestion], [name="reasoning_level"], [data-memory-action]',
+        );
         const actionMenu = action?.closest('[data-composer-menu]');
         document.querySelectorAll(COMPOSER_MENU_SELECTOR).forEach((menu) => {
             if (menu instanceof HTMLDetailsElement && menu.open && (action || !menu.contains(target))) menu.open = false;

@@ -186,6 +186,17 @@
     padding-left: 4px;
 }
 
+.jouzetsu-composer-memory-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+}
+
+.jouzetsu-composer-memory-actions .jouzetsu-button {
+    min-height: 44px;
+    padding-inline: 4px;
+}
+
 .jouzetsu-composer-menu-options > [data-image-upload-control] {
     margin-top: 4px;
     padding-top: 4px;
@@ -257,7 +268,7 @@
 }
 
 [data-memory-actions],
-[data-memory-actions] > [data-memory-backend] {
+[data-memory-actions] > [data-memory-form] {
     display: contents;
 }
 

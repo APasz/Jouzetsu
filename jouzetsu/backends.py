@@ -176,9 +176,9 @@ class LMStudioBackend(BackendBase[ChatCompletionsTransport]):
 
     async def _model(self, model_id: str) -> ModelDescriptor:
         discovery = await self.discover_models()
-        for model in discovery.models:
-            if model.key == model_id:
-                return model
+        model = discovery.models_by_id.get(model_id)
+        if model is not None:
+            return model
         raise BackendError(
             BackendErrorCategory.INCOMPATIBLE,
             "The selected model is unavailable on this backend.",

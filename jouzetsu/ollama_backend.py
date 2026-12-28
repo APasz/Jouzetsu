@@ -298,9 +298,14 @@ class OllamaBackend(BackendBase[HttpTransport]):
         except ValueError as exc:
             raise protocol_error("Ollama returned duplicate model ids.") from exc
 
-    async def load_model(self, model_id: str) -> AsyncGenerator[ModelLoadProgress | ModelReady]:
+    @override
+    async def is_model_loaded(self, model_id: str) -> bool:
+        """Check running models without fetching metadata for every installed model."""
         validate_model_id(model_id)
-        if model_id in await self._running_model_names():
+        return model_id in await self._running_model_names()
+
+    async def load_model(self, model_id: str) -> AsyncGenerator[ModelLoadProgress | ModelReady]:
+        if await self.is_model_loaded(model_id):
             yield ModelReady(model_id, model_id, 0)
             return
         yield ModelLoadProgress(None)

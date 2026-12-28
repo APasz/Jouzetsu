@@ -213,10 +213,10 @@ class WebApplication:
 
         return register
 
-    def _chat_view(self, chat_id: str) -> ChatView:
+    def _chat_view(self, chat_id: str, *, live: bool = False) -> ChatView:
         """Capture the current chat data required by the pure chat renderers."""
 
-        return _chat_view(self.state, chat_id)
+        return _chat_view(self.state, chat_id, live=live)
 
     def _chat_settings_view(self, chat_id: str) -> ChatSettingsView:
         """Capture the active chat's independently refreshable settings data."""

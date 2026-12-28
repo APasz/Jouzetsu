@@ -124,6 +124,8 @@ def test_workflow_discovery_is_an_immutable_snapshot() -> None:
     controls = {"ink": (SEED_PARAMETER,)}
     discovery = ModelDiscovery(True, (descriptor,), workflow_parameters=controls)
     controls.clear()
+    assert discovery.models_by_id["ink"] is descriptor
+    assert not replace(discovery, models=(), workflow_parameters={}).models_by_id
     assert discovery.workflow_parameters == {"ink": (SEED_PARAMETER,)}
     assert len({discovery, replace(discovery, workflow_parameters={})}) == 2
     with pytest.raises(ValueError, match="discovered models"):

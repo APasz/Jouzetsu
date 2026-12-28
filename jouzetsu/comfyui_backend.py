@@ -199,17 +199,24 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
             workflow=self._submitted_workflows.get(job_id),
         )
 
-    async def free_memory(self) -> None:
-        base = self._transport.base_url
-        queue = await self._transport.json_request("GET", f"{base}/prompt")
+    async def is_idle(self) -> bool:
+        queue = await self._transport.json_request(
+            "GET", f"{self._transport.base_url}/prompt", timeout=_QUEUE_TIMEOUT_SECONDS
+        )
         assert queue is not None
         remaining = nonnegative_integer(json_object(queue.get("exec_info")), "queue_remaining")
         if remaining is None:
             raise protocol_error("ComfyUI did not report its queue size.")
-        if remaining:
+        return remaining == 0
+
+    async def free_memory(self) -> None:
+        if not await self.is_idle():
             raise BackendError(BackendErrorCategory.OTHER, "ComfyUI has queued or active work. Try again when idle.")
         _ = await self._transport.json_request(
-            "POST", f"{base}/free", payload={"free_memory": True, "unload_models": True}, expect_json=False
+            "POST",
+            f"{self._transport.base_url}/free",
+            payload={"free_memory": True, "unload_models": True},
+            expect_json=False,
         )
 
     @override

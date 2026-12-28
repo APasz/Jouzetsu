@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from threading import Event
 from typing import Final, Literal, TypedDict, cast
-from unittest.mock import AsyncMock, PropertyMock, patch
+from unittest.mock import AsyncMock, Mock, PropertyMock, patch
 
 import pytest
 from browser_support import (
@@ -1547,8 +1547,11 @@ def test_waiting_reasoning_updates_do_not_refresh_the_transcript(
     active = browser_page.locator("article.is-streaming, article.is-regenerating")
     expect(active).to_be_visible()
     browser_page.wait_for_function("() => !document.querySelector('[data-chat-mutation-saving=\"true\"]')")
-    with browser_page.expect_response("**/fragments/chat?*"):
-        browser_page.reload()
+    browser_page.reload()
+    # An outstanding refresh from the previous document can also match a page-level response listener.
+    browser_page.wait_for_function(
+        "() => performance.getEntriesByType('resource').some(entry => new URL(entry.name).pathname === '/fragments/chat')"
+    )
     _wait_for_animation_frames(browser_page)
 
     def record_full_refresh(request: Request) -> None:
@@ -2360,15 +2363,20 @@ def _configure_comfyui_backend(browser_server: BrowserServer) -> BackendConfig:
     return studio
 
 
-def test_free_vram_targets_the_selected_workflow_without_submitting_the_prompt(
-    touch_browser_page: Page, browser_server: BrowserServer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    page = touch_browser_page
+def _configure_memory_release(
+    browser_server: BrowserServer, monkeypatch: pytest.MonkeyPatch
+) -> tuple[BackendConfig, AsyncMock, AsyncMock]:
     studio = _configure_comfyui_backend(browser_server)
-    other = replace(studio, id=new_backend_id(), name="Other")
-    release = AsyncMock(side_effect=[ValueError("ComfyUI is busy"), None])
+    idle = AsyncMock(return_value=True)
+    release = AsyncMock()
+    monkeypatch.setattr(browser_server.client, "is_idle", idle, raising=False)
     monkeypatch.setattr(browser_server.client, "free_memory", release, raising=False)
-    choices = tuple(
+    return studio, idle, release
+
+
+def _memory_workflows(studio: BackendConfig) -> tuple[ModelChoice, ...]:
+    other = replace(studio, id=new_backend_id(), name="Other")
+    return tuple(
         ModelChoice(
             workflow_key(backend.id, "Ink"),
             f"{backend.name} / Ink",
@@ -2377,6 +2385,63 @@ def test_free_vram_targets_the_selected_workflow_without_submitting_the_prompt(
         )
         for backend in (other, studio)
     )
+
+
+def _open_menu_with_inactive_action(page: Page, action: Literal["unload", "free-memory"]) -> Locator:
+    """Distinguish confirmed inactivity from the disabled state while a check is pending."""
+    with page.expect_request_finished(lambda request: f"/{action}/ready" in request.url) as checked:
+        page.get_by_test_id("composer-menu-toggle").click()
+    response = checked.value.response()
+    assert response and response.ok
+    assert response.json() == {"ready": False}
+    return page.locator("[data-composer-menu]")
+
+
+def test_composer_free_vram_tracks_the_selected_server_and_its_queue(
+    touch_browser_page: Page, browser_server: BrowserServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = touch_browser_page
+    studio, idle, release = _configure_memory_release(browser_server, monkeypatch)
+    idle.return_value = False
+    choices = _memory_workflows(studio)
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=choices):
+        page.clock.install()
+        _open_chat_page(page)
+        dialog, workflow, _ = _open_image_prompt(page)
+        _ = workflow.select_option(choices[1].key)
+        page.keyboard.press("Escape")
+        expect(dialog).to_be_hidden()
+        menu = _open_menu_with_inactive_action(page, "free-memory")
+        free = menu.get_by_role("button", name="Free VRAM")
+        unload = menu.get_by_role("button", name="Unload")
+        expect(free).to_be_disabled()
+        expect(unload).to_be_disabled()
+        assert menu.locator("[data-memory-action]").evaluate_all(
+            "([a, b]) => a.offsetTop === b.offsetTop && a.offsetLeft < b.offsetLeft"
+        )
+        idle.return_value = True
+        page.clock.fast_forward(5000)
+        expect(free).to_be_enabled()
+        page.once("dialog", lambda confirmation: confirmation.dismiss())
+        free.tap()
+        release.assert_not_awaited()
+        page.get_by_test_id("composer-menu-toggle").tap()
+        page.once("dialog", lambda confirmation: confirmation.accept())
+        with page.expect_request(f"**/settings/backends/{studio.id}/free-memory") as request:
+            free.tap()
+        expect(page.locator("#notice-area")).to_contain_text("VRAM release requested")
+        assert "prompt=" not in (request.value.post_data or "")
+        release.assert_awaited_once()
+        assert not browser_server.state.chats[0].messages
+
+
+def test_free_vram_targets_the_selected_workflow_without_submitting_the_prompt(
+    touch_browser_page: Page, browser_server: BrowserServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = touch_browser_page
+    studio, _, release = _configure_memory_release(browser_server, monkeypatch)
+    release.side_effect = [ValueError("ComfyUI is busy"), None]
+    choices = _memory_workflows(studio)
     with patch("jouzetsu.web.view_models._image_workflows", return_value=choices) as available:
         _expose_event_source(page)
         _open_chat_page(page)
@@ -2419,8 +2484,7 @@ def test_free_vram_preserves_pending_image_draft_retry(
     from jouzetsu.backend_protocol import ModelDiscovery
 
     page = browser_page
-    backend = _configure_comfyui_backend(browser_server)
-    monkeypatch.setattr(browser_server.client, "free_memory", AsyncMock(), raising=False)
+    backend, _, _ = _configure_memory_release(browser_server, monkeypatch)
     discovery = ModelDiscovery(True, browser_server.client.descriptors)
     with patch.object(browser_server.state.inference, "discovery", return_value=discovery):
         _expose_event_source(page)
@@ -2900,6 +2964,9 @@ def test_composer_menu_supports_keyboard_images_and_send_only(
     toggle.press("Enter")
     expect(send_only).to_be_visible()
     expect(send_only).to_be_disabled()
+    expect(menu.locator("[data-send-only] + .jouzetsu-composer-memory-actions button")).to_have_text(
+        ["Free VRAM", "Unload"]
+    )
     browser_page.keyboard.press("Tab")
     expect(browser_page.get_by_test_id("quick-templates-toggle")).to_be_focused()
     expect(menu.locator(":scope > .jouzetsu-composer-menu-options > :last-child [data-image-picker]")).to_be_visible()
@@ -4427,9 +4494,7 @@ def test_remote_model_deletion_preserves_unsaved_edits_until_the_dialog_closes(
     expect(card).to_have_count(0)
 
 
-def test_only_loaded_models_have_an_unload_action_on_the_card(
-    browser_page: Page, browser_server: BrowserServer, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _configure_loaded_model(browser_server: BrowserServer, monkeypatch: pytest.MonkeyPatch) -> BackendConfig:
     from jouzetsu.backend_models import BackendKind, ModelManagementSettings
     from jouzetsu.backend_protocol import ModelDiscovery
 
@@ -4462,6 +4527,125 @@ def test_only_loaded_models_have_an_unload_action_on_the_card(
         )
 
     monkeypatch.setattr(browser_server.client, "discover_models", discover_models)
+    return state.config.backends.backend(backend.id)
+
+
+def test_composer_unloads_only_the_selected_model_and_preserves_the_draft(
+    browser_page: Page, browser_server: BrowserServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = browser_page
+    backend = _configure_loaded_model(browser_server, monkeypatch)
+    _open_chat_page(page)
+    message = page.get_by_test_id("message-input")
+    message.fill("Keep this draft")
+    toggle = page.get_by_test_id("composer-menu-toggle")
+    toggle.press("Enter")
+    menu = page.locator("[data-composer-menu]")
+    unload = menu.get_by_role("button", name="Unload", exact=True)
+    expect(menu.get_by_role("button", name="Free VRAM")).to_be_disabled()
+    expect(unload).to_be_enabled()
+    with page.expect_request(f"**/settings/backends/{backend.id}/unload") as request:
+        unload.press("Enter")
+    expect(page.locator("#notice-area")).to_contain_text("Model unloaded")
+    assert "model_id=browser-test-model" in (request.value.post_data or "")
+    assert "content=" not in (request.value.post_data or "")
+    assert browser_server.client.unloads == ["instance"]
+    assert not browser_server.state.chats[0].messages
+    expect(message).to_have_value("Keep this draft")
+    first, other = browser_server.client.descriptors
+    browser_server.client.descriptors = first, replace(other, loaded_instance_ids=("other",))
+    _ = _open_menu_with_inactive_action(page, "unload")
+    expect(unload).to_be_disabled()
+
+
+def test_composer_rejects_unload_after_another_client_changes_the_model(
+    browser_page: Page, browser_server: BrowserServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = browser_page
+    backend = _configure_loaded_model(browser_server, monkeypatch)
+    _open_chat_page(page)
+    page.get_by_test_id("composer-menu-toggle").click()
+    button = page.locator('[data-memory-action="unload"]')
+    expect(button).to_be_enabled()
+    chat = browser_server.state.chats[0]
+    profile = chat.inference.selected_profile
+    assert profile
+    chat.inference = chat.inference.set_profile(replace(profile, model_id="text-model"))
+    with page.expect_response(f"**/settings/backends/{backend.id}/unload") as response:
+        button.click()
+    assert response.value.status == 409
+    expect(page.locator("#notice-area")).to_contain_text("selected chat model changed")
+    assert not browser_server.client.unloads
+
+
+@pytest.mark.parametrize("action", ["unload", "free-memory"])
+def test_composer_memory_action_retains_focus_and_pending_state_across_refresh(
+    browser_page: Page,
+    browser_server: BrowserServer,
+    monkeypatch: pytest.MonkeyPatch,
+    action: Literal["unload", "free-memory"],
+) -> None:
+    page = browser_page
+    if action == "unload":
+        backend = _configure_loaded_model(browser_server, monkeypatch)
+    else:
+        backend, _, _ = _configure_memory_release(browser_server, monkeypatch)
+        monkeypatch.setattr(
+            "jouzetsu.web.view_models._image_workflows", Mock(return_value=_memory_workflows(backend)[1:])
+        )
+        page.once("dialog", lambda confirmation: confirmation.accept())
+    pending: list[Route] = []
+    page.route(f"**/settings/backends/{backend.id}/{action}", lambda route: pending.append(route))
+    _expose_event_source(page)
+    _open_chat_page(page)
+    toggle = page.get_by_test_id("composer-menu-toggle")
+    toggle.click()
+    button = page.locator(f'[data-memory-action="{action}"]')
+    expect(button).to_be_enabled()
+    button.focus()
+    _refresh_chat_from_event(page)
+    expect(button).to_be_focused()
+    button.press("Enter")
+    _refresh_chat_from_event(page)
+    toggle.click()
+    expect(button).to_be_visible()
+    assert button.evaluate("button => button.form.getAttribute('aria-busy')") == "true"
+    expect(button).to_be_disabled()
+    pending[0].continue_()
+    expect(page.locator("#notice-area")).to_contain_text(
+        "Model unloaded" if action == "unload" else "VRAM release requested"
+    )
+
+
+def test_composer_memory_actions_are_independent_during_generation(
+    browser_page: Page, browser_server: BrowserServer, monkeypatch: pytest.MonkeyPatch, response_gates: ResponseGates
+) -> None:
+    from jouzetsu.backend_models import BackendKind
+
+    page = browser_page
+    _ = _configure_loaded_model(browser_server, monkeypatch)
+    studio = BackendConfig.create(BackendKind.COMFYUI, "Studio", "http://localhost:8188")
+    page.route(f"**/settings/backends/{studio.id}/free-memory/ready", lambda route: route.fulfill(json={"ready": True}))
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=_memory_workflows(studio)[1:]):
+        _open_chat_page(page)
+        page.get_by_test_id("message-input").fill("Generate a reply")
+        page.get_by_test_id("send-message-button").click()
+        expect(page.get_by_test_id("stop-generation-button")).to_be_visible()
+        menu = _open_menu_with_inactive_action(page, "unload")
+        expect(menu.get_by_role("button", name="Unload")).to_be_disabled()
+        expect(menu.get_by_role("button", name="Free VRAM")).to_be_enabled()
+        response_gates.first_token.set()
+        response_gates.response.set()
+        response_gates.completion.set()
+        expect(menu.get_by_role("button", name="Unload")).to_be_enabled()
+        expect(menu.get_by_role("button", name="Free VRAM")).to_be_enabled()
+
+
+def test_only_loaded_models_have_an_unload_action_on_the_card(
+    browser_page: Page, browser_server: BrowserServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = browser_server.state
+    backend = _configure_loaded_model(browser_server, monkeypatch)
     _open_utility_page(browser_page, "/backends")
     cards = browser_page.locator(".jouzetsu-model-grid")
     expect(cards.locator(".jouzetsu-model-load-state")).to_have_count(0)

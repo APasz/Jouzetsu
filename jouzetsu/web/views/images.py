@@ -27,7 +27,7 @@ from ..html import (
     Span,
     Textarea,
 )
-from .backends import render_memory_release
+from .backends import memory_release_form_id, render_memory_release
 from .controls import close_dialog_button, field, post_button
 from .feedback import dialog_feedback
 from .icons import IconName, render_icon
@@ -211,7 +211,9 @@ def _workflow_selector(workflows: tuple[ModelChoice, ...], selected: str, *, una
                     item.label,
                     value=item.key,
                     selected=item.key == selected,
-                    data_memory_backend=item.memory_release_backend.id if item.memory_release_backend else None,
+                    data_memory_form=memory_release_form_id(item.memory_release_backend)
+                    if item.memory_release_backend
+                    else None,
                 )
                 for item in workflows
             ),
@@ -230,7 +232,7 @@ def _memory_actions(workflows: tuple[ModelChoice, ...]) -> HTML:
             Div(
                 dialog_feedback(always_render=True),
                 render_memory_release(backend, fingerprint=backend_fingerprint(backend)),
-                data_memory_backend=backend.id,
+                data_memory_form=memory_release_form_id(backend),
                 data_feedback_group="true",
                 hidden=True,
             )
@@ -240,7 +242,7 @@ def _memory_actions(workflows: tuple[ModelChoice, ...]) -> HTML:
     )
 
 
-def render_generation_dialog(chat: Chat, workflows: tuple[ModelChoice, ...]) -> HTML:
+def render_generation_dialog(chat: Chat, workflows: tuple[ModelChoice, ...], *, generating: bool) -> HTML:
     """Use the latest saved edit, including an intentionally cleared prompt."""
     draft = chat.image_draft
     prompt = ""
@@ -306,7 +308,7 @@ def render_generation_dialog(chat: Chat, workflows: tuple[ModelChoice, ...]) -> 
                     type="submit",
                     form=_GENERATION_FORM_ID,
                     cls="jouzetsu-button jouzetsu-button-primary",
-                    disabled=not workflows,
+                    disabled=generating or not workflows,
                     data_generate_image="true",
                 ),
                 cls="jouzetsu-dialog-actions",

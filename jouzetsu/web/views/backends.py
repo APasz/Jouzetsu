@@ -58,6 +58,7 @@ from .tabs import (
 )
 
 _SETTINGS_ID: Final[str] = "backends-settings"
+_UNLOAD_FORM_ID: Final = "composer-unload-form"
 _NEW_TAB: Final[DialogTab] = DialogTab("new", "+ New Backend")
 type BackendAction = Literal["test", "remove", "load", "unload", "default-model", "delete-model", "free-memory"]
 _ACTION_FEEDBACK: Final[dict[BackendAction, tuple[str, str]]] = {
@@ -98,13 +99,14 @@ _DOWNLOAD_LABELS: Final[dict[DownloadPhase, str]] = {
 
 
 def _action(
-    label: str,
+    label: str | None,
     backend: BackendConfig,
     action: BackendAction,
     *,
     fingerprint: str,
     confirm: str = "",
     model_id: str | None = None,
+    chat_id: str | None = None,
     marker: str = "",
     close_dialog: str = "",
 ) -> HTML:
@@ -117,6 +119,7 @@ def _action(
         button_class += " jouzetsu-button-danger"
     return Form(
         _snapshot(fingerprint),
+        Input(type="hidden", name="chat_id", value=chat_id) if chat_id is not None else None,
         Input(type="hidden", name="model_id", value=model_id) if model_id is not None else None,
         Button(
             render_icon("refresh") if icon_only else label,
@@ -124,19 +127,27 @@ def _action(
             cls=button_class,
             aria_label=label if icon_only else None,
             title=label if icon_only else None,
-            data_confirm=confirm or None,
             data_busy_label=busy_label if not icon_only else None,
-        ),
+        )
+        if label is not None
+        else None,
         action=f"/settings/backends/{backend.id}/{action}",
         method="post",
         data_live_submit="true",
         cls="jouzetsu-inline-form",
+        hidden=label is None,
         id=marker or None,
+        data_live_context=f"{fingerprint}:{model_id}" if chat_id is not None else None,
+        data_confirm=confirm or None,
         data_live_notice=notice or None,
-        data_live_backends_only="true" if action == "free-memory" else None,
+        data_live_backends_only="true" if action in {"free-memory", "unload"} else None,
         data_live_discard_edits=f"backend-{backend.id}" if action == "remove" else None,
         data_live_close_dialog=close_dialog or None,
     )
+
+
+def memory_release_form_id(backend: BackendConfig) -> str:
+    return f"free-memory-{backend.id}"
 
 
 def render_memory_release(backend: BackendConfig, *, fingerprint: str) -> HTML:
@@ -146,7 +157,43 @@ def render_memory_release(backend: BackendConfig, *, fingerprint: str) -> HTML:
         backend,
         "free-memory",
         fingerprint=fingerprint,
+        marker=memory_release_form_id(backend),
         confirm=f"Unload all cached models on {backend.name}? Other clients share this cache.",
+    )
+
+
+def render_composer_unload_form(backend: BackendConfig, model_id: str, *, chat_id: str) -> HTML:
+    """Keep the model snapshot outside the message form that contains the submitter."""
+    return _action(
+        None,
+        backend,
+        "unload",
+        fingerprint=backend_fingerprint(backend),
+        model_id=model_id,
+        chat_id=chat_id,
+        marker=_UNLOAD_FORM_ID,
+    )
+
+
+def render_composer_memory_actions() -> HTML:
+    """Enable each action only after its server reports readiness."""
+
+    def button(label: str, action: Literal["free-memory", "unload"], title: str) -> HTML:
+        return Button(
+            label,
+            type="submit",
+            form=_UNLOAD_FORM_ID if action == "unload" else "",
+            cls="jouzetsu-button",
+            title=title,
+            disabled=True,
+            data_memory_action=action,
+            data_busy_label=_ACTION_FEEDBACK[action][0],
+        )
+
+    return Div(
+        button("Free VRAM", "free-memory", "Release cached models on the selected workflow’s server"),
+        button("Unload", "unload", "Unload the selected chat model"),
+        cls="jouzetsu-composer-memory-actions",
     )
 
 
@@ -302,7 +349,6 @@ def _backend_panel(state: AppState, backend: BackendConfig) -> HTML:
     health = state.inference.health(backend.id)
     can_delete = backend.enabled and state.inference.supports_model_deletion(backend.id)
     discovery_error = state.inference.discovery_error(backend.id)
-    observed = {model.key: model for model in state.inference.inventory(backend.id)}
     availability = {
         model.descriptor.key: state.inference.model_availability(ModelRef(backend.id, model.descriptor.key))
         for model in backend.models
@@ -316,7 +362,7 @@ def _backend_panel(state: AppState, backend: BackendConfig) -> HTML:
     )
 
     def instances(model: RegisteredModel) -> tuple[str, ...] | None:
-        descriptor = observed.get(model.descriptor.key)
+        descriptor = discovery.models_by_id.get(model.descriptor.key) if discovery else None
         return (
             descriptor.loaded_instance_ids
             if backend.enabled and health.state is BackendReachability.ONLINE and descriptor is not None

@@ -1,8 +1,9 @@
-/** Backend-specific form hints and live queue inspection. */
+/** Backend form hints and on-demand status checks. */
 
 import { byId, formatTimestamp, parseFragment } from './dom.js';
+import { memoryFormId } from './workflows.js';
 
-const QUEUE_REFRESH_MS = 3000;
+const STATUS_REFRESH_MS = 3000;
 
 const refreshQueue = async (queue, signal, etag) => {
     const current = queue.querySelector('.jouzetsu-backend-queue');
@@ -32,34 +33,78 @@ const refreshQueue = async (queue, signal, etag) => {
     }
 };
 
-export const watchBackendQueue = () => {
-    if (!byId('backends-settings')) return;
-    const main = byId('utility-main');
+/** Keep one outstanding request per visible control, including when its linked form changes. */
+const createStatusPoll = (refresh) => {
     let active = null;
+    let form = null;
     let controller = null;
     let timer = 0;
-    const synchronize = () => {
-        const queue = document.hidden ? null : main.querySelector('[data-tab-panel]:not([hidden]) [data-queue-url][open]');
-        if (active === queue) return;
-        active = queue;
+    return (target) => {
+        const nextForm = target instanceof HTMLButtonElement ? target.form : null;
+        if (active === target && form === nextForm) return;
+        if (active instanceof HTMLButtonElement) active.disabled = true;
         controller?.abort();
         window.clearTimeout(timer);
-        if (!queue) return;
+        active = target;
+        form = nextForm;
+        if (!target) return;
         controller = new AbortController();
         const { signal } = controller;
-        let etag = null;
+        let previous = null;
         const poll = async () => {
-            etag = await refreshQueue(queue, signal, etag);
-            if (!signal.aborted) timer = window.setTimeout(poll, QUEUE_REFRESH_MS);
+            if (!target.isConnected) return;
+            previous = await refresh(target, signal, previous);
+            if (!signal.aborted) timer = window.setTimeout(poll, STATUS_REFRESH_MS);
         };
         void poll();
     };
+};
+
+export const watchBackendQueue = () => {
+    if (!byId('backends-settings')) return;
+    const main = byId('utility-main');
+    const poll = createStatusPoll(refreshQueue);
+    const synchronize = () => poll(
+        document.hidden ? null : main.querySelector('[data-tab-panel]:not([hidden]) [data-queue-url][open]'),
+    );
     // Backend tabs can be selected by keyboard, history navigation, or a settings refresh.
     new MutationObserver(synchronize).observe(main, {
         subtree: true, childList: true, attributeFilter: ['hidden', 'open'],
     });
     document.addEventListener('visibilitychange', synchronize);
     synchronize();
+};
+
+const refreshMemoryAction = async (button, signal) => {
+    const form = button.form;
+    if (!form || form.dataset.liveSaving === 'true') {
+        button.disabled = true;
+        return;
+    }
+    const url = new URL(`${form.action}/ready`);
+    const model = form.elements.namedItem('model_id');
+    if (model) url.searchParams.set('model_id', model.value);
+    let ready = false;
+    try {
+        const response = await fetch(url, { cache: 'no-store', signal });
+        ready = response.ok && (await response.json()).ready === true;
+    } catch { /* Leave the action disabled until a successful check. */ }
+    if (!signal.aborted && button.form === form) button.disabled = !ready || form.dataset.liveSaving === 'true';
+};
+
+const pollRelease = createStatusPoll(refreshMemoryAction);
+const pollUnload = createStatusPoll(refreshMemoryAction);
+
+export const synchronizeMemoryActions = () => {
+    const menu = document.hidden ? null : document.querySelector('[data-composer-menu][open]');
+    const release = menu?.querySelector('[data-memory-action="free-memory"]');
+    const unload = menu?.querySelector('[data-memory-action="unload"]');
+    if (release) {
+        const workflow = document.querySelector('[data-image-dialog] select[name="workflow"]');
+        release.setAttribute('form', memoryFormId(workflow) || '');
+    }
+    pollRelease(release?.form ? release : null);
+    pollUnload(unload?.form ? unload : null);
 };
 
 const synchronizeBackendControl = (control) => {

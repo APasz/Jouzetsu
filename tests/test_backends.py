@@ -1354,9 +1354,11 @@ def test_ollama_model_management_tracks_real_state(
     async def exercise() -> None:
         loaded = False
         actions: list[dict[str, object]] = []
+        calls: list[str] = []
 
         async def handler(req: web.Request) -> web.Response:
             nonlocal loaded
+            calls.append(req.path)
             if req.path.endswith("/api/version"):
                 return web.json_response({"version": "0.40.16"})
             if req.path.endswith("/api/tags"):
@@ -1388,10 +1390,14 @@ def test_ollama_model_management_tracks_real_state(
             model = ModelRef(backend.id, "catalog-model")
             await runtime.load_model(model)
             assert actions[-1]["keep_alive"] == keep_alive
+            calls.clear()
+            assert await runtime.can_unload(model)
+            assert len(calls) == 1 and calls[0].endswith("/api/ps")
             await runtime.refresh_backend(backend.id)
             assert runtime.inventory(backend.id)[0].loaded_instance_ids == ("catalog-model",)
             await runtime.unload_model(model)
             assert actions[-1]["keep_alive"] == 0
+            assert not await runtime.can_unload(model)
             await runtime.refresh_backend(backend.id)
             assert not runtime.inventory(backend.id)[0].is_loaded
             assert await runtime.shutdown()

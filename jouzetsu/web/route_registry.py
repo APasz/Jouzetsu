@@ -128,6 +128,10 @@ type RouteDecorator = Callable[[RouteHandler], RouteHandler]
 type RouteRegistrar = Callable[[HttpMethod, str, str], RouteDecorator]
 
 
+class ChatViewBuilder(Protocol):
+    def __call__(self, chat_id: str, *, live: bool = False) -> ChatView: ...
+
+
 class CharacterUpdater(Protocol):
     """Persist one character editor submission for a character route."""
 
@@ -153,7 +157,7 @@ class RouteContext:
     events: UiEventBroker
     access: RequestAccess
     mutations: Mutations
-    chat_view: Callable[[str], ChatView]
+    chat_view: ChatViewBuilder
     chat_settings_view: Callable[[str], ChatSettingsView]
     navigation_view: Callable[[PageContext, str], NavigationView]
     update_character: CharacterUpdater
@@ -428,7 +432,7 @@ def _register_page_routes(context: RouteContext) -> None:
     async def chat_live_fragment(request: Request) -> FT:
         _ = await context.access.require(request)
         return render_chat_live_fragment(
-            context.chat_view(_existing_chat_id(context.state, request)),
+            context.chat_view(_existing_chat_id(context.state, request), live=True),
             edit_message_id=_query_text(request, "edit"),
         )
 
@@ -1234,6 +1238,29 @@ def _chat_id(request: Request) -> str:
 
 
 def _register_backend_routes(context: RouteContext) -> None:
+    @context.route("GET", "/settings/backends/{backend_id}/{action}/ready", "backend_action_ready")
+    async def backend_action_ready(request: Request) -> Response:
+        _ = await context.access.require(request, require_global_settings=True)
+        backend_id = BackendId(_path_text(request, "backend_id"))
+        target: ModelRef | BackendId
+        match _path_text(request, "action"):
+            case "free-memory":
+                target = backend_id
+            case "unload":
+                try:
+                    target = ModelRef(backend_id, _query_text(request, "model_id"))
+                except ValueError as exc:
+                    raise HTTPException(400, str(exc)) from exc
+            case _:
+                raise HTTPException(404, "Unknown backend action.")
+        try:
+            ready = await context.state.inference.can_unload(target)
+        except KeyError as exc:
+            raise HTTPException(404, "Backend unavailable.") from exc
+        except BackendError:
+            ready = False
+        return JSONResponse({"ready": ready}, headers={"Cache-Control": "no-store"})
+
     @context.route("POST", "/settings/backends/new", "new_backend")
     async def new_backend(request: Request) -> Response:
         form = await _form_values(request)
@@ -1307,7 +1334,11 @@ def _register_backend_routes(context: RouteContext) -> None:
                 if action == "load":
                     await runtime.load_model(model, expected_fingerprint=form.required_text("backend_fingerprint"))
                 else:
-                    await runtime.unload_model(model, expected_fingerprint=form.required_text("backend_fingerprint"))
+                    await runtime.unload_model(
+                        model,
+                        expected_fingerprint=form.required_text("backend_fingerprint"),
+                        chat_id=form.required_text("chat_id") if form.has("chat_id") else None,
+                    )
                 await runtime.refresh_backend(backend_id)
                 return
             if action == "delete-model":

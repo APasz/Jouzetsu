@@ -350,6 +350,35 @@ def test_shutdown_waits_for_adapter_replacement_publication(tmp_path: Path) -> N
     asyncio.run(exercise())
 
 
+def test_unload_readiness_rechecks_work_started_during_discovery(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        config = backend(native=True)
+        adapter = ControlledBackend(config)
+        h = Harness(tmp_path, (config,), adapter_factory=lambda _: adapter)
+        chat = await h.chat()
+        adapter.loaded = True
+        await h.runtime.refresh_backend(config.id)
+        adapter.discovery_entered.clear()
+        adapter.discovery_release.clear()
+        model = ModelRef(config.id, "model")
+        checking = asyncio.create_task(h.runtime.can_unload(model))
+        await adapter.discovery_entered.wait()
+        plan = Plan(hold=True)
+        adapter.plans.append(plan)
+        job = await h.runtime.generate(chat.id, chat.revision)
+        assert job
+        await asyncio.wait_for(plan.produced.wait(), timeout=3)
+        adapter.discovery_release.set()
+        try:
+            assert not await checking
+        finally:
+            plan.release.set()
+            await job.wait()
+            assert await h.runtime.shutdown()
+
+    asyncio.run(exercise())
+
+
 def test_shutdown_timeout_keeps_resources_open_until_maintenance_finishes(
     tmp_path: Path,
 ) -> None:
@@ -565,6 +594,31 @@ def test_model_management_checks_fingerprint_after_waiting_for_configuration(
                 await managing
         for adapter in (original_adapter, h.adapters[config.id]):
             assert not adapter.loads and not adapter.unloads and not adapter.discoveries
+        assert await h.runtime.shutdown()
+
+    asyncio.run(exercise())
+
+
+def test_queued_unload_rechecks_backend_settings_after_waiting_for_load(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        config = backend(native=True)
+        adapter = ControlledBackend(config)
+        h = Harness(tmp_path, (config,), adapter_factory=lambda _: adapter)
+        model = ModelRef(config.id, "model")
+        adapter.load_release.clear()
+        loading = asyncio.create_task(h.runtime.load_model(model))
+        await adapter.load_entered.wait()
+        unloading = asyncio.create_task(h.runtime.unload_model(model, expected_fingerprint=backend_fingerprint(config)))
+        try:
+            await asyncio.sleep(0)
+            assert not unloading.done()
+            await h.runtime.update_backend(replace(config, name="Renamed"))
+        finally:
+            adapter.load_release.set()
+            _ = await loading
+        with pytest.raises(RevisionConflict, match="changed elsewhere"):
+            await unloading
+        assert not adapter.unloads
         assert await h.runtime.shutdown()
 
     asyncio.run(exercise())

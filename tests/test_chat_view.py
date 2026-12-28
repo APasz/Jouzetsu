@@ -10,7 +10,7 @@ import pytest
 
 from jouzetsu.access import AccessDecision
 from jouzetsu.backend_models import BackendConfiguration, GenerationProfile
-from jouzetsu.backend_protocol import BackendError, BackendErrorCategory
+from jouzetsu.backend_protocol import BackendError, BackendErrorCategory, ModelAvailability
 from jouzetsu.config import MessageActionStyle, StarterPrompt
 from jouzetsu.models import CharacterChatBinding, Chat, ChatPromptMode, Message
 from jouzetsu.runtime import (
@@ -80,6 +80,13 @@ def _chat_view(
         if generating and chat.messages and chat.messages[-1].role == "assistant"
         else None,
     )
+
+
+@pytest.mark.parametrize("generating", [True, False])
+def test_live_and_full_composer_agree_on_missing_model_warning(generating: bool) -> None:
+    view = replace(_chat_view(Chat(), generating=generating), model_availability=ModelAvailability.UNAVAILABLE)
+    for markup in (render_composer(view, edit_message_id="", editing_message=None), render_chat_live_fragment(view)):
+        assert ('data-model-availability="unavailable"' in repr(markup)) is not generating
 
 
 @pytest.mark.parametrize(

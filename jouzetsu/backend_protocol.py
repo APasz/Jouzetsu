@@ -171,6 +171,7 @@ class ModelDiscovery:
     workflow_parameters: Mapping[str, tuple[WorkflowParameter, ...]] = field(
         default_factory=dict[str, tuple[WorkflowParameter, ...]], hash=False
     )
+    models_by_id: Mapping[str, ModelDescriptor] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.server_version is not None and (
@@ -193,21 +194,28 @@ class ModelDiscovery:
             raise ValueError("unsupported discovery cannot return model metadata")
         for model in self.models:
             validate_model_descriptor(model)
-        ids = {model.key for model in self.models}
-        if len(ids) != len(self.models):
+        by_id = {model.key: model for model in self.models}
+        if len(by_id) != len(self.models):
             raise ValueError("discovery returned duplicate model ids")
-        if not ids.issuperset(self.workflow_parameters):
+        if not self.workflow_parameters.keys() <= by_id.keys():
             raise ValueError("workflow controls must belong to discovered models")
         for parameters in self.workflow_parameters.values():
             if not isinstance(cast(object, parameters), tuple) or not all(
                 isinstance(cast(object, item), WorkflowParameter) for item in parameters
             ):
                 raise TypeError("workflow controls must be immutable tuples of parameters")
+        object.__setattr__(self, "models_by_id", MappingProxyType(by_id))
         object.__setattr__(self, "workflow_parameters", MappingProxyType(dict(self.workflow_parameters)))
+
+    def is_loaded(self, model_id: str) -> bool:
+        model = self.models_by_id.get(model_id)
+        return model is not None and model.is_loaded
 
 
 class ModelManagement(Protocol):
     """Optional native operations, scoped to the adapter's backend identity."""
+
+    async def is_model_loaded(self, model_id: str) -> bool: ...
 
     def unload_targets(self, model: ModelDescriptor) -> tuple[str, ...]:
         """Return native targets, including auxiliary resources of an unloaded model."""
@@ -236,6 +244,8 @@ class ModelDeletion(Protocol):
 @runtime_checkable
 class MemoryRelease(Protocol):
     """Optional server-wide cache release, distinct from unloading a chat model."""
+
+    async def is_idle(self) -> bool: ...
 
     async def free_memory(self) -> None: ...
 

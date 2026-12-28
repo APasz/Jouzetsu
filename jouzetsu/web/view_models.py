@@ -29,7 +29,6 @@ def _image_workflows(state: AppState) -> tuple[ModelChoice, ...]:
         discovery = state.inference.discovery(backend.id)
         if discovery is None:
             continue
-        available = {model.key for model in discovery.models}
         release_backend = backend if state.inference.supports_memory_release(backend.id) else None
         choices.extend(
             ModelChoice(
@@ -39,7 +38,7 @@ def _image_workflows(state: AppState) -> tuple[ModelChoice, ...]:
                 memory_release_backend=release_backend,
             )
             for model in backend.models
-            if model.descriptor.key in available
+            if model.descriptor.key in discovery.models_by_id
         )
     return tuple(choices)
 
@@ -63,7 +62,8 @@ def _image_status(state: AppState, job: GenerationJob) -> RuntimeStatus:
     return replace(status, detail=detail)
 
 
-def chat_view(state: AppState, chat_id: str) -> ChatView:
+def chat_view(state: AppState, chat_id: str, *, live: bool = False) -> ChatView:
+    """Skip composer choices on the high-frequency streaming path."""
     session = state.session(chat_id)
     job = state.inference.job(chat_id)
     live_response = session.live_response
@@ -81,18 +81,19 @@ def chat_view(state: AppState, chat_id: str) -> ChatView:
         if job.image_progress and job.image_progress.preview:
             preview_url = f"/chats/{chat_id}/image-preview/{job.id}?v={job.preview_revision}"
     selected = session.chat.inference.selected_backend_id
-    profile = session.chat.inference.selected_profile
-    backend = next((item for item in state.config.backends.backends if item.id == selected), None)
+    streaming = live and session.is_generating
+    selected_model = None if streaming else session.chat.inference.selected_model
+    profile = None if live else session.chat.inference.selected_profile
+    backend = (
+        None if streaming else next((item for item in state.config.backends.backends if item.id == selected), None)
+    )
     model = (
-        next(
-            (item for item in backend.models if profile and item.descriptor.key == profile.model_id),
-            None,
-        )
-        if backend and backend.kind.supports_reasoning_controls
+        next((item for item in backend.models if item.descriptor.key == profile.model_id), None)
+        if profile and backend and backend.kind.supports_reasoning_controls
         else None
     )
     if not session.is_generating and error is None:
-        if selected is None or session.chat.inference.selected_model is None:
+        if selected is None or selected_model is None:
             status = replace(
                 status,
                 phase=RuntimePhase.NO_MODEL_SELECTED,
@@ -113,22 +114,25 @@ def chat_view(state: AppState, chat_id: str) -> ChatView:
                 )
     return ChatView(
         chat=session.chat,
-        image_workflows=_image_workflows(state) if job is None else (),
+        image_workflows=() if live else _image_workflows(state),
         image_preview_url=preview_url,
         generating=session.is_generating,
         generating_title=job is not None and job.mode.is_title,
         runtime_status=status,
         generation_reasoning=session.live_reasoning,
         empty_state_message=session.empty_state_message,
-        starter_prompts=tuple(state.config.ui.starter_prompts),
+        starter_prompts=() if live else tuple(state.config.ui.starter_prompts),
         message_action_style=state.config.ui.message_action_style,
         live_response=live_response,
         replacement_id=job.replacement_id if job else None,
         latest_error=error,
         save_failed=job is not None and job.phase is JobPhase.SAVE_FAILED,
         draft_write_error=state.persistence.chat_write_error is not None,
-        model_availability=state.inference.model_availability(session.chat.inference.selected_model)
-        if backend is not None and session.chat.inference.selected_model is not None
+        unload_backend=backend
+        if not live and backend and backend.enabled and backend.kind.supports_model_management
+        else None,
+        model_availability=state.inference.model_availability(selected_model)
+        if backend is not None and selected_model is not None
         else ModelAvailability.UNKNOWN,
         reasoning_options=model.reasoning_options if model else (),
         reasoning_default=model.reasoning_default if model else None,

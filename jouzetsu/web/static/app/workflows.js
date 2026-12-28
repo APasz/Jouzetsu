@@ -25,12 +25,14 @@ export const prepareWorkflowControls = (root) => {
     }
 };
 
+export const memoryFormId = (select) => select?.selectedOptions[0]?.dataset.memoryForm;
+
 export const showWorkflowControls = (dialog) => {
     const select = dialog.querySelector('select[name="workflow"]');
     const selected = imageWorkflow(select);
-    const backend = select.selectedOptions[0]?.dataset.memoryBackend;
+    const formId = memoryFormId(select);
     for (const action of dialog.querySelector('[data-memory-actions]').children) {
-        action.hidden = action.dataset.memoryBackend !== backend;
+        action.hidden = action.dataset.memoryForm !== formId;
     }
     const controls = dialog.querySelector('[data-workflow-controls]');
     for (const group of controls.querySelectorAll('[data-workflow-fields]')) {

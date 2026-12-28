@@ -10,7 +10,7 @@ from enum import Enum
 from typing import Final, Literal
 from urllib.parse import urlencode
 
-from ...backend_models import BackendConfiguration, GenerationProfile
+from ...backend_models import BackendConfig, BackendConfiguration, GenerationProfile
 from ...backend_protocol import BackendError, ModelAvailability
 from ...config import GenerationSettings, MessageActionStyle, StarterPrompt
 from ...image_generation import SEED_PARAMETER
@@ -47,6 +47,7 @@ from ..html import (
     Textarea,
     scope_chat_forms,
 )
+from .backends import render_composer_memory_actions, render_composer_unload_form
 from .controls import (
     checkbox as _checkbox,
     count_label,
@@ -92,11 +93,12 @@ class ChatView:
     reasoning_default: ReasoningOption | None = None
     reasoning_unavailable: bool = False
     model_availability: ModelAvailability = ModelAvailability.UNKNOWN
+    unload_backend: BackendConfig | None = None
 
     @property
-    def show_image_dialog(self) -> bool:
-        """Keep a saved prompt editable while the backend is unavailable."""
-        return not self.generating and (bool(self.image_workflows) or self.chat.image_draft is not None)
+    def has_image_dialog(self) -> bool:
+        """Keep the selected workflow and release form available during chat generation."""
+        return bool(self.image_workflows) or self.chat.image_draft is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,15 +200,14 @@ def _composer_status(view: ChatView, *, editing_message: Message | None) -> _Com
     return replace(status, detail="Chat title") if view.generating_title and view.latest_error is None else status
 
 
-def _render_composer_status_content(
-    status: _ComposerStatus, *, availability: ModelAvailability = ModelAvailability.UNKNOWN
-) -> tuple[HTML, ...]:
+def _render_composer_status_content(status: _ComposerStatus, view: ChatView) -> tuple[HTML, ...]:
     """Render stable state, detail, and timer columns for live updates."""
 
+    show_availability = not view.generating and status.state is not _ComposerStatusState.EDITING
     return (
         Span(
             Span(status.state.value, data_composer_status_state="true"),
-            render_model_availability(availability),
+            render_model_availability(view.model_availability) if show_availability else None,
             cls="jouzetsu-composer-status-state",
         ),
         Span(
@@ -864,7 +865,7 @@ def render_chat_live_fragment(
             data_live_generation_reasoning_text=reasoning,
         ),
         Div(
-            *_render_composer_status_content(status),
+            *_render_composer_status_content(status, view),
             data_live_composer_status="true",
             data_composer_status_stage_elapsed_seconds=_composer_status_elapsed_attribute(status.stage_elapsed_seconds),
             data_composer_status_overall_elapsed_seconds=_composer_status_elapsed_attribute(
@@ -1224,10 +1225,7 @@ def render_composer(view: ChatView, *, edit_message_id: str, editing_message: Me
     if generating:
         status_classes += " jouzetsu-generation-status"
     status_display: HTML = Div(
-        *_render_composer_status_content(
-            status,
-            availability=view.model_availability if not editing and not generating else ModelAvailability.UNKNOWN,
-        ),
+        *_render_composer_status_content(status, view),
         id="composer-status",
         cls=status_classes,
         aria_live="polite",
@@ -1271,7 +1269,9 @@ def render_composer(view: ChatView, *, edit_message_id: str, editing_message: Me
             aria_label="Resize composer",
             data_testid="composer-resize-handle",
         ),
-        render_generation_dialog(view.chat, view.image_workflows) if view.show_image_dialog and not editing else None,
+        render_generation_dialog(view.chat, view.image_workflows, generating=generating)
+        if view.has_image_dialog and not editing
+        else None,
         _render_generation_reasoning(view.generation_reasoning),
         (render_composer_gallery(editing_message.images) if editing_message.images else None)
         if editing_message is not None
@@ -1340,6 +1340,9 @@ def render_composer(view: ChatView, *, edit_message_id: str, editing_message: Me
             data_generation_blocked="false",
             data_chat_mutation="true",
         ),
+        render_composer_unload_form(view.unload_backend, selected.model_id, chat_id=view.chat.id)
+        if not editing and view.unload_backend and (selected := view.chat.inference.selected_model)
+        else None,
         footer,
         cls="jouzetsu-composer",
     )
@@ -1445,6 +1448,7 @@ def _render_composer_menu(
                 data_testid="send-only-button",
                 cls="jouzetsu-button jouzetsu-composer-menu-item",
             ),
+            render_composer_memory_actions(),
             _render_reasoning_selector(view) if view.reasoning_options else None,
             _render_composer_submenu(
                 Summary(
@@ -1477,7 +1481,7 @@ def _render_composer_menu(
                 cls="jouzetsu-button jouzetsu-composer-menu-item",
                 data_testid="generate-image-button",
             )
-            if view.show_image_dialog
+            if view.has_image_dialog and not view.generating
             else None,
             render_image_upload_control(),
             role="group",

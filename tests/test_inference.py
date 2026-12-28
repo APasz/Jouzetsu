@@ -658,19 +658,24 @@ def test_native_loading_unload_protection_and_idle_scope(tmp_path: Path) -> None
         plan = Plan(hold=True)
         adapter = h.adapters[config.id]
         adapter.plans.append(plan)
+        model = ModelRef(config.id, "model")
+        assert not await h.runtime.can_unload(model)
         job = await h.runtime.generate(chat.id, chat.revision)
         assert job
         await plan.produced.wait()
         with pytest.raises(ChatBusy):
             await h.runtime.update_backend(replace(config, lmstudio_transport=LMStudioTransport.RESPONSES))
+        assert not await h.runtime.can_unload(model)
         with pytest.raises(ChatBusy):
-            await h.runtime.unload_model(ModelRef(config.id, "model"))
+            await h.runtime.unload_model(model)
         assert adapter.loads == ["model"]
         plan.release.set()
         await job.wait()
         assert chat.messages[-1].attributions[0].instance_id == "instance"
+        assert await h.runtime.can_unload(model)
         await h.runtime.unload_idle_models(now=float("inf"))
         assert adapter.unloads == ["instance"]
+        assert not await h.runtime.can_unload(model)
         assert await h.runtime.shutdown()
 
     asyncio.run(exercise())

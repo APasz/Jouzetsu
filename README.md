@@ -217,12 +217,15 @@ when the sampler sends a tagged preview. Jouzetsu requests automatic previews
 over ComfyUI's `/ws` connection. If unavailable, job status checks continue
 over HTTP. Previews are transient and never become chat attachments.
 
-**Stop** cancels just the selected job. Unloading is manual. If your chat
-model occupies most of the GPU, unload it before generating an image.
-Use **Free VRAM** in **Generate image** for the selected workflow's server
-or under **Backends → ComfyUI**. This asks the idle server to release all
-cached models, including those used by other clients.
-The next generation loads the models again.
+**Stop** cancels just the selected job. Open **Message actions (+)** to
+release memory without sending your draft.
+
+- **Free VRAM** is available when the selected workflow's ComfyUI server
+  is online and idle. After confirmation it asks the server to release all
+  cached models, including those used by other clients. You can also find
+  this action in **Generate image** and **Backends → ComfyUI**.
+- **Unload** releases the selected chat model when it is loaded and has no
+  queued or running jobs. The model stays selected for your next message.
 
 #### Workflow controls
 

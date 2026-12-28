@@ -40,6 +40,9 @@ class BackendBase[Transport: HttpTransport](ABC):
         """Most backends unload only the model instances they report as loaded."""
         return model.loaded_instance_ids
 
+    async def is_model_loaded(self, model_id: str) -> bool:
+        return (await self.discover_models()).is_loaded(model_id)
+
     @abstractmethod
     async def discover_models(self) -> ModelDiscovery: ...
 

@@ -228,7 +228,7 @@ class InferenceRuntime:
             or not discovery.supported
         ):
             return ModelAvailability.UNKNOWN
-        if any(descriptor.key == model.model_id for descriptor in discovery.models):
+        if model.model_id in discovery.models_by_id:
             return ModelAvailability.AVAILABLE
         config = self.configuration.backend(model.backend_id)
         registered = next((item for item in config.models if item.descriptor.key == model.model_id), None)
@@ -1206,14 +1206,17 @@ class InferenceRuntime:
         async with self._config_lock:
             if self._closing:
                 raise RuntimeError("runtime is shutting down")
-            self.validate_backend_snapshot(
-                next((backend for backend in self.configuration.backends if backend.id == backend_id), None),
-                expected_fingerprint,
-            )
+            snapshot = next((backend for backend in self.configuration.backends if backend.id == backend_id), None)
+            self.validate_backend_snapshot(snapshot, expected_fingerprint)
             runtime = self._backends[backend_id]
             runtime.maintenance += 1
         try:
             async with runtime.management_lock if serialize else nullcontext():
+                if (
+                    expected_fingerprint is not None
+                    and (current := self.configuration.backend(backend_id)) is not snapshot
+                ):
+                    self.validate_backend_snapshot(current, expected_fingerprint)
                 yield runtime
         finally:
             runtime.maintenance -= 1
@@ -1424,13 +1427,24 @@ class InferenceRuntime:
             )
         await self._notify(ChangeKind.STATUS)
 
+    async def _backend_read[T](self, runtime: BackendRuntime, read: asyncio.Task[T]) -> T | None:
+        """One viewer leaving must not cancel another viewer's read. Retired connections have no result."""
+        try:
+            result = await complete_before_cancelling(read)
+        except asyncio.CancelledError:
+            if self._closing or self._backends.get(runtime.adapter.id) is not runtime:
+                return None
+            raise
+        return result if not self._closing and self._backends.get(runtime.adapter.id) is runtime else None
+
     @_command
     async def backend_queue(self, backend_id: BackendId) -> tuple[QueueJob, ...] | None:
         """Share overlapping reads. None means the connection has no accessible queue."""
         async with self._config_lock:
             runtime = self._backends.get(backend_id)
             if (
-                runtime is None
+                self._closing
+                or runtime is None
                 or not self.configuration.backend(backend_id).enabled
                 or not isinstance(runtime.adapter, QueueInspection)
             ):
@@ -1439,27 +1453,38 @@ class InferenceRuntime:
             if read is None or read.done():
                 read = runtime.queue_read = asyncio.create_task(runtime.adapter.queue_jobs())
         try:
-            jobs = await complete_before_cancelling(read)
-        except asyncio.CancelledError:
-            if self._backends.get(backend_id) is not runtime:
-                return None
-            raise
+            return await self._backend_read(runtime, read)
         finally:
             if runtime.queue_read is read:
                 runtime.queue_read = None
-        return jobs if self._backends.get(backend_id) is runtime else None
+
+    @_command
+    async def can_unload(self, target: ModelRef | BackendId) -> bool:
+        """Check a single model or a server-wide cache without locking out generation."""
+        backend_id, model_id = (target.backend_id, target.model_id) if isinstance(target, ModelRef) else (target, None)
+        async with self._config_lock:
+            runtime = self._backends[backend_id]
+            if self._closing or not self.configuration.backend(backend_id).enabled or runtime.unload_blocked(model_id):
+                return False
+            read = runtime.unload_reads.get(model_id)
+            if read is None or read.done():
+                read = runtime.unload_reads[model_id] = asyncio.create_task(runtime.check_unload(model_id))
+        try:
+            ready = await self._backend_read(runtime, read)
+            return ready is True and not runtime.unload_blocked(model_id)
+        finally:
+            if runtime.unload_reads.get(model_id) is read:
+                del runtime.unload_reads[model_id]
 
     @_command
     async def free_memory(self, backend_id: BackendId, *, expected_fingerprint: str) -> None:
         """Reserve an idle backend while requesting manual server-wide unloading."""
         async with self._maintenance(backend_id, expected_fingerprint=expected_fingerprint) as runtime:
-            config = self.configuration.backend(backend_id)
-            self.validate_backend_snapshot(config, expected_fingerprint)
-            if not config.enabled:
+            if not self.configuration.backend(backend_id).enabled:
                 raise ValueError("backend is disabled")
             if not isinstance(runtime.adapter, MemoryRelease):
                 raise TypeError("This backend does not support freeing memory.")
-            if runtime.active or runtime.queue:
+            if runtime.has_work():
                 raise ChatBusy("backend has queued or active work")
             runtime.releasing_memory = True
             try:
@@ -1474,7 +1499,6 @@ class InferenceRuntime:
     async def _delete_model(self, model: ModelRef, expected_fingerprint: str | None) -> None:
         async with self._maintenance(model.backend_id, expected_fingerprint=expected_fingerprint) as runtime:
             current = self.configuration.backend(model.backend_id)
-            self.validate_backend_snapshot(current, expected_fingerprint)
             if not current.enabled:
                 raise ValueError("backend is disabled")
             _ = current.model(model.model_id)
@@ -1507,15 +1531,26 @@ class InferenceRuntime:
             await self._notify(ChangeKind.CONFIG)
 
     @_command
-    async def unload_model(self, model: ModelRef, *, expected_fingerprint: str | None = None) -> None:
-        await self._unload_model(model, expected_fingerprint=expected_fingerprint)
+    async def unload_model(
+        self, model: ModelRef, *, expected_fingerprint: str | None = None, chat_id: str | None = None
+    ) -> None:
+        await self._unload_model(model, expected_fingerprint=expected_fingerprint, chat_id=chat_id)
 
     async def _unload_model(
-        self, model: ModelRef, *, idle_before: float | None = None, expected_fingerprint: str | None = None
+        self,
+        model: ModelRef,
+        *,
+        idle_before: float | None = None,
+        expected_fingerprint: str | None = None,
+        chat_id: str | None = None,
     ) -> None:
         async with self._maintenance(model.backend_id, expected_fingerprint=expected_fingerprint) as runtime:
             if not self.configuration.backend(model.backend_id).enabled:
                 raise ValueError("backend is disabled")
+            if chat_id is not None and (
+                chat_id not in self.registry or self.registry.get(chat_id).chat.inference.selected_model != model
+            ):
+                raise RevisionConflict("The selected chat model changed. Reopen Message actions and try again.")
             await runtime.unload_model(model.model_id, idle_before=idle_before)
 
     @_command
@@ -1643,6 +1678,7 @@ class InferenceRuntime:
         if self._monitor_task is not None:
             _ = self._monitor_task.cancel()
         for runtime in self._backends.values():
+            _ = runtime.cancel_reads()
             if runtime.download is not None and runtime.download.active:
                 runtime.download.request_cancel()
             while runtime.queue:
@@ -1682,9 +1718,8 @@ class InferenceRuntime:
 
     async def _retire_backend(self, runtime: BackendRuntime) -> None:
         """Stop an in-flight snapshot before closing a replaced or removed connection."""
-        if (read := runtime.queue_read) is not None:
-            _ = read.cancel()
-            _ = await asyncio.wait({read})
+        if reads := runtime.cancel_reads():
+            _ = await asyncio.wait(reads)
         await self._close_adapter(runtime.adapter)
 
     async def _close_adapter(self, adapter: InferenceBackend) -> None:

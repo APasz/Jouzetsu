@@ -128,7 +128,7 @@ class StrataBackend(BackendBase[ChatCompletionsTransport]):
     async def _model(self, model_id: str) -> ModelDescriptor:
         validate_model_id(model_id)
         discovery = await self.discover_models()
-        model = next((model for model in discovery.models if model.key == model_id), None)
+        model = discovery.models_by_id.get(model_id)
         if model is None:
             raise BackendError(BackendErrorCategory.INCOMPATIBLE, MODEL_UNAVAILABLE_MESSAGE)
         return model

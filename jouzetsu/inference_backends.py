@@ -16,6 +16,7 @@ from .backend_protocol import (
     BackendErrorCategory,
     BackendHealth,
     InferenceBackend,
+    MemoryRelease,
     ModelDiscovery,
     QueueJob,
 )
@@ -31,6 +32,7 @@ class BackendRuntime:
     discovery: ModelDiscovery | None = None
     queue: deque[GenerationJob] = field(default_factory=deque)
     queue_read: asyncio.Task[tuple[QueueJob, ...]] | None = None
+    unload_reads: dict[str | None, asyncio.Task[bool]] = field(default_factory=dict)
     active: dict[str, GenerationJob] = field(default_factory=dict)
     management_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     maintenance: int = 0
@@ -46,29 +48,51 @@ class BackendRuntime:
 
     @property
     def busy(self) -> bool:
-        return bool(
-            self.queue or self.active or self.maintenance or (self.download is not None and self.download.active)
+        return self.has_work() or self.maintenance > 0 or (self.download is not None and self.download.active)
+
+    def has_work(self, model_id: str | None = None) -> bool:
+        """Check queued and running jobs across all chats sharing this backend."""
+        if model_id is None:
+            return bool(self.queue or self.active)
+        return any(job.request.model.model_id == model_id for job in chain(self.queue, self.active.values()))
+
+    def cancel_reads(self) -> tuple[asyncio.Task[object], ...]:
+        """Discard outstanding status checks before closing this connection."""
+        reads: tuple[asyncio.Task[object], ...] = tuple(self.unload_reads.values())
+        if self.queue_read is not None:
+            reads += (self.queue_read,)
+        for read in reads:
+            _ = read.cancel()
+        return reads
+
+    def unload_blocked(self, model_id: str | None) -> bool:
+        return (
+            self.management_lock.locked()
+            or (model_id is not None and model_id in self.pending_model_deletions)
+            or self.has_work(model_id)
         )
+
+    async def check_unload(self, model_id: str | None) -> bool:
+        if model_id is None:
+            return isinstance(self.adapter, MemoryRelease) and await self.adapter.is_idle()
+        management = self.adapter.model_management
+        return management is not None and await management.is_model_loaded(model_id)
 
     async def prepare_model(
         self, job: GenerationJob, config: BackendConfig, notify: Callable[[], Awaitable[None]]
     ) -> None:
-        management = config.model_management
-        if self.adapter.model_management is not None:
-            async with self.management_lock:
-                if management is None or management.automatic_loading:
-                    _ = await self.load_model(job.request.model.model_id, job=job, notify=notify)
-                else:
-                    discovery = await self.adapter.discover_models()
-                    descriptor = next(
-                        (item for item in discovery.models if item.key == job.request.model.model_id),
-                        None,
-                    )
-                    if descriptor is None or not descriptor.is_loaded:
-                        raise BackendError(
-                            BackendErrorCategory.LOAD_FAILURE,
-                            "The selected model is not loaded and automatic loading is disabled.",
-                        )
+        management = self.adapter.model_management
+        if management is None:
+            return
+        model_id = job.request.model.model_id
+        async with self.management_lock:
+            if config.model_management is None or config.model_management.automatic_loading:
+                _ = await self.load_model(model_id, job=job, notify=notify)
+            elif not await management.is_model_loaded(model_id):
+                raise BackendError(
+                    BackendErrorCategory.LOAD_FAILURE,
+                    "The selected model is not loaded and automatic loading is disabled.",
+                )
 
     async def load_model(
         self, model_id: str, *, notify: Callable[[], Awaitable[None]], job: GenerationJob | None = None
@@ -110,10 +134,7 @@ class BackendRuntime:
             raise ValueError("backend does not support model management")
         with self.reserve_model(model_id):
             discovery = await self.adapter.discover_models()
-            descriptor = next(
-                (item for item in discovery.models if item.key == model_id),
-                None,
-            )
+            descriptor = discovery.models_by_id.get(model_id)
             if descriptor is None and idle_before is None:
                 raise ValueError("model is not available")
             if descriptor is not None:
@@ -123,7 +144,7 @@ class BackendRuntime:
     @contextmanager
     def reserve_model(self, model_id: str) -> Generator[None]:
         """Block new submissions until model maintenance and its state updates finish."""
-        if any(job.request.model.model_id == model_id for job in chain(self.queue, self.active.values())):
+        if self.has_work(model_id):
             raise ChatBusy("model has queued or active work")
         if self.changing_model_id is not None:
             raise ChatBusy("model maintenance is already in progress")

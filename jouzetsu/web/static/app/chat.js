@@ -7,7 +7,7 @@ import {
     syncElementAttributes,
 } from './dom.js';
 import { addCsrfToken, liveFormBody, preservePasswordVisibility, randomIdentifier, synchronizeLiveFormProgress } from './forms.js';
-import { synchronizeBackendControls } from './backends.js';
+import { synchronizeBackendControls, synchronizeMemoryActions } from './backends.js';
 import { synchronizeModelPickers } from './model-picker.js';
 import { COMPOSER_MENU_SELECTOR } from './composer.js';
 import { imageForm, imageWorkflow, prepareWorkflowControls, showWorkflowControls } from './workflows.js';
@@ -39,7 +39,14 @@ const stableMarkup = (element) => {
 };
 
 // Most siblings are unchanged during draft refreshes. Avoid cloning their entire subtrees.
-const matchesComposerMarkup = (current, next) => current.isEqualNode(next) || stableMarkup(current) === stableMarkup(next);
+const matchesComposerMarkup = (current, next) => {
+    // Readiness and submission progress belong to the browser for the lifetime of each target.
+    if (current.matches('.jouzetsu-composer-memory-actions')) return next.matches('.jouzetsu-composer-memory-actions');
+    if (current.matches('form[data-live-context]')) {
+        return current.id === next.id && current.dataset.liveContext === next.dataset.liveContext;
+    }
+    return current.isEqualNode(next) || stableMarkup(current) === stableMarkup(next);
+};
 
 const COMPOSER_INPUT_PATH = ['.jouzetsu-composer-form', '.jouzetsu-composer-input-row', '.jouzetsu-message-input'];
 const IMAGE_PICKER_PATH = ['.jouzetsu-composer-menu-options', '[data-image-upload-control]', 'input[type="file"]'];
@@ -73,7 +80,10 @@ const syncImageDialog = (dialog, next, dirty) => {
     dialog.querySelector('[data-generate-image]').disabled = next?.querySelector('[data-generate-image]').disabled ?? true;
     const actions = dialog.querySelector('[data-memory-actions]');
     actions.hidden = !choices;
-    if (!choices) return;
+    if (!choices) {
+        actions.replaceChildren();
+        return;
+    }
     syncRevisions(dialog, next);
     const revision = Number(dialog.dataset.imageDraftRevision);
     const incoming = Number(next.dataset.imageDraftRevision);
@@ -131,7 +141,7 @@ const reconcileComposerMarkup = (current, next, composer, imageDraftDirty, retai
         let existing = parent.firstElementChild;
         for (const child of Array.from(nextParent.children)) {
             if (existing instanceof HTMLDialogElement && existing.hasAttribute('data-image-dialog')
-                && (existing.open || imageDraftDirty
+                && (existing.open || imageDraftDirty || existing.querySelector('form[data-live-saving]')
                     || Number(existing.dataset.imageDraftRevision) > Number(child.dataset.imageDraftRevision))) {
                 const replacement = existing.id === child.id ? child : null;
                 syncImageDialog(existing, replacement, imageDraftDirty);
@@ -831,6 +841,7 @@ export class ChatController {
         this.#composer.restoreHeight();
         this.#composer.autoSizeInput(renderedInput);
         this.#composer.syncPrimary();
+        synchronizeMemoryActions();
         this.#composer.syncStatusElapsedTimer();
     }
 

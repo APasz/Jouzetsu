@@ -92,6 +92,9 @@ class FakeBackend:
     def unload_targets(self, model: ModelDescriptor) -> tuple[str, ...]:
         return model.loaded_instance_ids
 
+    async def is_model_loaded(self, model_id: str) -> bool:
+        return (await self.discover_models()).is_loaded(model_id)
+
     @property
     def model_downloads(self) -> ModelDownloads | None:
         return None

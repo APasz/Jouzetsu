@@ -9,7 +9,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -489,6 +489,7 @@ def test_cancel_only_targets_the_submitted_job_and_does_not_commit(tmp_path: Pat
                 _ = await runtime.generate_image(chat.id, chat.revision + 1, workflow, "prompt")
             job = await runtime.generate_image(chat.id, chat.revision, workflow, "prompt")
             await asyncio.wait_for(polling.wait(), timeout=3)
+            assert not await runtime.can_unload(config.id)
             with pytest.raises(ChatBusy):
                 await runtime.free_memory(config.id, expected_fingerprint=backend_fingerprint(config))
             queued = await state.new_chat()
@@ -829,8 +830,11 @@ def test_queue_fragment_shows_only_active_job_metadata_in_execution_order(tmp_pa
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("disable", [False, True])
-def test_queue_viewers_share_one_read_without_blocking_backend_edits(tmp_path: Path, disable: bool) -> None:
+@pytest.mark.parametrize("event", ["cancel", "disable", "shutdown"])
+@pytest.mark.parametrize("readiness", [False, True])
+def test_viewers_share_one_read_without_blocking_backend_edits(
+    tmp_path: Path, event: Literal["cancel", "disable", "shutdown"], readiness: bool
+) -> None:
     async def exercise() -> None:
         started = asyncio.Event()
         finish = asyncio.Event()
@@ -838,28 +842,33 @@ def test_queue_viewers_share_one_read_without_blocking_backend_edits(tmp_path: P
 
         async def handler(req: web.Request) -> web.Response:
             nonlocal requests
-            assert req.path.endswith("/api/jobs")
+            assert req.path.endswith("/prompt" if readiness else "/api/jobs")
             requests += 1
             started.set()
             await finish.wait()
-            return web.json_response({"jobs": []})
+            return web.json_response({"exec_info": {"queue_remaining": 0}} if readiness else {"jobs": []})
 
         async with _app(tmp_path, handler) as (state, workflow):
             runtime = state.inference
             config = state.config.backends.backend(workflow.backend_id)
-            first = asyncio.create_task(runtime.backend_queue(config.id))
-            second = asyncio.create_task(runtime.backend_queue(config.id))
+            read = runtime.can_unload if readiness else runtime.backend_queue
+            first = asyncio.create_task(read(config.id))
+            second = asyncio.create_task(read(config.id))
             try:
                 await asyncio.wait_for(started.wait(), timeout=3)
-                if disable:
-                    await asyncio.wait_for(runtime.update_backend(replace(config, enabled=False)), timeout=3)
-                    assert await first is None and await second is None
-                else:
+                if event == "cancel":
                     _ = first.cancel()
                     finish.set()
                     with pytest.raises(asyncio.CancelledError):
                         _ = await first
-                    assert await second == ()
+                    assert await second == (True if readiness else ())
+                else:
+                    if event == "disable":
+                        await asyncio.wait_for(runtime.update_backend(replace(config, enabled=False)), timeout=3)
+                    else:
+                        assert await asyncio.wait_for(runtime.shutdown(), timeout=3)
+                    unavailable = False if readiness else None
+                    assert await first is unavailable and await second is unavailable
                 assert requests == 1
             finally:
                 finish.set()
@@ -918,14 +927,17 @@ def test_manual_memory_release_checks_external_queue_and_fingerprint(tmp_path: P
             with pytest.raises(RevisionConflict):
                 await state.inference.free_memory(config.id, expected_fingerprint="stale")
             fingerprint = backend_fingerprint(config)
+            assert not await state.inference.can_unload(config.id)
             with pytest.raises(BackendError, match="active work"):
                 await state.inference.free_memory(config.id, expected_fingerprint=fingerprint)
             assert not releases
             busy = False
+            assert await state.inference.can_unload(config.id)
             chat = await state.new_chat()
             release = asyncio.create_task(state.inference.free_memory(config.id, expected_fingerprint=fingerprint))
             try:
                 await asyncio.wait_for(releasing.wait(), timeout=3)
+                assert not await state.inference.can_unload(config.id)
                 with pytest.raises(BackendError, match="maintenance"):
                     _ = await state.inference.generate_image(chat.id, chat.revision, workflow, "prompt")
                 assert state.inference.job(chat.id) is None

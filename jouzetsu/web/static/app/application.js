@@ -1,5 +1,10 @@
 import { CharacterEditorController } from './character-editor.js';
-import { handleBackendControlChange, synchronizeBackendControls, watchBackendQueue } from './backends.js';
+import {
+    handleBackendControlChange,
+    synchronizeBackendControls,
+    synchronizeMemoryActions,
+    watchBackendQueue,
+} from './backends.js';
 import { ChatController } from './chat.js';
 import { COMPOSER_MENU_SELECTOR, ComposerController, currentComposerDraft } from './composer.js';
 import { DeviceActivityController } from './device-activity.js';
@@ -254,7 +259,7 @@ export const startApplication = () => {
             event.preventDefault();
             return;
         }
-        const confirmation = submitter instanceof HTMLElement ? submitter.dataset.confirm : '';
+        const confirmation = submitter?.dataset.confirm || form.dataset.confirm;
         if (confirmation && !window.confirm(confirmation)) {
             event.preventDefault();
             return;
@@ -357,10 +362,13 @@ export const startApplication = () => {
     document.addEventListener('touchcancel', () => messages.handleTouchCancel());
     document.addEventListener('touchend', (event) => messages.handleTouchEnd(event), { passive: false });
     document.addEventListener('toggle', (event) => {
-        if (event.target instanceof HTMLDetailsElement && event.target.matches(`[data-generation-reasoning], ${COMPOSER_MENU_SELECTOR}`)) {
+        if (!(event.target instanceof HTMLDetailsElement)) return;
+        if (event.target.matches('[data-composer-menu]')) synchronizeMemoryActions();
+        if (event.target.matches(`[data-generation-reasoning], ${COMPOSER_MENU_SELECTOR}`)) {
             composer.scheduleViewportReconciliation();
         }
     }, true);
+    document.addEventListener('visibilitychange', synchronizeMemoryActions);
     document.addEventListener('contextmenu', (event) => messages.handleContextMenu(event));
     window.addEventListener('resize', () => messages.closeContextMenu());
     document.addEventListener('scroll', () => messages.closeContextMenu(), true);
