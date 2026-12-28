@@ -73,6 +73,18 @@ def install_uv() -> Path:
     return uv
 
 
+def preserve_blocked_environment(environment: Path) -> None:
+    """Keep uv from partially deleting an environment with service-owned cache directories."""
+    if not environment.is_dir() or environment.is_symlink():
+        return
+    for directory, _, _ in os.walk(environment):
+        if not os.access(directory, os.W_OK | os.X_OK):
+            backup = Path(tempfile.mkdtemp(prefix="blocked-", dir=PROJECT_ROOT / ".validation"))
+            _ = environment.rename(backup / ".venv")
+            print(f"Cannot write to {directory}. Moved the old environment to {backup}.", flush=True)
+            return
+
+
 def main() -> None:
     if os.geteuid() == 0:
         raise PermissionError("install the application runtime as the deployment administrator, not root")
@@ -80,12 +92,13 @@ def main() -> None:
         raise RuntimeError("the SSD must be mounted at /srv")
     python = pinned_python()
     uv = install_uv()
+    app = PROJECT_ROOT / "app"
+    venv = app / ".venv"
     environment = runtime_environment()
-    for arguments in (
-        [str(uv), "python", "install", python, "--no-bin"],
-        [str(uv), "sync", "--frozen", "--no-dev", "--python", python],
-    ):
-        subprocess.run(arguments, cwd=PROJECT_ROOT / "app", env=environment, check=True)
+    environment["UV_PROJECT_ENVIRONMENT"] = str(venv)
+    subprocess.run([uv, "python", "install", python, "--no-bin"], cwd=app, env=environment, check=True)
+    preserve_blocked_environment(venv)
+    subprocess.run([uv, "sync", "--frozen", "--no-dev", "--python", python], cwd=app, env=environment, check=True)
     print(f"Installed Python {python} and the production packages in uv.lock.", flush=True)
 
 

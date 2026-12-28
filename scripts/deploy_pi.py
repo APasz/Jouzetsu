@@ -269,7 +269,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             "--output",
             "/dev/null",
             "--retry",
-            "10",
+            "30",
             "--retry-connrefused",
             "--retry-delay",
             "1",

@@ -175,7 +175,9 @@ ignored files and any edits you make after the export. It transfers only
 above apply.
 
 Rsync deletes obsolete code. It preserves `.venv/`, `config.json`, `data/`
-and the local `jouzetsu/web/static/icon.svg` override. The examples support
+and the local `jouzetsu/web/static/icon.svg` override. If a directory in
+`.venv/` blocks write access, the installer moves the environment to
+`.validation/blocked-*/` before it builds a new one. The examples support
 the Pi tests. They do not change active workflows.
 
 The helper copies the local deployment settings separately. These settings

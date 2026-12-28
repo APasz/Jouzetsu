@@ -326,6 +326,30 @@ def test_pi_runtime_requires_an_exact_python_pin(tmp_path: Path, monkeypatch: py
     assert install_runtime.pinned_python() == "3.14.11"
 
 
+def test_pi_upgrade_preserves_the_whole_environment_if_a_cache_is_read_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(install_runtime, "PROJECT_ROOT", tmp_path)
+    validation = tmp_path / ".validation"
+    validation.mkdir()
+    venv = tmp_path / "app/.venv"
+    cache = venv / "lib/site-packages/example/__pycache__"
+    cache.mkdir(parents=True)
+    _ = (venv / "pyvenv.cfg").write_text("previous runtime")
+    install_runtime.preserve_blocked_environment(venv)
+    assert venv.is_dir() and not list(validation.iterdir())
+
+    def writable(path: str, mode: int) -> bool:
+        return Path(path) != cache
+
+    monkeypatch.setattr(install_runtime.os, "access", writable)
+    install_runtime.preserve_blocked_environment(venv)
+    assert not venv.exists()
+    (backup,) = validation.iterdir()
+    assert (backup / ".venv" / "pyvenv.cfg").read_text() == "previous runtime"
+    assert (backup / ".venv" / cache.relative_to(venv)).is_dir()
+
+
 @pytest.mark.parametrize("existing", ["stale", "broken", "missing_uvx"])
 def test_pi_bootstrap_refreshes_uv_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing: str) -> None:
     monkeypatch.setattr(install_runtime, "PROJECT_ROOT", tmp_path)
