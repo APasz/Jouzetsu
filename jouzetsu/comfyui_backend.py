@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from typing import Final, Literal, cast, override
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import aiohttp
@@ -32,12 +33,13 @@ from .backend_protocol import (
     BackendError,
     BackendErrorCategory,
     GenerationRequest,
+    ImageOperation,
     ImageProgress,
     ImageResult,
     ModelDiscovery,
     QueueJob,
 )
-from .comfyui_progress import ComfyProgress
+from .comfyui_progress import ComfyProgress, node_operation
 from .comfyui_workflow import Graph, Workflow
 from .image_generation import ImageGeneration, ImageSetting
 from .image_storage import ImageLimits, ImageStorage
@@ -138,9 +140,9 @@ def _workflow_failure(error: object) -> BackendError:
             message = "ComfyUI ran out of memory. Reduce the image size or batch size."
         case {"exception_type": "FileNotFoundError"}:
             message = "ComfyUI could not find a file. Check the models and input files."
-        case {"node_type": "VAEDecode" | "VAEDecodeTiled"}:
+        case {"node_type": str(node)} if node_operation(node) is ImageOperation.DECODING:
             message = "ComfyUI could not decode the image. Check the VAE model."
-        case {"node_type": "KSampler" | "KSamplerAdvanced" | "SamplerCustomAdvanced"}:
+        case {"node_type": str(node)} if node_operation(node) is ImageOperation.SAMPLING:
             message = "Image sampling failed in ComfyUI. Check the server log."
         case _:
             message = "The ComfyUI workflow failed. Check the server log."
@@ -152,6 +154,8 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
 
     def __init__(self, config: BackendConfig, *, images: ImageStorage | None, workflows: Path | None) -> None:
         super().__init__(config.id, HttpTransport(config.base_url, api_key_env=config.api_key_env))
+        base = self._transport.base_url
+        self._api_url = base if urlsplit(base).path.endswith("/api") else f"{base}/api"
         self._images = images
         self._directory = workflows
         self._workflows: dict[str, Workflow] = {}
@@ -163,7 +167,7 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
 
     async def queue_jobs(self) -> tuple[QueueJob, ...]:
         """Request job summaries only. The raw /queue endpoint includes other clients' graphs."""
-        url = f"{self._transport.base_url}/api/jobs?status={','.join(_QUEUE_STATUSES)}"
+        url = f"{self._api_url}/jobs?status={','.join(_QUEUE_STATUSES)}"
         response = await self._transport.json_request("GET", url, timeout=_QUEUE_TIMEOUT_SECONDS)
         assert response is not None
         items = response.get("jobs")
@@ -200,9 +204,7 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
         )
 
     async def is_idle(self) -> bool:
-        queue = await self._transport.json_request(
-            "GET", f"{self._transport.base_url}/prompt", timeout=_QUEUE_TIMEOUT_SECONDS
-        )
+        queue = await self._transport.json_request("GET", f"{self._api_url}/prompt", timeout=_QUEUE_TIMEOUT_SECONDS)
         assert queue is not None
         remaining = nonnegative_integer(json_object(queue.get("exec_info")), "queue_remaining")
         if remaining is None:
@@ -214,14 +216,14 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
             raise BackendError(BackendErrorCategory.OTHER, "ComfyUI has queued or active work. Try again when idle.")
         _ = await self._transport.json_request(
             "POST",
-            f"{self._transport.base_url}/free",
+            f"{self._api_url}/free",
             payload={"free_memory": True, "unload_models": True},
             expect_json=False,
         )
 
     @override
     async def discover_models(self) -> ModelDiscovery:
-        stats = await self._transport.json_request("GET", f"{self._transport.base_url}/system_stats")
+        stats = await self._transport.json_request("GET", f"{self._api_url}/system_stats")
         if stats is None or not isinstance(stats.get("system"), dict):
             raise protocol_error("Expected a ComfyUI server at the configured URL.")
         version = json_object(stats["system"]).get("comfyui_version")
@@ -274,7 +276,7 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
             yield ImageProgress("uploading")
             await self._upload(images, source)
         prompt_id = str(uuid4())
-        progress = ComfyProgress(prompt_id)
+        progress = ComfyProgress(prompt_id, graph)
         async with progress.listen(self._transport):
             self._submitted_workflows[prompt_id] = workflow
             started = time.monotonic()
@@ -316,7 +318,7 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
         session = await self._transport.session()
         try:
             async with session.post(
-                f"{self._transport.base_url}/upload/image",
+                f"{self._api_url}/upload/image",
                 data=form,
                 allow_redirects=False,
                 timeout=aiohttp.ClientTimeout(total=STREAM_IDLE_TIMEOUT, sock_connect=CONNECT_TIMEOUT),
@@ -358,9 +360,8 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
             await asyncio.sleep(_POLL_SECONDS)
 
     async def _execute(self, graph: Graph, progress: ComfyProgress) -> dict[str, object]:
-        base = self._transport.base_url
         prompt_id = progress.prompt_id
-        job_url = f"{base}/api/jobs/{prompt_id}"
+        job_url = f"{self._api_url}/jobs/{prompt_id}"
         payload: dict[str, object] = {"prompt": graph, "prompt_id": prompt_id}
         if progress.client_id:
             payload.update(client_id=progress.client_id, extra_data={"preview_method": "auto"})
@@ -370,7 +371,7 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
                 receipt = await complete_before_cancelling(
                     self._transport.json_request(
                         "POST",
-                        f"{base}/prompt",
+                        f"{self._api_url}/prompt",
                         payload=payload,
                         failure=BackendErrorCategory.INCOMPATIBLE,
                     )
@@ -415,7 +416,7 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
         params = {"filename": output.filename, "subfolder": output.subfolder, "type": output.kind}
         try:
             async with session.get(
-                f"{self._transport.base_url}/view",
+                f"{self._api_url}/view",
                 params=params,
                 allow_redirects=False,
                 timeout=aiohttp.ClientTimeout(total=STREAM_IDLE_TIMEOUT, sock_connect=CONNECT_TIMEOUT),

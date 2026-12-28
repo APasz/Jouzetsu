@@ -14,7 +14,17 @@ from pathlib import Path
 from deploy.configuration import LOCAL_CONFIGURATION, PROJECT_ROOT, load_deployment_settings
 
 SOURCE_ROOT = Path(__file__).resolve().parents[1]
-CODE_PATHS = ("jouzetsu", "scripts", "deploy", "tests", "examples", "pyproject.toml", "uv.lock", "README.md")
+CODE_PATHS = (
+    "jouzetsu",
+    "scripts",
+    "deploy",
+    "tests",
+    "examples",
+    ".python-version",
+    "pyproject.toml",
+    "uv.lock",
+    "README.md",
+)
 
 
 def committed_revision(source: Path) -> str:
@@ -250,6 +260,12 @@ def main(argv: Sequence[str] | None = None) -> None:
             "curl",
             "--fail",
             "--silent",
+            "--show-error",
+            "--location",
+            "--max-redirs",
+            "2",
+            "--max-time",
+            "15",
             "--output",
             "/dev/null",
             "--retry",
@@ -271,7 +287,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             ),
         ],
     )
-    print(f"Deployed commit {commit}; service and HTTP readiness checks passed.")
+    print(f"Deployed commit {commit}. The service is active and the chat page loaded.")
 
 
 if __name__ == "__main__":

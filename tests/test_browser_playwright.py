@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from collections.abc import AsyncGenerator, Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -37,6 +38,7 @@ from jouzetsu.backend_protocol import (
     BackendError,
     BackendErrorCategory,
     GenerationRequest,
+    ImageOperation,
     ImagePreview,
     ImageProgress,
     ImageResult,
@@ -2637,13 +2639,25 @@ def test_image_progress_updates_in_place_and_preview_expires(
 ) -> None:
     backend = _configure_comfyui_backend(browser_server)
     choice = ModelChoice(workflow_key(backend.id, backend.models[0].descriptor.key), "Edit")
-    sample, download, finish = Event(), Event(), Event()
+    sample, decode, tiles, download, finish = Event(), Event(), Event(), Event(), Event()
     result = browser_server.state.images.store(image_bytes(color="green"), "finished.png")
 
     async def stream(_request: GenerationRequest) -> AsyncGenerator[ImageProgress | ImageResult]:
         yield ImageProgress("pending", position=2)
         _ = await asyncio.to_thread(sample.wait, 10)
-        yield ImageProgress("running", sampling=(2, 8), preview=ImagePreview("image/png", image_bytes()))
+        preview = ImagePreview("image/png", image_bytes())
+        yield ImageProgress(
+            "running",
+            operation=ImageOperation.SAMPLING,
+            steps=(2, 8),
+            preview=preview,
+            estimated_end_at=time.monotonic() + 30,
+        )
+        _ = await asyncio.to_thread(decode.wait, 10)
+        decoding = ImageProgress("running", operation=ImageOperation.DECODING, preview=preview)
+        yield decoding
+        _ = await asyncio.to_thread(tiles.wait, 10)
+        yield replace(decoding, steps=(2, 4), estimated_end_at=time.monotonic() + 10)
         _ = await asyncio.to_thread(download.wait, 10)
         yield ImageProgress("downloading")
         _ = await asyncio.to_thread(finish.wait, 10)
@@ -2651,13 +2665,17 @@ def test_image_progress_updates_in_place_and_preview_expires(
 
     monkeypatch.setattr(browser_server.client, "stream", stream)
     with patch("jouzetsu.web.view_models._image_workflows", return_value=(choice,)):
+        browser_page.clock.install()
         _open_chat_page(browser_page)
         dialog, _, _ = _open_image_prompt(browser_page, "Mountain")
         dialog.get_by_role("button", name="Generate", exact=True).click()
         status = browser_page.get_by_test_id("composer-action-status")
         try:
             expect(status).to_contain_text("ComfyUI #2")
+            eta = status.locator("[data-image-eta-seconds]")
+            expect(eta).to_have_count(0)
             sample.set()
+            expect(status).to_contain_text("Sampling")
             expect(status).to_contain_text("Step 2/8")
             expect(status.get_by_role("progressbar", name="Image sampling progress")).to_have_attribute(
                 "aria-valuenow", "25.000"
@@ -2665,12 +2683,35 @@ def test_image_progress_updates_in_place_and_preview_expires(
             preview = browser_page.get_by_role("img", name="Generation preview")
             expect(preview).to_be_visible()
             browser_page.wait_for_function("() => document.querySelector('[data-image-preview]')?.naturalWidth > 0")
+            expect(eta).to_be_visible()
+            seconds = eta.locator("span")
+            initial = int(seconds.inner_text())
+            browser_page.clock.fast_forward(2000)
+            assert 0 < int(seconds.inner_text()) < initial
+            decode.set()
+            expect(status).to_contain_text("Decoding")
+            expect(status).not_to_contain_text("Step")
+            expect(eta).to_have_count(0)
+            expect(status.get_by_role("progressbar")).to_have_count(0)
+            expect(preview).to_be_visible()
+            tiles.set()
+            expect(status).to_contain_text("Step 2/4")
+            expect(status.get_by_role("progressbar", name="Image decoding progress")).to_have_attribute(
+                "aria-valuenow", "50.000"
+            )
+            expect(eta).to_be_visible()
+            assert 0 < int(seconds.inner_text()) <= 10
+            browser_page.clock.fast_forward(12000)
+            expect(eta).to_be_hidden()
             download.set()
             expect(status).to_contain_text("Downloading")
+            expect(eta).to_have_count(0)
             expect(browser_page.locator("[data-image-preview]")).to_be_hidden()
             expect(browser_page.locator("[data-image-preview][src]")).to_have_count(0)
         finally:
             sample.set()
+            decode.set()
+            tiles.set()
             download.set()
             finish.set()
         expect(browser_page.get_by_alt_text("finished.png")).to_be_visible()

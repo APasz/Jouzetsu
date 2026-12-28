@@ -73,12 +73,14 @@ python3 -m deploy.install_runtime
 sudo env PYTHONDONTWRITEBYTECODE=1 python3 -m deploy.setup_pi
 ```
 
-Remove the temporary bootstrap directory after successful installation. The
-runtime installer verifies the uv release checksum and installs Python 3.14.4
-plus `uv sync --frozen --no-dev`. Everything is native aarch64 and remains under
-the project root. The service executes Python directly and does not resolve or
-download packages at boot. Runtime installation runs unprivileged; account,
-firewall and systemd installation require `sudo`.
+After installation, remove the temporary bootstrap directory. The installer
+checks the local uv version and verifies each download against its checksum.
+It installs the Python release in `.python-version` and runs
+`uv sync --frozen --no-dev`. The ARM runtime stays under the project root.
+The service starts Python directly. It downloads no packages at boot.
+
+Run the runtime installer as the deployment administrator. Use `sudo`
+only for the account, firewall and systemd setup.
 
 ## Browser approval and inference
 
@@ -166,18 +168,18 @@ password prompt remains. Empty or multiline files stop a
 normal deployment before contacting the Pi. Dry runs and `--sync-only` do not read
 the password file. SSH continues to use key authentication.
 
-The helper exports the selected Git commit into a temporary local directory and
-transfers that snapshot. Ignored files and edits made after the export cannot
-become part of the deployed code. The Pi is updated directly as before.
+The helper copies a snapshot of the selected commit to `app/`. It excludes
+ignored files and any edits you make after the export. It transfers only
+`jouzetsu/`, `scripts/`, `deploy/`, `tests/`, `examples/`, `.python-version`,
+`pyproject.toml`, `uv.lock` and `README.md`. The private path exclusions
+above apply.
 
-Only `jouzetsu/`, `scripts/`, `deploy/`, `tests/`, `examples/`, `pyproject.toml`, `uv.lock` and
-`README.md` are transferred into `app/`, with the private-path exclusions above.
-Rsync deletes obsolete code while protecting `.venv/`, `config.json`, `data/` and
-the local `jouzetsu/web/static/icon.svg` override.
-The committed examples are fixtures for the Pi test suite and do not install
-active workflows. Production mutable files reside outside that transfer root. The separately
-transferred local deployment settings contain machine identifiers, not application
-credentials. A dry run neither stops services nor copies settings or changes files.
+Rsync deletes obsolete code. It preserves `.venv/`, `config.json`, `data/`
+and the local `jouzetsu/web/static/icon.svg` override. The examples support
+the Pi tests. They do not change active workflows.
+
+The helper copies the local deployment settings separately. These settings
+identify the host and network. A dry run leaves files and services unchanged.
 
 To include the desktop's trusted ComfyUI workflows in a deployment, use
 
@@ -197,23 +199,19 @@ symlinks, samples, model weights and chat data stay out of the transfer.
 Check the local workflow list before deployment. These files are outside Git
 and the recorded commit covers the application code only.
 
-After installation, restart and HTTP readiness succeed, the helper atomically
-writes `/srv/projects/jouzetsu/deployment.json` with `commit` (the full object ID)
-and `deployed_at` (UTC). Inspect it over SSH:
+The helper restarts the service and opens `/chats`. It follows any redirect.
+After the page loads, it updates `/srv/projects/jouzetsu/deployment.json`
+in one atomic write. The file contains `commit` (the full ID) and
+`deployed_at` (UTC). Use SSH to check the file.
 
 ```sh
 ssh app-host.example 'cat /srv/projects/jouzetsu/deployment.json'
 ```
 
-Dry runs and initial `--sync-only` transfers do not write this record. Failed
-transfer, installation or readiness checks leave the previous record unchanged.
-It describes the last successfully completed deployment; a failed update
-can leave partially updated code requiring manual attention. Existing installations
-gain the record after their next successful normal deployment.
-
-An update stops at the first failed transfer/install/check. Inspect the error and
-logs, correct it and rerun deployment. There is no automated rollback.
-Keep independent backups of irreplaceable data.
+Dry runs, `--sync-only` transfers and failed updates leave the record unchanged.
+If a step fails, the update stops. Some files can already contain new code.
+The helper does not restore the previous version. Check the logs, correct
+the error and run the deployment again. Keep separate backups of your data.
 
 ## Network boundary and Tailscale
 
@@ -242,7 +240,7 @@ export UV_CACHE_DIR=/srv/projects/jouzetsu/.cache/uv
 export UV_PYTHON_INSTALL_DIR=/srv/projects/jouzetsu/.tools/python
 export UV_PROJECT_ENVIRONMENT=/srv/projects/jouzetsu/.validation/.venv
 export TMPDIR=/srv/projects/jouzetsu/tmp
-/srv/projects/jouzetsu/.tools/bin/uv sync --frozen --group dev --python 3.14.4
+/srv/projects/jouzetsu/.tools/bin/uv sync --frozen --group dev
 /srv/projects/jouzetsu/.validation/.venv/bin/pytest -q -m 'not browser'
 ```
 

@@ -342,6 +342,14 @@ export class ComposerController {
             '[data-composer-status-overall-elapsed]',
             now,
         );
+        const eta = status.querySelector('[data-image-eta-seconds]');
+        if (trackingStage && eta instanceof HTMLElement && !eta.hidden) {
+            const elapsed = (now - Number(status.dataset.composerStatusStageElapsedUpdatedAt)) / 1000;
+            const remaining = Math.ceil(Number(eta.dataset.imageEtaSeconds) - elapsed);
+            eta.hidden = remaining <= 0;
+            const value = eta.querySelector('[data-image-eta-value]');
+            if (!eta.hidden && value && value.textContent !== String(remaining)) value.textContent = String(remaining);
+        }
         return trackingStage || trackingOverall;
     }
 
@@ -352,7 +360,8 @@ export class ComposerController {
         const updatedAt = Number.parseFloat(status.dataset[updatedAtKey] || '');
         const baseline = Number.isFinite(updatedAt) ? updatedAt : now;
         if (!Number.isFinite(updatedAt)) status.dataset[updatedAtKey] = String(baseline);
-        elapsed.textContent = formatElapsed(baseSeconds + (now - baseline) / 1000);
+        const text = formatElapsed(baseSeconds + (now - baseline) / 1000);
+        if (elapsed.textContent !== text) elapsed.textContent = text;
         return true;
     }
 
@@ -360,7 +369,11 @@ export class ComposerController {
         const currentText = currentStatus.querySelector(selector);
         const nextText = nextStatus.querySelector(selector);
         if (!(currentText instanceof HTMLElement) || !(nextText instanceof HTMLElement)) return false;
-        currentText.textContent = nextText.textContent;
+        if (nextText.childElementCount) {
+            currentText.replaceChildren(...nextText.childNodes);
+        } else if (currentText.childElementCount || currentText.textContent !== nextText.textContent) {
+            currentText.textContent = nextText.textContent;
+        }
         return true;
     }
 
@@ -412,7 +425,6 @@ export class ComposerController {
         currentTimer.hidden = false;
         currentStatus.dataset[secondsKey] = String(nextElapsedSeconds);
         currentStatus.dataset[updatedAtKey] = String(performance.now());
-        currentElapsed.textContent = formatElapsed(nextElapsedSeconds);
         return true;
     }
 }

@@ -23,8 +23,9 @@ from web_support import csrf_headers, noop, transport
 from jouzetsu.backend_codec import backend_fingerprint
 from jouzetsu.backend_http import HttpTransport, json_object
 from jouzetsu.backend_models import BackendConfig, BackendConfiguration, BackendKind, ModelRef
-from jouzetsu.backend_protocol import BackendError, BackendErrorCategory
+from jouzetsu.backend_protocol import BackendError, BackendErrorCategory, ImageOperation, ImageProgress
 from jouzetsu.comfyui_backend import Workflow
+from jouzetsu.comfyui_progress import ComfyProgress
 from jouzetsu.config import ConfigStore
 from jouzetsu.image_storage import ImageLimits
 from jouzetsu.inference import ChatBusy, GenerationJob, GenerationMode, JobPhase, RevisionConflict
@@ -81,10 +82,12 @@ async def _app(
     *,
     websocket: Callable[[web.Request], Awaitable[web.WebSocketResponse]] | None = None,
     graph: str | None = None,
+    api_base: bool = False,
 ) -> AsyncGenerator[tuple[AppState, ModelRef]]:
     async def route(req: web.Request) -> web.StreamResponse:
-        if req.path.endswith("/ws"):
+        if req.path == ("/v1/api/ws" if api_base else "/v1/ws"):
             return await websocket(req) if websocket else web.Response(status=404)
+        assert req.path.startswith("/v1/api/") and not req.path.startswith("/v1/api/api/")
         if req.path.endswith("/system_stats"):
             return web.json_response({"system": {"comfyui_version": "0.50.0"}})
         if handler is None:
@@ -97,7 +100,7 @@ async def _app(
         config.paths.comfyui_directory.mkdir()
         _ = (config.paths.comfyui_directory / f"{_WORKFLOW}.json").write_text(_graph() if graph is None else graph)
         chat = backend()
-        image = BackendConfig.create(BackendKind.COMFYUI, "Studio", url)
+        image = BackendConfig.create(BackendKind.COMFYUI, "Studio", f"{url}/api/" if api_base else url)
         config.backends = BackendConfiguration((chat, image), chat.id)
         store.save(config)
         state = AppState(config, ChatStorage(config.chats_file), config_store=store)
@@ -497,7 +500,7 @@ def test_cancel_only_targets_the_submitted_job_and_does_not_commit(tmp_path: Pat
             await runtime.cancel(queued.id)
             await runtime.cancel(chat.id)
             assert second.phase is job.phase is JobPhase.CANCELLED
-            assert paths == ["/v1/prompt", paths[1], f"{paths[1]}/cancel"] and paths[1].startswith("/v1/api/jobs/")
+            assert paths == ["/v1/api/prompt", paths[1], f"{paths[1]}/cancel"] and paths[1].startswith("/v1/api/jobs/")
             assert not chat.messages and not queued.messages
 
     asyncio.run(exercise())
@@ -614,7 +617,7 @@ def test_status_timeouts_retry_the_same_job_and_reset_after_a_successful_read(tm
             assert job.phase is JobPhase.FINISHED and len(chat.messages) == 1
             base = state.config.backends.backend(workflow.backend_id).base_url
             assert [call.args for call in request.call_args_list] == [
-                ("POST", f"{base}/prompt"),
+                ("POST", f"{base}/api/prompt"),
                 *[("GET", f"{base}/api/jobs/job")] * 6,
             ]
 
@@ -675,7 +678,7 @@ def test_image_http_errors_explain_the_operation_without_server_body(
     message = asyncio.run(_image_failure(tmp_path, handler))
     assert reason in message and f"HTTP {status}" in message
     if not accepted and status == 400:
-        assert calls == ["/v1/prompt"]
+        assert calls == ["/v1/api/prompt"]
 
 
 @pytest.mark.parametrize(
@@ -684,6 +687,8 @@ def test_image_http_errors_explain_the_operation_without_server_body(
         ("torch.OutOfMemoryError", "KSampler", "ran out of memory"),
         ("FileNotFoundError", "VAELoader", "could not find a file"),
         ("RuntimeError", "VAEDecode", "decode the image"),
+        ("RuntimeError", "VAEDecodeTiled", "decode the image"),
+        ("RuntimeError", "SamplerCustom", "Image sampling failed"),
         ("RuntimeError", "KSampler", "Image sampling failed"),
         ("SECRET", "SECRET", "workflow failed"),
     ],
@@ -1117,10 +1122,91 @@ def test_slow_queue_lookup_does_not_block_job_completion(tmp_path: Path) -> None
     asyncio.run(exercise())
 
 
-def test_live_progress_is_job_scoped_and_http_completion_survives_socket_loss(tmp_path: Path) -> None:
+def test_image_eta_uses_distinct_steps_from_the_current_node_only() -> None:
+    progress = ComfyProgress("job", {key: {"class_type": "KSampler", "inputs": {}} for key in ("a", "b")})
+
+    def sample(now: float, step: int, total: int = 10, node: str = "a") -> float | None:
+        data = {"prompt_id": "job", "node": node, "value": step, "max": total}
+        progress.update({"type": "progress", "data": data}, now=now)
+        latest = progress.latest
+        assert latest and latest.steps == (step, total) and latest.operation is ImageOperation.SAMPLING
+        return latest.estimated_end_at
+
+    assert sample(0, 0) is None
+    assert sample(100, 1) is None
+    assert sample(102, 2) == 118
+    assert sample(103, 2) == 118
+    assert sample(105, 6) == 109
+    assert sample(106, 7, node="b") is None
+    assert sample(110, 8, node="b") == 118
+    assert sample(115, 1, node="b") is None
+    assert sample(117, 2, total=5, node="b") is None
+    assert sample(118, 3, total=5, node="b") == 120
+    assert sample(120, 5, total=5, node="b") is None
+
+
+def test_executing_resets_the_stage_before_steps_arrive() -> None:
+    progress = ComfyProgress(
+        "job",
+        {
+            "a": {"class_type": "VAEDecodeTiled", "inputs": {}},
+            "b": {"class_type": "ImageUpscaleWithModel", "inputs": {}},
+        },
+    )
+
+    def report(now: int, kind: str, **data: object) -> ImageProgress:
+        progress.update({"type": kind, "data": {"prompt_id": "job", **data}}, now=now)
+        assert progress.latest
+        return progress.latest
+
+    decoding = report(0, "executing", node="a")
+    assert decoding.operation is ImageOperation.DECODING
+    assert report(2, "progress", value=1, max=4).estimated_end_at is None
+    estimate = report(4, "progress", node="a", value=2, max=4)
+    assert estimate.estimated_end_at == 8 and estimate.stage_started_at == 0
+    assert report(5, "executing", node="a") is estimate
+    assert report(5, "executing", prompt_id="other", node="b") is estimate
+    assert report(5, "progress", node="a", value=True, max=4) is estimate
+    with pytest.raises(ValueError, match="step progress"):
+        _ = report(5, "progress", node="a", value=5, max=4)
+    assert progress.latest is estimate
+    upscaling = report(6, "executing", node="b:1", display_node="b")
+    assert upscaling.operation is ImageOperation.UPSCALING
+    assert upscaling.steps is upscaling.estimated_end_at is None
+    assert upscaling.stage_started_at == 6
+    assert report(7, "progress", node="a", value=3, max=4) is upscaling
+    assert report(8, "progress", node="b:1", value=2, max=4).estimated_end_at is None
+    next_estimate = report(9, "progress", node="b:1", value=3, max=4)
+    assert next_estimate.operation is ImageOperation.UPSCALING and next_estimate.estimated_end_at == 10
+    reset = report(10, "progress", node="b:1", value=1, max=8)
+    assert reset.operation is ImageOperation.UPSCALING and reset.estimated_end_at is None
+    assert reset.stage_started_at == 10
+    done = report(11, "executing", node=None)
+    assert done.operation is done.steps is done.estimated_end_at is None
+    assert report(12, "progress", node="b:1", value=2, max=8) is done
+    assert report(13, "progress", value=2, max=8) is done
+
+
+def test_image_eta_requires_a_finite_estimate_and_incomplete_step() -> None:
+    progress = ImageProgress("running", operation=ImageOperation.DECODING, stage_started_at=1)
+    for steps in (None, (0, 4), (4, 4)):
+        with pytest.raises(ValueError, match="image estimate"):
+            _ = replace(progress, steps=steps, estimated_end_at=5)
+    for end in (float("inf"), float("nan"), 0):
+        with pytest.raises(ValueError, match="image estimate"):
+            _ = replace(progress, steps=(2, 4), estimated_end_at=end)
+    with pytest.raises(ValueError, match="require an operation"):
+        _ = ImageProgress("running", steps=(2, 4))
+    with pytest.raises(ValueError, match="stage start time"):
+        _ = ImageProgress("running", stage_started_at=float("nan"))
+
+
+@pytest.mark.parametrize("api_base", [False, True])
+def test_live_progress_is_job_scoped_and_http_completion_survives_socket_loss(tmp_path: Path, api_base: bool) -> None:
     async def exercise() -> None:
         socket_ready = asyncio.Event()
         progress_ready = asyncio.Event()
+        disconnect = asyncio.Event()
         finish = asyncio.Event()
         prompt_id = ""
         client_id = ""
@@ -1132,9 +1218,11 @@ def test_live_progress_is_job_scoped_and_http_completion_survives_socket_loss(tm
             ws = web.WebSocketResponse()
             _ = await ws.prepare(req)
             flags = json_object(cast(object, await ws.receive_json()))
-            assert flags["data"] == {"supports_preview_metadata": True}
+            assert flags["data"] == {"supports_preview_metadata": True, "jouzetsu_batch_preview": True}
             socket_ready.set()
             await progress_ready.wait()
+            await ws.send_json({"type": "executing", "data": {"prompt_id": prompt_id, "node": "1"}})
+            await ws.send_json({"type": "progress", "data": {"prompt_id": prompt_id, "value": 1, "max": 8}})
             for job_id, media_type, frame in (
                 ("unrelated", "image/png", image_bytes()),
                 (prompt_id, "image/jpeg", image_bytes(format="JPEG")[:-10]),
@@ -1144,6 +1232,7 @@ def test_live_progress_is_job_scoped_and_http_completion_survives_socket_loss(tm
                 await ws.send_bytes(struct.pack(">II", 4, len(metadata)) + metadata + frame)
                 await ws.send_json({"type": "progress", "data": {"prompt_id": job_id, "value": 2, "max": 8}})
             await ws.send_json({"type": "progress", "data": {"prompt_id": "unrelated", "value": 7, "max": 8}})
+            await disconnect.wait()
             _ = await ws.close()
             return ws
 
@@ -1171,19 +1260,29 @@ def test_live_progress_is_job_scoped_and_http_completion_survives_socket_loss(tm
             await finish.wait()
             return _completed(req)
 
-        async with _app(tmp_path, handler, websocket=socket) as (state, workflow):
+        async with _app(tmp_path, handler, websocket=socket, api_base=api_base) as (state, workflow):
             chat = await state.new_chat()
             app = WebApplication(state.config, state, on_startup=noop, on_shutdown=noop)
             try:
                 with patch("jouzetsu.comfyui_backend._POLL_SECONDS", 0.01):
                     job = await state.inference.generate_image(chat.id, chat.revision, workflow, "test")
+
+                    async def wait_for_preview(*, with_eta: bool) -> None:
+                        while True:
+                            progress = job.image_progress
+                            if progress and progress.preview and (progress.estimated_end_at is not None) == with_eta:
+                                return
+                            await asyncio.sleep(0.01)
+
                     async with asyncio.timeout(3):
                         while "ComfyUI #2" not in chat_view(state, chat.id).runtime_status.detail:
                             await asyncio.sleep(0.01)
                         progress_ready.set()
-                        while not (job.image_progress and job.image_progress.preview and job.image_progress.sampling):
-                            await asyncio.sleep(0.01)
+                        await wait_for_preview(with_eta=True)
+                        disconnect.set()
+                        await wait_for_preview(with_eta=False)
                     view = chat_view(state, chat.id)
+                    assert view.image_progress and view.image_progress.operation is ImageOperation.PROCESSING
                     assert view.runtime_status.progress == 0.25
                     assert "Step 2/8" in repr(render_chat_live_fragment(view))
                     assert view.image_preview_url and view.image_preview_url in repr(render_chat_fragment(view))
@@ -1198,6 +1297,7 @@ def test_live_progress_is_job_scoped_and_http_completion_survives_socket_loss(tm
                     assert len(chat.messages) == 1 and len(chat.messages[0].images) == 1
             finally:
                 progress_ready.set()
+                disconnect.set()
                 finish.set()
                 app.close_event_streams()
 

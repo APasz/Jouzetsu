@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -11,7 +12,7 @@ from typing import Final, Literal
 from urllib.parse import urlencode
 
 from ...backend_models import BackendConfig, BackendConfiguration, GenerationProfile
-from ...backend_protocol import BackendError, ModelAvailability
+from ...backend_protocol import BackendError, ImageOperation, ImageProgress, ModelAvailability
 from ...config import GenerationSettings, MessageActionStyle, StarterPrompt
 from ...image_generation import SEED_PARAMETER
 from ...markdown import render_markdown
@@ -81,6 +82,7 @@ class ChatView:
     message_action_style: MessageActionStyle
     image_workflows: tuple[ModelChoice, ...] = ()
     image_preview_url: str | None = None
+    image_progress: ImageProgress | None = None
     generating_title: bool = False
     generation_block_reason: str = ""
     history_generation_block_reason: str = ""
@@ -204,13 +206,16 @@ def _render_composer_status_content(status: _ComposerStatus, view: ChatView) -> 
     """Render stable state, detail, and timer columns for live updates."""
 
     show_availability = not view.generating and status.state is not _ComposerStatusState.EDITING
+    image = view.image_progress if status.state is _ComposerStatusState.GENERATING else None
+    operation = image.operation if image else None
     return (
         Span(
-            Span(status.state.value, data_composer_status_state="true"),
+            Span(operation.value if operation else status.state.value, data_composer_status_state="true"),
             render_model_availability(view.model_availability) if show_availability else None,
             cls="jouzetsu-composer-status-state",
         ),
         Span(
+            _render_image_eta(image.estimated_end_at) if image else None,
             status.detail,
             cls="jouzetsu-composer-status-detail",
             data_composer_status_detail="true",
@@ -222,9 +227,21 @@ def _render_composer_status_content(status: _ComposerStatus, view: ChatView) -> 
             aria_live="off",
             data_composer_status_timers="true",
         ),
-        _render_composer_status_load_progress(
-            status.load_progress, sampling=status.state is _ComposerStatusState.GENERATING
-        ),
+        _render_composer_status_load_progress(status.load_progress, operation=operation),
+    )
+
+
+def _render_image_eta(ends_at: float | None) -> HTML | None:
+    """Send a relative countdown so viewers need no clock synchronisation with the server."""
+    if ends_at is None or (remaining := ends_at - time.monotonic()) <= 0:
+        return None
+    return Span(
+        "ETA ",
+        Span(str(math.ceil(remaining)), data_image_eta_value="true"),
+        "s · ",
+        data_image_eta_seconds=f"{remaining:.3f}",
+        title="Estimated time left in this stage",
+        aria_live="off",
     )
 
 
@@ -243,12 +260,13 @@ def _render_composer_status_timer(
             **{elapsed_marker: "true"},
         ),
         cls="jouzetsu-composer-status-timer",
+        title="Time in this stage" if timer == "stage" else "Total time",
         hidden=elapsed_seconds is None,
         **{timer_marker: "true"},
     )
 
 
-def _render_composer_status_load_progress(progress: float | None, *, sampling: bool) -> HTML:
+def _render_composer_status_load_progress(progress: float | None, *, operation: ImageOperation | None) -> HTML:
     """Render a subtle, accessible load meter when numerical progress is available."""
 
     percent: float | None = _progress_percent(progress)
@@ -263,11 +281,13 @@ def _render_composer_status_load_progress(progress: float | None, *, sampling: b
         hidden=percent is None,
         role="progressbar",
         aria_live="off",
-        aria_label="Image sampling progress" if sampling else "Model loading progress",
+        aria_label=f"Image {operation.value.lower()} progress" if operation else "Model loading progress",
         aria_valuemin="0",
         aria_valuemax="100",
         aria_valuenow=percent_text,
-        aria_valuetext=(f"{round(percent):d}% {'sampled' if sampling else 'loaded'}" if percent is not None else None),
+        aria_valuetext=(
+            f"{round(percent):d}% {'complete' if operation else 'loaded'}" if percent is not None else None
+        ),
         data_composer_status_progress="true",
         data_composer_status_load_progress=percent_text,
     )

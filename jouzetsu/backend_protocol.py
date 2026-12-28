@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+import time
 from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -276,26 +278,55 @@ class ImagePreview:
     data: bytes = field(repr=False)
 
 
+class ImageOperation(Enum):
+    """Work reported within a running image job."""
+
+    PREPARING = "Preparing"
+    LOADING = "Loading"
+    ENCODING = "Encoding"
+    SAMPLING = "Sampling"
+    DECODING = "Decoding"
+    RESIZING = "Resizing"
+    UPSCALING = "Upscaling"
+    SAVING = "Saving"
+    PROCESSING = "Processing"
+
+
 @dataclass(frozen=True, slots=True)
 class ImageProgress:
-    """Only queued jobs have a position and only running jobs have sampler output."""
+    """A job snapshot with monotonic timestamps for the current stage only."""
 
     stage: Literal["uploading", "pending", "running", "downloading"]
     position: int | None = None
-    sampling: tuple[int, int] | None = None
+    operation: ImageOperation | None = None
+    steps: tuple[int, int] | None = None
     preview: ImagePreview | None = None
+    stage_started_at: float = field(default_factory=time.monotonic)
+    estimated_end_at: float | None = None
 
     def __post_init__(self) -> None:
+        if type(self.stage_started_at) not in (int, float) or not math.isfinite(self.stage_started_at):
+            raise ValueError("invalid image stage start time")
         if self.position is not None and (
             self.stage != "pending" or type(self.position) is not int or self.position < 1
         ):
             raise ValueError("invalid image queue position")
-        if self.stage != "running" and (self.sampling is not None or self.preview is not None):
-            raise ValueError("image sampling requires a running job")
-        if self.sampling is not None:
-            step, total = self.sampling
+        if self.stage != "running" and (self.operation is not None or self.preview is not None):
+            raise ValueError("image operations and previews require a running job")
+        if self.steps is not None:
+            step, total = self.steps
+            if self.operation is None:
+                raise ValueError("image steps require an operation")
             if type(step) is not int or type(total) is not int or total <= 0 or not 0 <= step <= total:
-                raise ValueError("invalid image sampling progress")
+                raise ValueError("invalid image step progress")
+        if self.estimated_end_at is not None and (
+            self.steps is None
+            or not 0 < self.steps[0] < self.steps[1]
+            or type(self.estimated_end_at) not in (int, float)
+            or not math.isfinite(self.estimated_end_at)
+            or self.estimated_end_at <= self.stage_started_at
+        ):
+            raise ValueError("an image estimate requires an unfinished step and a finite end time after the start")
 
 
 @dataclass(frozen=True, slots=True)

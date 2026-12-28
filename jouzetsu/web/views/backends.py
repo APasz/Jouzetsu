@@ -406,7 +406,7 @@ def _backend_panel(state: AppState, backend: BackendConfig) -> HTML:
         else None,
         _model_download_controls(state, backend, fingerprint=fingerprint),
         H3(f"{'Workflows' if image_backend else 'Models'} · {len(backend.models)}", cls="jouzetsu-section-title"),
-        P("Add ComfyUI API JSON files to data/comfyui/ with {{prompt}} as a text input, then refresh workflows.")
+        P("Save ComfyUI API JSON files in data/comfyui/. Use {{prompt}} as a text input. Select Refresh workflows.")
         if image_backend
         else None,
         Div(

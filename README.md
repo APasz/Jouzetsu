@@ -170,14 +170,16 @@ Regeneration requires the workflow to be available and use `{{seed}}`.
 It runs the currently installed graph. Older images without recorded
 settings use its defaults.
 
-To configure another installation, start a [ComfyUI server](https://github.com/Comfy-Org/ComfyUI)
-and follow these steps. Jouzetsu was tested with ComfyUI v0.50.0 and uses
-its client-supplied prompt IDs and per-job status and cancellation endpoints.
+#### Connect to ComfyUI
 
-1. In **Backends → + New Backend**, choose **ComfyUI (images)** and enter
-   the server root, usually `http://127.0.0.1:8188`. The address is relative
-   to the Jouzetsu host. An optional API key uses the same environment
-   variable setting as other backends.
+Start [ComfyUI](https://github.com/Comfy-Org/ComfyUI). Jouzetsu supports
+ComfyUI 0.50.0 and uses a separate ID for each job.
+
+1. Select **Backends → + New Backend → ComfyUI (images)**.
+   Enter the server address as seen from the Jouzetsu host.
+   For a local server, use `http://127.0.0.1:8188`. The `/api` suffix is optional.
+   If the server requires an API key, enter the name of the environment variable
+   that contains the key.
 2. Put trusted ComfyUI **API format** JSON graphs in `data/comfyui/` under
    the Jouzetsu application home. Each filename without `.json` names a
    workflow. The [FLUX.2 Klein 4B example](examples/comfyui/FLUX.2%20Klein%204B.json)
@@ -206,16 +208,41 @@ a timed-out status check twice before requesting cancellation. A successful
 check resets the retry count. Retries share the original 30-minute deadline
 and never resubmit the workflow.
 
-Open **Backends → ComfyUI → ComfyUI queue** to see running and pending jobs
-from all clients in execution order. The list refreshes while open and shows
-job IDs, submission times and workflow names for jobs Jouzetsu is tracking.
-Jobs still waiting locally in Jouzetsu appear once submitted to ComfyUI.
-The chat status distinguishes the local queue from the server queue. Positions
-start at one, and the server count includes running jobs. During sampling,
-the status shows the current step and elapsed time. A live preview appears
-when the sampler sends a tagged preview. Jouzetsu requests automatic previews
-over ComfyUI's `/ws` connection. If unavailable, job status checks continue
-over HTTP. Previews are transient and never become chat attachments.
+#### Check job progress
+
+Open **Backends → ComfyUI → ComfyUI queue** to see all active server jobs
+in execution order. The list updates automatically. It shows job IDs,
+submission times and workflow names when available.
+
+The chat shows **Local** before Jouzetsu submits a queued job.
+**ComfyUI** shows the position in the server queue. Both queues start at 1.
+The server count includes running jobs.
+
+- The stage label shows the current operation, such as **Sampling**,
+  **Decoding** or **Upscaling**. Other nodes can show **Processing**.
+- The first timer shows the time in this stage. The second shows total time.
+- **ETA** shows the estimated time left in this stage. Jouzetsu needs two
+  completed steps to calculate it. The estimate resets when the node or
+  total step count changes, or when the counter restarts.
+
+Jouzetsu receives progress and previews over the ComfyUI WebSocket.
+If the connection stops, the ETA disappears. Jouzetsu continues to check
+the job over HTTP. Only the final images become chat attachments.
+
+#### Preview a batch
+
+ComfyUI 0.50.0 normally previews the first image only. To see the whole batch
+in one grid, install the extension on the ComfyUI server.
+
+1. Copy [jouzetsu_batch_preview.py](deploy/comfyui/jouzetsu_batch_preview.py)
+   to `ComfyUI/custom_nodes/`.
+2. Wait until the queue is empty and all jobs have finished.
+3. Restart ComfyUI.
+
+The grid fits the server's preview size. It applies only to Jouzetsu's
+automatic RGB previews. Each output image stays separate.
+
+#### Stop a job or release memory
 
 **Stop** cancels just the selected job. Open **Message actions (+)** to
 release memory without sending your draft.

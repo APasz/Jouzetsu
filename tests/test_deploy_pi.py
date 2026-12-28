@@ -4,12 +4,16 @@ import shlex
 import stat
 import subprocess
 import sys
+import tarfile
+from hashlib import sha256
+from io import BytesIO
 from ipaddress import IPv4Network
 from pathlib import Path
 from typing import Literal
 
 import pytest
 
+from deploy import install_runtime
 from deploy.configuration import DeploymentSettings
 from scripts import deploy_pi
 from scripts.deploy_pi import (
@@ -250,7 +254,9 @@ def test_success_records_the_captured_commit_only_after_readiness(
 ) -> None:
     commit = committed_revision(repository)
     deploy_pi.main([])
-    assert simulated_deployment[-2][0] == "curl"
+    readiness = simulated_deployment[-2]
+    assert readiness[0] == "curl" and readiness[-1].endswith("/chats")
+    assert {"--fail", "--location", "--max-redirs", "--max-time"} <= set(readiness)
     assert "deploy.record_deployment" in simulated_deployment[-1][-1]
     assert simulated_deployment[-1][-1].endswith(commit)
 
@@ -309,6 +315,49 @@ def test_readiness_failure_never_records_a_successful_deployment(
     assert not any("deploy.record_deployment" in command[-1] for command in simulated_deployment)
 
 
+def test_pi_runtime_requires_an_exact_python_pin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(install_runtime, "PROJECT_ROOT", tmp_path)
+    pin = tmp_path / "app/.python-version"
+    pin.parent.mkdir()
+    _ = pin.write_text("3.14\n")
+    with pytest.raises(ValueError, match="exact Python release"):
+        _ = install_runtime.pinned_python()
+    _ = pin.write_text("3.14.11\n")
+    assert install_runtime.pinned_python() == "3.14.11"
+
+
+@pytest.mark.parametrize("existing", ["stale", "broken", "missing_uvx"])
+def test_pi_bootstrap_refreshes_uv_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing: str) -> None:
+    monkeypatch.setattr(install_runtime, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(install_runtime.platform, "machine", lambda: "aarch64")
+    uv = tmp_path / ".tools/bin/uv"
+    uv.parent.mkdir(parents=True)
+    executable = f"#!/bin/sh\necho 'uv {install_runtime.UV_VERSION} (aarch64-unknown-linux-gnu)'\n".encode()
+    if existing == "missing_uvx":
+        _ = uv.write_bytes(executable)
+    else:
+        _ = uv.write_text("#!/bin/sh\necho 'uv 0.0.1'\n" if existing == "stale" else "broken")
+        uv.with_name("uvx").hardlink_to(uv)
+    uv.chmod(0o750)
+    archive = BytesIO()
+    with tarfile.open(fileobj=archive, mode="w:gz") as package:
+        for name in ("uv", "uvx"):
+            entry = tarfile.TarInfo(f"uv-aarch64-unknown-linux-gnu/{name}")
+            entry.size = len(executable)
+            package.addfile(entry, BytesIO(executable))
+    data = archive.getvalue()
+    responses = iter((sha256(data).hexdigest().encode(), data))
+
+    def download(url: str, *, timeout: int) -> BytesIO:
+        assert f"/{install_runtime.UV_VERSION}/" in url
+        return BytesIO(next(responses))
+
+    monkeypatch.setattr(install_runtime, "urlopen", download)
+    assert install_runtime.install_uv() == uv
+    assert uv.read_bytes() == uv.with_name("uvx").read_bytes() == executable
+    assert install_runtime.install_uv() == uv
+
+
 def test_deployment_updates_only_code_and_preserves_runtime_files(tmp_path: Path) -> None:
     source = tmp_path / "source"
     target = tmp_path / "target"
@@ -316,6 +365,8 @@ def test_deployment_updates_only_code_and_preserves_runtime_files(tmp_path: Path
         for directory in ("jouzetsu", ".venv", "data", "private", "deploy/private"):
             (root / directory).mkdir(parents=True)
     _ = (source / "jouzetsu" / "app.py").write_text("new code")
+    pin = (deploy_pi.SOURCE_ROOT / ".python-version").read_text()
+    _ = (source / ".python-version").write_text(pin)
     example = Path("examples/comfyui/Sketch.json")
     (source / example.parent).mkdir(parents=True)
     _ = (source / example).write_text("example")
@@ -344,6 +395,7 @@ def test_deployment_updates_only_code_and_preserves_runtime_files(tmp_path: Path
     subprocess.run(rsync_arguments(source, str(target)), check=True, capture_output=True)
 
     assert (target / "jouzetsu" / "app.py").read_text() == "new code"
+    assert (target / ".python-version").read_text() == pin
     assert (target / example).read_text() == "example"
     assert not (target / "jouzetsu" / "obsolete.py").exists()
     assert not (target / "private" / "secret.txt").exists()

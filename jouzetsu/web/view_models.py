@@ -46,20 +46,28 @@ def _image_workflows(state: AppState) -> tuple[ModelChoice, ...]:
 def _image_status(state: AppState, job: GenerationJob) -> RuntimeStatus:
     status = job.status
     detail = job.model_name
+    if job.cancelled:
+        return status
     if job.phase is JobPhase.QUEUED and (position := state.inference.queue_position(job)):
         detail = f"Local #{position} · {detail}"
+    phase = status.phase
+    started_at = status.phase_started_at
+    fraction = None
     if progress := job.image_progress:
-        if progress.stage == "pending" and not job.cancelled:
+        started_at = progress.stage_started_at
+        if progress.stage == "pending":
             position_text = f" #{progress.position}" if progress.position else ""
-            return replace(status, phase=RuntimePhase.QUEUED, detail=f"ComfyUI{position_text} · {detail}")
-        if progress.stage == "uploading":
+            phase = RuntimePhase.QUEUED
+            detail = f"ComfyUI{position_text} · {detail}"
+        elif progress.stage == "uploading":
             detail = f"Uploading · {detail}"
         elif progress.stage == "downloading":
             detail = f"Downloading · {detail}"
-        elif progress.sampling:
-            step, total = progress.sampling
-            return replace(status, progress=step / total, detail=f"Step {step}/{total} · {detail}")
-    return replace(status, detail=detail)
+        elif progress.steps:
+            step, total = progress.steps
+            fraction = step / total
+            detail = f"Step {step}/{total} · {detail}"
+    return replace(status, phase=phase, phase_started_at=started_at, progress=fraction, detail=detail)
 
 
 def chat_view(state: AppState, chat_id: str, *, live: bool = False) -> ChatView:
@@ -72,13 +80,15 @@ def chat_view(state: AppState, chat_id: str, *, live: bool = False) -> ChatView:
     status = session.runtime_status
     error = session.latest_error
     preview_url = None
+    image_progress = None
     if error is not None and status.phase in (RuntimePhase.ERROR, RuntimePhase.OFFLINE):
         status = replace(status, detail=str(error).partition(". ")[0])
     elif job is not None and job.mode is GenerationMode.IMAGE and error is None:
         status = _image_status(state, job)
         # Reserve the preview slot only for image jobs, including between frames.
         preview_url = ""
-        if job.image_progress and job.image_progress.preview:
+        image_progress = job.image_progress
+        if image_progress and image_progress.preview:
             preview_url = f"/chats/{chat_id}/image-preview/{job.id}?v={job.preview_revision}"
     selected = session.chat.inference.selected_backend_id
     streaming = live and session.is_generating
@@ -116,6 +126,7 @@ def chat_view(state: AppState, chat_id: str, *, live: bool = False) -> ChatView:
         chat=session.chat,
         image_workflows=() if live else _image_workflows(state),
         image_preview_url=preview_url,
+        image_progress=image_progress,
         generating=session.is_generating,
         generating_title=job is not None and job.mode.is_title,
         runtime_status=status,
