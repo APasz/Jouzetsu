@@ -179,10 +179,11 @@ def _literal_target(graph: Graph, node_id: str, name: str) -> _Target | None:
     return None
 
 
-def _compile_controls(graph: Graph) -> tuple[Bindings, tuple[WorkflowParameter, ...]]:
+def _compile_workflow(graph: Graph) -> Workflow:
     """Resolve shared inputs once and strip local control definitions from the API graph."""
     bindings: Bindings = {}
     targets: dict[_Target, list[_Range]] = {}
+    batch_targets: set[_Target] = set()
     overrides: dict[_Target, dict[str, object] | None] = {}
     scalers: dict[_Target, str | None] = {}
     placeholders: set[str] = set()
@@ -212,6 +213,8 @@ def _compile_controls(graph: Graph) -> tuple[Bindings, tuple[WorkflowParameter, 
         for name, preset in _COMMON.get(node["class_type"], {}).items():
             if target := _literal_target(graph, node_id, name):
                 targets.setdefault(target, []).append(preset)
+                if preset.is_batch_size:
+                    batch_targets.add(target)
         for name, options in controls.items():
             if name not in inputs or name in bindings.get(node_id, {}):
                 raise ValueError("custom controls require an existing literal input")
@@ -251,7 +254,16 @@ def _compile_controls(graph: Graph) -> tuple[Bindings, tuple[WorkflowParameter, 
         parameters.append(SEED_PARAMETER)
     if len({parameter.key for parameter in parameters}) != len(parameters):
         raise ValueError("ambiguous workflow parameter names")
-    return bindings, tuple(parameters)
+    # A hidden or shared input can still determine the batch without having its own stepper.
+    batch_keys: set[str] = set()
+    fixed_batch_size = 1
+    for node_id, name in batch_targets:
+        key = bindings.get(node_id, {}).get(name)
+        if key is not None:
+            batch_keys.add(key)
+        elif type(value := graph[node_id]["inputs"][name]) is int:
+            fixed_batch_size = max(fixed_batch_size, value)
+    return Workflow(graph, bindings, tuple(parameters), frozenset(batch_keys), fixed_batch_size)
 
 
 def _finite_float(token: str) -> float:
@@ -268,9 +280,11 @@ class Workflow:
     graph: Graph
     bindings: Bindings
     parameters: tuple[WorkflowParameter, ...]
+    _batch_keys: frozenset[str]
+    _fixed_batch_size: int
 
-    @classmethod
-    def load(cls, path: Path) -> Workflow:
+    @staticmethod
+    def load(path: Path) -> Workflow:
         try:
             validate_model_id(path.stem)
             graph = json_object(
@@ -288,7 +302,7 @@ class Workflow:
                     raise ValueError("missing node class")
                 _ = json_object(node.get("inputs"))
             validated = cast(Graph, graph)
-            return cls(validated, *_compile_controls(validated))
+            return _compile_workflow(validated)
         except (OSError, ValueError, TypeError, BackendError, RecursionError) as exc:
             raise BackendError(
                 BackendErrorCategory.INCOMPATIBLE,
@@ -315,6 +329,16 @@ class Workflow:
         if supplied:
             raise ValueError("The workflow no longer accepts these settings. Review the controls in Generate image.")
         return settings
+
+    def batch_size(self, settings: tuple[ImageSetting, ...]) -> int:
+        """Reserve the largest known batch without assuming independent branches multiply."""
+        size = self._fixed_batch_size
+        if not self._batch_keys:
+            return size
+        for key, _, value in settings:
+            if key in self._batch_keys and type(value) is int:
+                size = max(size, value)
+        return size
 
     def bind_settings(self, prompt: str, settings: tuple[ImageSetting, ...], *, source_name: str | None) -> Graph:
         """Bind resolved values to this captured workflow once the source filename is known."""

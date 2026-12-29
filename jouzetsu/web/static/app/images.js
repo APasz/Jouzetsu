@@ -120,16 +120,31 @@ export class ImageController {
         }
     }
 
+    /** @param {HTMLElement} current @param {Element} next */
+    retainMessageState(current, next) {
+        if (current.querySelector('.jouzetsu-image-prompt[open]')) {
+            next.querySelector('.jouzetsu-image-prompt')?.setAttribute('open', '');
+        }
+        const incoming = next.querySelector('[data-image-preview]');
+        if (!(incoming instanceof HTMLImageElement) || !incoming.dataset.imagePreview) return;
+        // A full refresh must respect the same in-flight request as a progress update.
+        const preview = this.syncPreview(incoming.dataset.imagePreview, incoming.getAttribute('src') ?? undefined);
+        if (!preview) return;
+        incoming.hidden = preview.hidden;
+        const loading = preview.getAttribute('src');
+        if (loading) incoming.setAttribute('src', loading);
+    }
+
     /**
      * @param {string} jobId
      * @param {string | undefined} url
-     * @returns {boolean} Whether the frame belongs to the rendered job.
+     * @returns {HTMLImageElement | null} The rendered preview for this job, if present.
      */
     syncPreview(jobId, url) {
         const preview = byId('generation-preview');
-        if (!(preview instanceof HTMLImageElement) || preview.dataset.imagePreview !== jobId) return false;
+        if (!(preview instanceof HTMLImageElement) || preview.dataset.imagePreview !== jobId) return null;
         queuedPreviews.delete(preview);
-        if (preview.getAttribute('src') === (url ?? null)) return true;
+        if (preview.getAttribute('src') === (url ?? null)) return preview;
         if (!url) {
             preview.hidden = true;
             preview.removeAttribute('src');
@@ -139,7 +154,7 @@ export class ImageController {
             // Replacing an in-flight request at every step can starve slow connections.
             queuedPreviews.set(preview, url);
         }
-        return true;
+        return preview;
     }
 
     async flush() {

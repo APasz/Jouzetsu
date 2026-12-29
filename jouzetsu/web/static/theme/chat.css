@@ -90,6 +90,10 @@
     scrollbar-width: thin;
 }
 
+#message-list {
+    container-type: size;
+}
+
 .jouzetsu-messages {
     display: flex;
     flex-direction: column;
@@ -300,11 +304,11 @@
     align-self: flex-end;
 }
 
-.jouzetsu-image-grid:not(:has(> a + a)) {
+.jouzetsu-image-grid[data-image-count="1"] {
     max-width: min(var(--jouzetsu-image-tile-width), 50dvh);
 }
 
-.jouzetsu-image-grid:has(> a:nth-of-type(2):last-child) {
+.jouzetsu-image-grid[data-image-count="2"] {
     max-width: calc(2 * var(--jouzetsu-image-tile-width));
 }
 
@@ -337,25 +341,29 @@
     object-fit: cover;
 }
 
-/* A live frame can contain an entire ComfyUI batch. */
+/* Keep the whole ComfyUI frame in view even when the reserved grid is several screens tall. */
 .jouzetsu-image-grid [data-image-preview] {
+    position: sticky;
+    inset-block: 6px;
+    max-height: 75cqh;
     object-fit: contain;
 }
 
-/* Preserve the saved batch's grid dimensions while a replacement frame is visible. */
-.jouzetsu-generation-tile:not(:only-child) {
+/* The live frame spans the grid without changing the reserved tile positions. */
+.jouzetsu-generation-tile {
     position: absolute;
     inset: 0;
     height: 100%;
     aspect-ratio: auto;
+    overflow: clip;
 }
 
-.jouzetsu-generation-tile:has(img:not([hidden])) ~ a {
+.jouzetsu-generation-tile:has(img:not([hidden])) ~ * {
     visibility: hidden;
+    content-visibility: hidden;
 }
 
-.jouzetsu-generation-tile:has(img[hidden]):not(:only-child),
-[data-image-preview]:not([hidden]) + .jouzetsu-streaming-pending {
+.jouzetsu-generation-tile:has(img[hidden]) {
     display: none;
 }
 

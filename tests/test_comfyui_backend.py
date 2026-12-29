@@ -46,10 +46,13 @@ _WORKFLOW = "Sketch: ink"
 _OUTPUT = {"filename": "test #1.png", "type": "temp", "subfolder": "my folder"}
 
 
-def _graph(steps: int = 4) -> str:
+def _graph(steps: int = 4, *, batch_size: int | None = None) -> str:
     inputs = {"text": "{{prompt}}", "seed": "{{seed}}", "steps": steps}
     meta = {"jouzetsu": {"steps": {"min": 1, "max": 64}}}
-    return json.dumps({"1": {"class_type": "Example", "inputs": inputs, "_meta": meta}})
+    graph: dict[str, object] = {"1": {"class_type": "Example", "inputs": inputs, "_meta": meta}}
+    if batch_size is not None:
+        graph["2"] = {"class_type": "EmptyLatentImage", "inputs": {"batch_size": batch_size}}
+    return json.dumps(graph)
 
 
 async def _submission(req: web.Request) -> dict[str, object]:
@@ -245,7 +248,9 @@ def test_linked_batch_and_steps_apply_both_limits_in_either_order(tmp_path: Path
         "text": {"class_type": "CLIPTextEncode", "inputs": {"text": "{{prompt}}"}},
     }
     _ = path.write_text(json.dumps(graph))
-    (shared,) = Workflow.load(path).parameters
+    workflow = Workflow.load(path)
+    (shared,) = workflow.parameters
+    assert workflow.batch_size(workflow.resolve((("count.value", "3"),), has_source=False)) == 3
     _ = path.write_text(json.dumps(dict(reversed(graph.items()))))
     assert Workflow.load(path).parameters == (shared,)
     limit = ImageLimits().max_images_per_message
@@ -269,8 +274,28 @@ def test_batch_control_follows_the_node_binding_even_with_custom_labels(tmp_path
         },
     }
     _ = path.write_text(json.dumps(graph))
-    batch, other = Workflow.load(path).parameters
+    workflow = Workflow.load(path)
+    batch, other = workflow.parameters
     assert batch.is_batch_size and not other.is_batch_size and not batch.shares_control_with(other)
+    settings = workflow.resolve(((batch.key, "3"), (other.key, "5")), has_source=False)
+    assert workflow.batch_size(settings) == 3
+
+
+def test_batch_preview_includes_fixed_inputs_and_uses_the_largest_batch(tmp_path: Path) -> None:
+    path = tmp_path / "branches.json"
+    graph = {
+        "fixed": {
+            "class_type": "EmptyLatentImage",
+            "inputs": {"batch_size": 4},
+            "_meta": {"jouzetsu": {"batch_size": False}},
+        },
+        "variable": {"class_type": "RepeatLatentBatch", "inputs": {"amount": 2}},
+        "text": {"class_type": "CLIPTextEncode", "inputs": {"text": "{{prompt}}"}},
+    }
+    _ = path.write_text(json.dumps(graph))
+    workflow = Workflow.load(path)
+    assert workflow.batch_size(workflow.resolve((), has_source=False)) == 4
+    assert workflow.batch_size(workflow.resolve((("variable.amount", "6"),), has_source=False)) == 6
 
 
 def test_source_scaler_recognises_explicit_megapixels_by_node_and_preserves_its_step(tmp_path: Path) -> None:
@@ -659,19 +684,26 @@ def test_queued_image_uses_submitted_workflow_after_refresh(tmp_path: Path) -> N
             await finish.wait()
             return _completed(req)
 
-        async with _app(tmp_path, handler) as (state, workflow):
+        async with _app(tmp_path, handler, graph=_graph(batch_size=2)) as (state, workflow):
             runtime = state.inference
+            state.images.limits = ImageLimits(max_images_per_message=3)
             chats = [await state.new_chat() for _ in range(3)]
             first = await runtime.generate_image(chats[0].id, chats[0].revision, workflow, "first")
             try:
                 await asyncio.wait_for(running.wait(), timeout=3)
-                queued = await runtime.generate_image(chats[1].id, chats[1].revision, workflow, "second")
+                # Preview sizing must not require a second inventory lookup during a refresh.
+                with patch.object(runtime, "discovery", return_value=None):
+                    queued = await runtime.generate_image(
+                        chats[1].id, chats[1].revision, workflow, "second", (("2.batch_size", "5.0"),)
+                    )
                 path = state.config.paths.comfyui_directory / f"{_WORKFLOW}.json"
                 _ = path.write_text(_graph(8))
                 await runtime.refresh_backend(workflow.backend_id)
                 latest = await runtime.generate_image(chats[2].id, chats[2].revision, workflow, "third")
                 _ = path.rename(path.with_name("renamed.json"))
                 await runtime.refresh_backend(workflow.backend_id)
+                assert [chat_view(state, item.id).image_batch_size for item in chats] == [2, 3, 1]
+                assert queued.request.image_inputs == (("2.batch_size", "5.0"),)
                 chat = await state.new_chat()
                 assert [item.label for item in chat_view(state, chat.id).image_workflows] == ["Studio / renamed"]
                 with pytest.raises(BackendError, match="unavailable"):

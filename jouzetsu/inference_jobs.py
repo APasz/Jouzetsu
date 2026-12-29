@@ -80,6 +80,7 @@ class GenerationJob:
     done: asyncio.Event = field(default_factory=asyncio.Event, init=False)
     ready: ModelReady | None = field(default=None, init=False)
     prepared_stream: AsyncGenerator[BackendEvent] | None = field(default=None, init=False, repr=False)
+    image_batch_size: int = field(default=1, init=False)
     image_progress: ImageProgress | None = field(default=None, init=False)
     preview_revision: int = field(default=0, init=False)
     image_output: ImageResult | None = field(default=None, init=False)

@@ -42,20 +42,6 @@ const skipRemovingMessages = (element) => {
     return element;
 };
 
-/** @param {HTMLElement} current @param {Element} next */
-const retainImageMessageState = (current, next) => {
-    if (current.querySelector('.jouzetsu-image-prompt[open]')) {
-        next.querySelector('.jouzetsu-image-prompt')?.setAttribute('open', '');
-    }
-    // The browser reveals a frame after decoding. Preserve it across unrelated full refreshes.
-    const incoming = next.querySelector('[data-image-preview][src]');
-    if (!(incoming instanceof HTMLImageElement)) return;
-    const preview = current.querySelector('[data-image-preview]');
-    if (preview instanceof HTMLImageElement && preview.getAttribute('src') === incoming.getAttribute('src')) {
-        incoming.hidden = preview.hidden;
-    }
-};
-
 /** @param {HTMLElement} current @param {HTMLElement} next */
 const hasOlderDraft = (current, next) => Number(next.dataset.draftRevision) < Number(current.dataset.draftRevision);
 
@@ -987,7 +973,7 @@ export class ChatController {
             if (existing) {
                 // A new revision alone should not replace a message or reload its images.
                 syncRevisions(existing, nextChild);
-                if (sameChat && existing.dataset.generatedImage) retainImageMessageState(existing, nextChild);
+                if (sameChat && existing.dataset.generatedImage) this.#images.retainMessageState(existing, nextChild);
                 if (existing.isEqualNode(nextChild)) message = existing;
                 else {
                     existing.replaceWith(nextChild);

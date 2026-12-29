@@ -45,8 +45,11 @@ from jouzetsu.backend_protocol import (
     ImagePreview,
     ImageProgress,
     ImageResult,
+    ModelDiscovery,
     ModelDownloads,
+    PreparedImage,
 )
+from jouzetsu.comfyui_workflow import Workflow
 from jouzetsu.config import (
     CONTINUE_PROMPT_CONTENT,
     ConfigStore,
@@ -57,6 +60,7 @@ from jouzetsu.config import (
 )
 from jouzetsu.huggingface import parse_huggingface_model
 from jouzetsu.image_generation import NEGATIVE_KEY, SEED_PARAMETER, SOURCE_PARAMETER, ImageGeneration, WorkflowParameter
+from jouzetsu.image_storage import ImageLimits
 from jouzetsu.model_downloads import (
     DownloadPhase,
     DownloadProgress,
@@ -2573,8 +2577,6 @@ def test_free_vram_targets_the_selected_workflow_without_submitting_the_prompt(
 def test_free_vram_preserves_pending_image_draft_retry(
     browser_page: Page, browser_server: BrowserServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from jouzetsu.backend_protocol import ModelDiscovery
-
     page = browser_page
     backend, _, _ = _configure_memory_release(browser_server, monkeypatch)
     discovery = ModelDiscovery(True, browser_server.client.descriptors)
@@ -2743,18 +2745,25 @@ def image_stream(browser_server: BrowserServer, monkeypatch: pytest.MonkeyPatch)
     """Let browser assertions drive image progress without timing the backend's steps."""
     backend = _configure_comfyui_backend(browser_server)
     model = ModelRef(backend.id, backend.models[0].descriptor.key)
-    choice = ModelChoice(workflow_key(model.backend_id, model.model_id), "Edit", workflow_parameters=(SEED_PARAMETER,))
+    workflow = Workflow.load(Path(__file__).parents[1] / "examples" / "comfyui" / "FLUX.2 Klein 4B.json")
+    discovery = ModelDiscovery(
+        True, (backend.models[0].descriptor,), workflow_parameters={model.model_id: workflow.parameters}
+    )
     events: SimpleQueue[ImageProgress | ImageResult | None] = SimpleQueue()
 
-    async def stream(_request: GenerationRequest) -> AsyncGenerator[ImageProgress | ImageResult]:
+    async def stream() -> AsyncGenerator[ImageProgress | ImageResult]:
         yield ImageProgress("pending", position=2)
         while (event := await asyncio.to_thread(events.get)) is not None:
             yield event
             if isinstance(event, ImageResult):
                 return
 
-    monkeypatch.setattr(browser_server.client, "stream", stream)
-    with patch("jouzetsu.web.view_models._image_workflows", return_value=(choice,)):
+    def prepare_image(request: GenerationRequest) -> PreparedImage:
+        settings = workflow.resolve(request.image_inputs, has_source=False)
+        return PreparedImage(stream(), workflow.batch_size(settings))
+
+    monkeypatch.setattr(browser_server.client, "prepare_image", prepare_image, raising=False)
+    with patch.object(browser_server.state.inference, "discovery", return_value=discovery):
         try:
             yield model, events.put
         finally:
@@ -2845,6 +2854,38 @@ def test_image_progress_updates_in_place_and_preview_expires(
     expect(preview).to_have_count(0)
 
 
+@pytest.mark.parametrize(("width", "count"), [(960, 2), (390, 3), (390, ImageLimits().max_images_per_message)])
+def test_pending_image_batch_matches_the_finished_grid(
+    browser_page: Page, browser_server: BrowserServer, image_stream: ImageStream, width: int, count: int
+) -> None:
+    page = browser_page
+    page.set_viewport_size({"width": width, "height": 844})
+    _, emit = image_stream
+    _open_chat_page(page)
+    dialog, _, _ = _open_image_prompt(page, "Mountain")
+    dialog.get_by_role("spinbutton", name="Batch size").fill(str(count))
+    dialog.get_by_role("button", name="Generate", exact=True).click()
+    gallery = page.get_by_test_id("message-list").get_by_test_id("image-gallery")
+    pending = gallery.locator("div:has([data-streaming-pending]):visible")
+    expect(pending).to_have_count(count)
+    expect(gallery.get_by_role("status")).to_have_count(1)
+    tiles = [tile.bounding_box() for tile in pending.all()]
+    bounds = gallery.bounding_box()
+    emit(ImageProgress("running", preview=ImagePreview("image/png", image_bytes())))
+    expect(gallery.get_by_role("img", name="Generation preview")).to_be_in_viewport(ratio=1)
+    expect(pending).to_have_count(0)
+    assert gallery.bounding_box() == bounds
+    emit(ImageProgress("downloading"))
+    expect(pending).to_have_count(count)
+    results = tuple(
+        browser_server.state.images.store(image_bytes(color=f"#{index:06x}"), f"{index}.png") for index in range(count)
+    )
+    emit(ImageResult(results, ImageGeneration((), 1.0)))
+    saved = gallery.get_by_role("link")
+    expect(saved).to_have_count(count)
+    assert [link.bounding_box() for link in saved.all()] == tiles
+
+
 def test_slow_preview_loads_skip_obsolete_frames_and_expire_on_download(
     browser_page: Page, image_stream: ImageStream
 ) -> None:
@@ -2852,6 +2893,7 @@ def test_slow_preview_loads_skip_obsolete_frames_and_expire_on_download(
     page = browser_page
     pending: list[Route] = []
     page.route("**/image-preview/**", lambda route: pending.append(route))
+    _expose_event_source(page)
     _open_chat_page(page)
     dialog, _, _ = _open_image_prompt(page, "Mountain")
     dialog.get_by_role("button", name="Generate", exact=True).click()
@@ -2861,6 +2903,7 @@ def test_slow_preview_loads_skip_obsolete_frames_and_expire_on_download(
     for step in range(1, 4):
         emit(ImageProgress("running", operation=ImageOperation.SAMPLING, steps=(step, 4), preview=replace(preview)))
         expect(status).to_contain_text(f"Step {step}/4")
+    _refresh_chat_from_event(page)
     assert len(pending) == 1
     with page.expect_request("**/image-preview/**"):
         pending[0].fulfill(content_type=preview.media_type, body=preview.data)
@@ -5789,7 +5832,6 @@ def test_remote_model_deletion_preserves_unsaved_edits_until_the_dialog_closes(
 
 def _configure_loaded_model(browser_server: BrowserServer, monkeypatch: pytest.MonkeyPatch) -> BackendConfig:
     from jouzetsu.backend_models import BackendKind, ModelManagementSettings
-    from jouzetsu.backend_protocol import ModelDiscovery
 
     state = browser_server.state
     backend = state.config.backends.backends[0]

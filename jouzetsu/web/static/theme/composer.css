@@ -324,7 +324,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 6px;
-    min-height: 32px;
+    min-height: 38px;
     padding: 6px 0 0;
 }
 
@@ -336,7 +336,6 @@
 
 .jouzetsu-composer-footer:not(.jouzetsu-generation-strip) {
     position: relative;
-    min-height: 38px;
 }
 
 .jouzetsu-composer-footer:not(.jouzetsu-generation-strip)

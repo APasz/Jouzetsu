@@ -36,6 +36,7 @@ from .backend_protocol import (
     BackendErrorCategory,
     BackendHealth,
     BackendReachability,
+    ImagePreparation,
     ImageProgress,
     ImageResult,
     InferenceBackend,
@@ -742,7 +743,12 @@ class InferenceRuntime:
             if runtime.discovery_error is not None:
                 raise runtime.discovery_error.detached()
             # Capture the selected workflow now. Iteration and HTTP start only after dispatch.
-            job.prepared_stream = runtime.adapter.stream(job.request)
+            if isinstance(runtime.adapter, ImagePreparation):
+                prepared = runtime.adapter.prepare_image(job.request)
+                job.prepared_stream = prepared.stream
+                job.image_batch_size = min(prepared.batch_size, self._images.limits.max_images_per_message)
+            else:
+                job.prepared_stream = runtime.adapter.stream(job.request)
         self.registry.get(job.chat_id).accept(job)
         runtime.queue.append(job)
         self._activity.set()

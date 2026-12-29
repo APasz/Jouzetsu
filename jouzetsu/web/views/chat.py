@@ -83,6 +83,7 @@ class ChatView:
     message_action_style: MessageActionStyle
     image_workflows: tuple[ModelChoice, ...] = ()
     image_job_id: str | None = None
+    image_batch_size: int = 1
     image_preview_url: str | None = None
     image_progress: ImageProgress | None = None
     generating_title: bool = False
@@ -1142,7 +1143,12 @@ def render_message(view: ChatView, messages: list[Message], index: int, *, editi
 
     return Article(
         Div(
-            render_message_gallery(message.images, job_id=image_job_id, preview_url=view.image_preview_url)
+            render_message_gallery(
+                message.images,
+                job_id=image_job_id,
+                batch_size=view.image_batch_size,
+                preview_url=view.image_preview_url,
+            )
             if message.images or image_job_id is not None
             else None,
             None if image_message else body,

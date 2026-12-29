@@ -38,6 +38,7 @@ from .backend_protocol import (
     ImageProgress,
     ImageResult,
     ModelDiscovery,
+    PreparedImage,
     QueueJob,
 )
 from .comfyui_progress import ComfyProgress, node_operation
@@ -249,6 +250,9 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
         return discovery
 
     def stream(self, request: GenerationRequest) -> AsyncGenerator[ImageProgress | ImageResult]:
+        return self.prepare_image(request).stream
+
+    def prepare_image(self, request: GenerationRequest) -> PreparedImage:
         """Capture the current graph without starting or mutating the remote queue."""
         request.validate_backend(self.id)
         if self._images is None:
@@ -260,7 +264,7 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
         if len(request.messages) != 1 or message.role != "user" or message.images or not message.content.strip():
             raise BackendError(BackendErrorCategory.INCOMPATIBLE, "ComfyUI requires one explicit text prompt.")
         settings = workflow.resolve(request.image_inputs, has_source=request.image_source is not None)
-        return self._generate(request, workflow, settings, self._images)
+        return PreparedImage(self._generate(request, workflow, settings, self._images), workflow.batch_size(settings))
 
     async def _generate(
         self,

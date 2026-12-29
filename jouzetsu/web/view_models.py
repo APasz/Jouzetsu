@@ -125,6 +125,7 @@ def chat_view(state: AppState, chat_id: str, *, live: bool = False) -> ChatView:
         chat=session.chat,
         image_workflows=() if live else _image_workflows(state),
         image_job_id=image_job.id if image_job and not image_job.preview.is_generated_image else None,
+        image_batch_size=image_job.image_batch_size if image_job else 1,
         image_preview_url=preview_url,
         image_progress=image_progress,
         generating=session.is_generating,

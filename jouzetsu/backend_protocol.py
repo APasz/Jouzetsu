@@ -348,6 +348,25 @@ class ImageResult:
 type BackendEvent = ChatStreamEvent | ImageProgress | ImageResult
 
 
+@dataclass(frozen=True, slots=True)
+class PreparedImage:
+    """Lazy image generation and the size of its pending gallery."""
+
+    stream: AsyncGenerator[ImageProgress | ImageResult]
+    batch_size: int
+
+    def __post_init__(self) -> None:
+        if type(self.batch_size) is not int or self.batch_size < 1:
+            raise ValueError("image batch size must be a positive integer")
+
+
+@runtime_checkable
+class ImagePreparation(Protocol):
+    """Capture a lazy stream and its estimated image count from the same workflow."""
+
+    def prepare_image(self, request: GenerationRequest) -> PreparedImage: ...
+
+
 class InferenceBackend(Protocol):
     @property
     def id(self) -> BackendId: ...

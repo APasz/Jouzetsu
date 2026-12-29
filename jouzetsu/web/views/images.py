@@ -714,9 +714,17 @@ def _image_link(image: ImageAttachment, *, in_message: bool) -> HTML:
 
 
 def render_message_gallery(
-    images: tuple[ImageAttachment, ...], *, job_id: str | None = None, preview_url: str | None = None
+    images: tuple[ImageAttachment, ...],
+    *,
+    job_id: str | None = None,
+    batch_size: int = 1,
+    preview_url: str | None = None,
 ) -> HTML:
-    """Reserve a square tile for the live frame or show the saved attachment links."""
+    """Keep the saved or pending grid in place underneath a single live frame."""
+    tiles = [_image_link(image, in_message=True) for image in images]
+    if job_id is not None and not tiles:
+        pending = render_streaming_pending()
+        tiles = [Div(pending, aria_hidden="true" if index else None) for index in range(batch_size)]
     return Div(
         Div(
             Img(
@@ -726,13 +734,13 @@ def render_message_gallery(
                 id="generation-preview",
                 data_image_preview=job_id,
             ),
-            None if images else render_streaming_pending(),
             cls="jouzetsu-generation-tile",
         )
         if job_id is not None
         else None,
-        *(_image_link(image, in_message=True) for image in images),
+        *tiles,
         cls="jouzetsu-image-grid",
+        data_image_count=len(tiles),
         data_testid="image-gallery",
     )
 
