@@ -109,9 +109,9 @@ Jouzetsu's local files.
 Initial limits allow 32 images per message, 64 MiB per image, 512 MiB per
 upload, and 100 million pixels per image. The upload policy is centralised
 in `ImageLimits` for future settings.
-Chat documents use schema version 8, including backend profiles, generation
-attribution, image settings and sources, independent transcript and draft revisions,
-and submission receipts.
+Chat documents use schema version 10, including backend profiles, generation
+attribution, image settings, sources, crops and ratio locks, independent
+transcript and draft revisions, and submission receipts.
 Current chat and character documents reject unknown fields and incorrect JSON
 types, including nested messages, images, and profile fields. Historical chat
 versions and unversioned characters pass through explicit migrations before
@@ -142,14 +142,32 @@ model or without a chat backend.
 The dialog saves your selected workflow, prompt and settings with the chat
 across devices, even if you close it without generating. Without a draft,
 it starts with the chat's most recent generated image and a random seed.
-If the workflow is unavailable, your prompt stays editable. **Reset settings**
-restores the workflow defaults, including the negative prompt, and keeps the
-main prompt and source image.
+If the workflow is unavailable, your prompt stays editable. Expand **Negative
+prompt** to edit what to avoid, or **Sampling** for the workflow's other
+settings. The batch buttons follow the workflow's limits. **Reset settings**
+restores the workflow defaults, including the negative prompt, and centres
+the frame at the default output shape. It keeps the main prompt and source.
 
-**Aspect ratio** adjusts both dimensions to keep roughly the same pixel count,
-rounded to the workflow's allowed sizes. **Swap width and height** changes
-orientation. Both shortcuts appear when the workflow exposes a single pair
-of dimensions. You can still enter exact sizes.
+**Resolution** groups width and height when the workflow exposes a single
+pair. Type pixels directly or paste a size like `1920 × 1080` into either
+field. Jouzetsu rounds to the nearest allowed value when you leave a field.
+Clearing an unfinished edit restores the previous size. The draft saves
+the corrected pixels even while you're typing.
+
+- Pick a shape from the shortcut buttons or open the ratio list for more
+  shapes and custom ratios like `5:3`. This keeps about the same pixel count
+  and locks the shape. **Locked** links the fields. Click it to edit them
+  independently. **Swap** reverses the orientation.
+- **Size presets** offers common pixel sizes and megapixel targets. Pixel
+  presets set both dimensions and lock their ratio. Megapixels keep the
+  current shape. As in ComfyUI, 1 MP means 1024 × 1024 pixels.
+- **Undo** reverses the last size change. **Reset** in the Resolution
+  section restores just the workflow's size. Switching workflows carries
+  the current size across, rounded to the new limits.
+
+The draft remembers the requested ratio separately from the rounded pixels.
+For example, 1920 × 1080 becomes 1920 × 1088 with a 16-pixel increment.
+The lock still follows 16:9 after reloading. Older drafts start unlocked.
 
 Paired workflows appear once in **Generate image**.
 Leave **Source image** empty for text-to-image. Choose an image from this
@@ -159,19 +177,39 @@ over. Settings with different defaults, such as denoise, stay separate
 while the dialog is open. Only the active mode's settings are saved in the
 draft. Image-only workflows still require a source.
 
+Adding or replacing a source matches its shape at roughly the current
+pixel count. **Match source ratio** reapplies that shape. **Match source
+size** also uses its pixel dimensions, subject to workflow limits. Removing
+the source keeps the edited size. For workflows that scale the source by
+megapixels, the panel estimates the output dimensions from the selected
+region's proportions.
+
+The **viewfinder** starts with the whole image. Change the output shape or
+zoom in to crop. Drag the frame, tap outside it to reposition it, or focus
+the image and use the arrow keys to move by one pixel (Shift for ten).
+**Grid** toggles a rule-of-thirds guide. **Reset crop** beside the zoom slider
+restores the full image and its proportions. The dimensions below the
+preview describe the selected source pixels, before the workflow scales
+them. Toggling the ratio lock leaves the frame in place. The draft saves the
+selection across reloads and devices.
+
 The source stays with the image draft and generated result, independently
 of the message composer. Switching workflows keeps the source in the draft
 until you replace it or choose **Remove source**. Only workflows with an
 image input receive it.
-Generating sends the original file to the selected ComfyUI server. ComfyUI
-can retain it in its `input/jouzetsu/` directory after local deletion.
+With the full image selected, **Generate** sends the original file to the
+selected ComfyUI server. With a crop, Jouzetsu reads the original in its
+display orientation and sends only the selected pixels as a PNG. Its filename
+is the digest of the cropped PNG. If an older photo has its width and height
+reversed, upload it again to refresh the dimensions before cropping.
+ComfyUI can retain uploaded files in its `input/jouzetsu/` directory after local deletion.
 Removing an image from the transcript leaves the file available while a
 draft, result, fork or recoverable chat still uses it.
 
-**Message details** shows the workflow, output resolution, settings and
+**Message details** shows the workflow, output resolution, source crop, settings and
 actual seed used. Generation time includes ComfyUI queueing and execution
 and excludes downloads. **Regenerate image** uses the original prompt and
-recorded controls and source with a fresh seed. It replaces the entire batch in place
+recorded controls, source and crop with a fresh seed. It replaces the entire batch in place
 only after the replacement is saved. The dialog draft stays unchanged.
 Regeneration requires the workflow to be available and use `{{seed}}`.
 It runs the currently installed graph. Older images without recorded
@@ -272,7 +310,8 @@ Jouzetsu detects width and height (64–4096 in steps of 8, or 16 for SD3
 and FLUX.2 latent nodes), batch size
 (1–32), steps (1–150), CFG (0–100) and denoise (0–1) on supported empty
 latent, ImageScale, RepeatLatentBatch, KSampler and scheduler nodes. Shared `PrimitiveInt` or
-`PrimitiveFloat` inputs appear once and keep their graph connections.
+`PrimitiveFloat` inputs appear once and keep their graph connections. A
+shared control uses the range allowed by all the connected automatic controls.
 Values outside automatic ranges stay fixed unless you override the limits.
 
 Add `jouzetsu` inside a node's `_meta` to customise its inputs. For example,
@@ -299,6 +338,16 @@ primitive once, on its `value` or a connected input. Refresh workflows
 after editing. Jouzetsu validates the defaults at discovery and the
 submitted values before queueing. It strips the local definitions before
 sending the graph to ComfyUI.
+
+To expose a source-based size in megapixels, add an explicit `megapixels`
+control with a positive minimum, maximum and step to an
+`ImageScaleToTotalPixels` node with a decimal default. The size estimate
+uses the node's fixed `resolution_steps` and recognises a `LoadImage` source
+connected directly or through `JoinImageWithAlpha`. Both numeric inputs can
+come from primitive nodes. Adjustable step sizes and megapixel controls
+shared with another scaler or automatic control keep their ordinary fields.
+The lists of ratios, sizes and megapixels live in
+[image-sizes.js](jouzetsu/web/static/app/image-sizes.js).
 
 Use `"{{negative_prompt}}"` for an editable negative prompt. It starts empty
 unless one of the bound inputs declares a default. Clearing the field sends
@@ -701,7 +750,12 @@ uv run --group dev playwright install chromium
 uv run --group dev pytest -q
 uv run --group dev ruff check .
 uv run --group dev basedpyright
+npx --package=typescript@6.0.3 tsc -p jsconfig.json
 ```
+
+The last check runs TypeScript on the browser JavaScript without emitting files.
+With TypeScript already installed, use `tsc -p jsconfig.json` directly. Running
+Jouzetsu requires no Node.js installation or JavaScript build.
 
 The focused Playwright tests run with the normal pytest suite and cover the
 browser-only state transitions that the fast HTTP and unit tests cannot see.

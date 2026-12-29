@@ -5,13 +5,14 @@ from __future__ import annotations
 import math
 import secrets
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, cast
 
 from .json_codec import is_utf8_text
 
 if TYPE_CHECKING:
-    from .models import ImageAttachment
+    from .models import ImageAttachment, ImageCrop
 
 # ComfyUI's browser editor must be able to represent every generated seed exactly.
 _SEED_BITS: Final = 53
@@ -54,11 +55,12 @@ class ImageGeneration:
     settings: tuple[ImageSetting, ...]
     duration_seconds: float
     source: ImageAttachment | None = None
+    crop: ImageCrop | None = None
 
     def __post_init__(self) -> None:
         from .models import validate_image_source
 
-        validate_image_source(self.source)
+        validate_image_source(self.source, self.crop)
         if not isinstance(cast(object, self.settings), tuple) or not all(
             isinstance(cast(object, item), ImageSetting) for item in self.settings
         ):
@@ -87,6 +89,18 @@ class ImageGeneration:
         return tuple((item.key, str(item.value)) for item in self.settings if item.key != SEED_KEY)
 
 
+def _integer_input(raw: str) -> int:
+    """Accept whole numbers in HTML number notation without rounding fractional seeds or sizes."""
+    try:
+        return int(raw)
+    except ValueError:
+        value = Decimal(raw)
+        # Require a finite browser number before expanding an exponent into a Python integer.
+        if not math.isfinite(value) or value != value.to_integral_value():
+            raise
+        return int(value)
+
+
 @dataclass(frozen=True, slots=True)
 class WorkflowParameter:
     """One allowed input. The literal in the graph determines its wire type."""
@@ -99,17 +113,26 @@ class WorkflowParameter:
     step: int | float | None = None
     choices: tuple[str, ...] = ()
     dimension: Dimension | None = None
+    source_scale_step: int | None = None
+    is_batch_size: bool = False
 
     def __post_init__(self) -> None:
         if not all(text.strip() and is_utf8_text(text) for text in (self.label, self.key)):
             raise ValueError("invalid parameter label or key")
         if (self.default is None) != (self.key == SEED_KEY):
             raise ValueError("only a random seed can have no default")
-        if self.dimension is not None and (
-            self.dimension not in ("width", "height")
-            or not all(type(value) is int for value in (self.default, self.minimum, self.maximum, self.step))
+        if type(self.is_batch_size) is not bool:
+            raise TypeError("batch size marker must be boolean")
+        if self.dimension is not None and (self.is_batch_size or self.dimension not in ("width", "height")):
+            raise ValueError("invalid image dimension")
+        if (self.dimension is not None or self.is_batch_size) and not all(
+            type(value) is int for value in (self.default, self.minimum, self.maximum, self.step)
         ):
-            raise ValueError("image dimensions require an integer default, limits and increment")
+            raise ValueError("image dimensions and batch sizes require an integer default, limits and increment")
+        if self.source_scale_step is not None and (
+            type(self.source_scale_step) is not int or self.source_scale_step < 1 or type(self.default) is not float
+        ):
+            raise ValueError("source scaling requires a positive pixel multiple and a decimal megapixel control")
         if not isinstance(cast(object, self.choices), tuple) or not all(
             isinstance(cast(object, item), str) and is_utf8_text(item) for item in self.choices
         ):
@@ -154,6 +177,8 @@ class WorkflowParameter:
             and self.step == other.step
             and self.choices == other.choices
             and self.dimension == other.dimension
+            and self.source_scale_step == other.source_scale_step
+            and self.is_batch_size == other.is_batch_size
         )
 
     def resolve(self, raw: str | None) -> ParameterValue:
@@ -169,8 +194,8 @@ class WorkflowParameter:
                 raise ValueError(f"Invalid choice for {self.label}.")
             return raw == "True" if isinstance(self.default, bool) else raw
         try:
-            number = float(raw) if isinstance(self.default, float) else int(raw)
-        except ValueError as exc:
+            number = float(raw) if isinstance(self.default, float) else _integer_input(raw)
+        except (ValueError, InvalidOperation) as exc:
             raise ValueError(f"Enter a valid number for {self.label}.") from exc
         if (
             (isinstance(number, float) and not math.isfinite(number))

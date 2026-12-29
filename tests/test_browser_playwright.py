@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
 from collections.abc import AsyncGenerator, Callable, Iterator
@@ -63,7 +64,7 @@ from jouzetsu.model_downloads import (
     HuggingFaceModel,
     ModelDownloadRequest,
 )
-from jouzetsu.models import Chat, ChatTitleSource, ImageAttachment, ImageDraft, Message
+from jouzetsu.models import AspectRatio, Chat, ChatTitleSource, ImageAttachment, ImageCrop, ImageDraft, Message
 from jouzetsu.runtime import ModelCapabilities, ModelDescriptor
 from jouzetsu.web.views.images import workflow_key
 from jouzetsu.web.views.model_controls import ModelChoice
@@ -175,18 +176,38 @@ def touch_browser_page(chromium_browser: Browser, browser_server: BrowserServer)
         yield page
 
 
-def test_character_onboarding_randomizes_each_name_part(
-    browser_page: Page,
-) -> None:
+def _open_new_character(page: Page) -> None:
+    page.goto("/characters")
+    with page.expect_navigation(wait_until="load"):
+        page.get_by_role("button", name="New character").click()
+    expect(page.get_by_test_id("character-editor-form")).to_be_visible()
+    expect(page.get_by_role("heading", name="Create character")).to_be_visible()
+
+
+def test_character_presets_add_missing_fields_once_and_keep_local_values(browser_page: Page) -> None:
+    page = browser_page
+    _open_new_character(page)
+    _ = page.get_by_test_id("character-base-preset").select_option(label="Humanoid")
+    page.get_by_role("checkbox", name="Visual detail").check()
+    apply = page.get_by_test_id("character-apply-presets")
+    apply.click()
+    expect(page.locator("[data-character-field-label]:focus")).to_have_value("Species")
+    species = page.get_by_role("textbox", name="Species value")
+    expect(species).to_have_value("Human")
+    species.fill("Elf")
+    expect(page.get_by_role("textbox", name="Distinguishing features value")).to_be_visible()
+    rows = page.locator("[data-character-field]")
+    count = rows.count()
+    apply.click()
+    expect(rows).to_have_count(count)
+    expect(species).to_have_value("Elf")
+
+
+def test_character_onboarding_randomizes_each_name_part(browser_page: Page) -> None:
     """Onboarding keeps both independent randomisers live before a character exists."""
 
     browser_page.add_init_script("Math.random = () => 0;")
-    browser_page.goto("/characters")
-    with browser_page.expect_navigation(wait_until="load"):
-        browser_page.get_by_role("button", name="New character").click()
-
-    expect(browser_page.get_by_test_id("character-editor-form")).to_be_visible()
-    expect(browser_page.get_by_role("heading", name="Create character")).to_be_visible()
+    _open_new_character(browser_page)
 
     given_name = browser_page.get_by_test_id("character-given-name-input")
     family_name = browser_page.get_by_test_id("character-family-name-input")
@@ -657,6 +678,25 @@ def _expose_event_source(page: Page) -> None:
             constructor(...args) { super(...args); window.testEventSource = this; }
         };
     })();""")
+
+
+def _hold_next_response(page: Page, path: str) -> None:
+    """Pause delivery of a completed request while allowing later requests through."""
+    page.evaluate(
+        """path => {
+            const original = window.fetch.bind(window);
+            window.fetch = async (url, options) => {
+                if (new URL(url, location.href).pathname !== path) return original(url, options);
+                window.fetch = original;
+                const response = await original(url, options);
+                // Drain the body so Playwright can observe completion while the page is paused.
+                await response.clone().arrayBuffer();
+                await new Promise(resolve => { window.releaseResponse = resolve; });
+                return response;
+            };
+        }""",
+        path,
+    )
 
 
 def _refresh_chat_from_event(page: Page, kind: Literal["full", "stream"] = "full") -> None:
@@ -2341,8 +2381,8 @@ def _image_choice(name: str) -> ModelChoice:
     return ModelChoice(workflow_key(new_backend_id(), name), name)
 
 
-def _seed_source_image(server: BrowserServer) -> ImageAttachment:
-    image = server.state.images.store(image_bytes(), "original.png")
+def _seed_source_image(server: BrowserServer, *, data: bytes | None = None) -> ImageAttachment:
+    image = server.state.images.store(image_bytes() if data is None else data, "original.png")
     server.state.chats[0].messages.append(Message(role="user", content="Original", images=(image,)))
     return image
 
@@ -2460,6 +2500,31 @@ def test_composer_free_vram_tracks_the_selected_server_and_its_queue(
         assert "prompt=" not in (request.value.post_data or "")
         release.assert_awaited_once()
         assert not browser_server.state.chats[0].messages
+
+
+def test_free_vram_keeps_readiness_only_for_the_same_server_configuration(
+    browser_page: Page, browser_server: BrowserServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    studio, idle, _ = _configure_memory_release(browser_server, monkeypatch)
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=_memory_workflows(studio)[1:]):
+        _open_chat_page(browser_page)
+        browser_page.get_by_test_id("composer-menu-toggle").click()
+        button = browser_page.locator('[data-memory-action="free-memory"]')
+        expect(button).to_be_enabled()
+        idle.return_value = False
+        # A draft refresh can replace the closed image dialog between pointer down and click.
+        states = button.evaluate("""async button => {
+            const { synchronizeMemoryActions } = await import('/static/app/backends.js');
+            const replaceForm = changed => {
+                const next = button.form.cloneNode(true);
+                if (changed) next.elements.backend_fingerprint.value = 'changed';
+                button.form.replaceWith(next);
+                synchronizeMemoryActions();
+                return button.disabled;
+            };
+            return [replaceForm(false), replaceForm(true)];
+        }""")
+        assert states == [False, True]
 
 
 def test_free_vram_targets_the_selected_workflow_without_submitting_the_prompt(
@@ -2586,19 +2651,6 @@ def test_image_draft_syncs_without_generation_and_survives_reload(
         assert not chat.messages and not browser_server.client.requests
 
 
-def _hold_image_draft_acknowledgement(page: Page) -> None:
-    page.evaluate("""() => {
-        const original = window.fetch.bind(window);
-        window.fetch = async (url, options) => {
-            const response = await original(url, options);
-            if (new URL(url, location.href).pathname === '/chat/image-draft') {
-                await new Promise(resolve => { window.acknowledgeDraft = resolve; });
-            }
-            return response;
-        };
-    }""")
-
-
 def test_newer_image_draft_arriving_before_save_acknowledgement_is_applied(browser_page: Page) -> None:
     with patch("jouzetsu.web.view_models._image_workflows", return_value=(_image_choice("Ink"),)):
         _open_chat_page(browser_page)
@@ -2606,14 +2658,14 @@ def test_newer_image_draft_arriving_before_save_acknowledgement_is_applied(brows
         other.goto(browser_page.url)
         _, _, remote_prompt = _open_image_prompt(other)
         dialog, _, prompt = _open_image_prompt(browser_page)
-        _hold_image_draft_acknowledgement(browser_page)
+        _hold_next_response(browser_page, "/chat/image-draft")
         prompt.fill("First edit")
         expect(remote_prompt).to_have_value("First edit")
         with browser_page.expect_response(
             lambda response: "/fragments/chat/composer?" in response.url and "Second edit" in response.text()
         ):
             remote_prompt.fill("Second edit")
-        browser_page.evaluate("window.acknowledgeDraft()")
+        browser_page.evaluate("window.releaseResponse()")
         expect(prompt).to_have_value("Second edit")
         expect(dialog).to_have_attribute("data-image-draft-revision", "2")
         other.close()
@@ -2625,14 +2677,14 @@ def test_workflow_refresh_during_save_applies_after_acknowledgement(browser_page
         _expose_event_source(browser_page)
         _open_chat_page(browser_page)
         dialog, workflow, prompt = _open_image_prompt(browser_page)
-        _hold_image_draft_acknowledgement(browser_page)
+        _hold_next_response(browser_page, "/chat/image-draft")
         prompt.fill("Saved during refresh")
-        browser_page.wait_for_function("() => Boolean(window.acknowledgeDraft)")
+        browser_page.wait_for_function("() => Boolean(window.releaseResponse)")
         available.return_value = (text,)
         _refresh_chat_from_event(browser_page)
         generate = dialog.get_by_role("button", name="Generate", exact=True)
         expect(generate).to_be_disabled()
-        browser_page.evaluate("window.acknowledgeDraft()")
+        browser_page.evaluate("window.releaseResponse()")
         expect(generate).to_be_enabled()
         expect(workflow).to_have_value(text.key)
         expect(prompt).to_have_value("Saved during refresh")
@@ -3012,6 +3064,7 @@ def test_paired_workflow_keeps_incompatible_inputs_and_dimensions_separate(
         _ = dialog.get_by_role("combobox", name="Source image").select_option(image.id)
         expect(aspect).to_be_hidden()
         expect(style).to_be_hidden()
+        dialog.locator("summary").filter(has_text="Negative prompt").click()
         expect(dialog.get_by_role("textbox", name="Negative prompt")).to_have_value("blur")
         with browser_page.expect_response(
             lambda response: (
@@ -3103,11 +3156,20 @@ def test_workflow_dimensions_negative_prompt_and_source_are_draft_scoped(
         _ = source.select_option(original.id)
         preview = dialog.get_by_role("img", name="Source preview")
         expect(preview).to_have_attribute("src", f"/images/{original.id}?thumbnail=1")
+        expand_negative = dialog.locator("summary").filter(has_text="Negative prompt")
+        expect(expand_negative).to_contain_text("blurry")
+        expand_negative.click()
         negative = dialog.get_by_role("textbox", name="Negative prompt")
         expect(negative).to_have_value("blurry")
         negative.fill("blur\nnoise")
         width = dialog.get_by_role("spinbutton", name="Canvas width")
         height = dialog.get_by_role("spinbutton", name="Height")
+        expect(width).to_have_value("720")
+        expect(height).to_have_value("1440")
+        dialog.get_by_role("button", name="Match source size").click()
+        expect(width).to_have_value("320")
+        expect(height).to_have_value("640")
+        dialog.get_by_role("button", name="Undo size change").click()
         _ = dialog.get_by_role("combobox", name="Apply aspect ratio").select_option("16:9")
         expect(width).to_have_value("1360")
         expect(height).to_have_value("768")
@@ -3123,11 +3185,17 @@ def test_workflow_dimensions_negative_prompt_and_source_are_draft_scoped(
         assert saved and saved.id != original.id and saved.name == "source.png"
         assert not chat.draft_images
         expect(preview).to_have_attribute("src", f"/images/{saved.id}?thumbnail=1")
+        expect(width).to_have_value("1248")
+        expect(height).to_have_value("832")
+        expect(dialog).not_to_have_attribute("aria-busy", "true")
         page.reload()
         _ = _open_image_prompt(page)
         expect(source).to_have_value(saved.id)
+        expand_negative.click()
         expect(negative).to_have_value("blur\nnoise")
-        expect(width).to_have_value("768")
+        expect(width).to_have_value("1248")
+        expect(height).to_have_value("832")
+        expect(dialog.get_by_role("combobox", name="Apply aspect ratio")).to_have_value("3:2")
         dialog.get_by_role("button", name="Reset settings").click()
         expect(width).to_have_value("1024")
         expect(negative).to_have_value("blurry")
@@ -3147,6 +3215,781 @@ def test_workflow_dimensions_negative_prompt_and_source_are_draft_scoped(
         expect(source).to_have_value("")
         assert chat.image_draft_source is None
         assert not browser_server.state.images.path_for(saved).exists()
+
+
+def _canvas(name: str, step: int, maximum: int = 4096) -> ModelChoice:
+    return replace(
+        _image_choice(name),
+        workflow_parameters=(
+            WorkflowParameter("1.width", "Width", 1024, 64, maximum, step, dimension="width"),
+            WorkflowParameter("1.height", "Height", 1024, 64, maximum, step, dimension="height"),
+            SEED_PARAMETER,
+        ),
+    )
+
+
+def _expect_size(dialog: Locator, width: int, height: int) -> None:
+    for label, value in (("Width", width), ("Height", height)):
+        field = dialog.get_by_role("spinbutton", name=label)
+        expect(field).to_have_value(str(value))
+        assert field.evaluate("input => input.checkValidity()")
+
+
+def _select_and_save_workflow(workflow: Locator, choice: ModelChoice) -> None:
+    with workflow.page.expect_response(
+        lambda response: (
+            response.url.endswith("/chat/image-draft")
+            and parse_qs(response.request.post_data or "").get("workflow") == [choice.key]
+        )
+    ) as saved:
+        _ = workflow.select_option(choice.key)
+    assert saved.value.ok
+
+
+def test_resolution_rounds_after_editing_and_saves_valid_pixels_only(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    page = browser_page
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(_canvas("Sketch", 16),)):
+        _open_chat_page(page)
+        dialog, _, _ = _open_image_prompt(page)
+        width = dialog.get_by_role("spinbutton", name="Width")
+        seed = dialog.get_by_role("spinbutton", name="Seed")
+        with page.expect_response("**/chat/image-draft"):
+            width.fill("1000")
+        expect(width).to_have_value("1000")
+        draft = browser_server.state.chats[0].image_draft
+        assert draft and dict(draft.parameters)["1.width"] == "1008"
+        width.press("Tab")
+        _expect_size(dialog, 1008, 1024)
+        expect(dialog.get_by_role("group", name="Resolution")).to_contain_text("1000 → 1008")
+        dialog.get_by_role("button", name="Undo size change").click()
+        _expect_size(dialog, 1024, 1024)
+        width.fill("10")
+        width.fill("")
+        width.press("Tab")
+        _expect_size(dialog, 1024, 1024)
+        width.fill("9999")
+        width.press("Tab")
+        _expect_size(dialog, 4096, 1024)
+        width.fill("")
+        dialog.get_by_role("button", name="Swap width and height").click()
+        _expect_size(dialog, 1024, 4096)
+        seed.fill("123")
+        dialog.get_by_role("button", name="Reset resolution").click()
+        _expect_size(dialog, 1024, 1024)
+        expect(seed).to_have_value("123")
+        page.route("**/chat/generate-image", lambda route: route.fulfill(status=409, body="Submission captured"))
+        dialog.get_by_role("textbox", name="Image prompt").fill("Sunrise")
+        _ = dialog.get_by_role("combobox", name="Apply aspect ratio").select_option("16:9")
+        width.fill("1921")
+        with page.expect_response("**/chat/generate-image") as submitted:
+            width.press("Enter")
+        body = parse_qs(submitted.value.request.post_data or "")
+        assert body["parameter.1.width"] == ["1920"] and body["parameter.1.height"] == ["1088"]
+        assert "locked_ratio" not in body
+        width.fill("1919")
+        width.press("Tab")
+        _expect_size(dialog, 1920, 1088)
+        _ = dialog.get_by_role("combobox", name="Apply aspect ratio").select_option("custom")
+        dialog.get_by_role("textbox", name="Custom aspect ratio").fill("1:1")
+        with page.expect_response("**/chat/generate-image") as submitted:
+            dialog.get_by_role("button", name="Generate", exact=True).click()
+        body = parse_qs(submitted.value.request.post_data or "")
+        assert body["parameter.1.width"] == body["parameter.1.height"]
+        _ = dialog.get_by_role("combobox", name="Apply aspect ratio").select_option("21:9")
+        for entered, expected in (("408", (416, 176)), ("1064", (1072, 464))):
+            width.fill(entered)
+            width.press("Tab")
+            _expect_size(dialog, *expected)
+
+
+def test_ratio_lock_keeps_the_target_through_reload_and_workflow_changes(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    page = browser_page
+    choices = (_canvas("Sketch", 8), _canvas("Paint", 32))
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=choices):
+        _open_chat_page(page)
+        dialog, workflow, _ = _open_image_prompt(page)
+        aspect = dialog.get_by_role("combobox", name="Apply aspect ratio")
+        presets = dialog.get_by_role("combobox", name="Resolution presets")
+        lock = dialog.get_by_role("button", name="Lock aspect ratio")
+        _ = aspect.select_option("16:9")
+        _expect_size(dialog, 1368, 768)
+        expect(lock).to_have_attribute("aria-pressed", "true")
+        _ = presets.select_option("2")
+        _expect_size(dialog, 1920, 1080)
+        with page.expect_response(
+            lambda response: (
+                response.url.endswith("/chat/image-draft")
+                and "parameter.1.height=1088" in (response.request.post_data or "")
+            )
+        ):
+            _ = workflow.select_option(choices[1].key)
+        _expect_size(dialog, 1920, 1088)
+        draft = browser_server.state.chats[0].image_draft
+        assert draft and draft.locked_ratio == AspectRatio(16, 9)
+        _ = workflow.select_option(choices[0].key)
+        _expect_size(dialog, 1920, 1080)
+        with page.expect_response("**/chat/image-draft"):
+            _ = workflow.select_option(choices[1].key)
+        page.reload()
+        _ = _open_image_prompt(page)
+        expect(aspect).to_have_value("16:9")
+        expect(lock).to_have_attribute("aria-pressed", "true")
+        width = dialog.get_by_role("spinbutton", name="Width")
+        width.fill("3072")
+        width.press("Tab")
+        _expect_size(dialog, 3072, 1728)
+        dialog.get_by_role("button", name="Swap width and height").click()
+        expect(aspect).to_have_value("9:16")
+        lock.click()
+        width.fill("512")
+        width.press("Tab")
+        _expect_size(dialog, 512, 3072)
+        expect(lock).to_have_attribute("aria-pressed", "false")
+
+
+def test_locked_size_fits_both_limits_and_returns_to_the_requested_size(browser_page: Page) -> None:
+    small, large = _canvas("Small", 16, 1024), _canvas("Large", 8)
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(large, small)):
+        _open_chat_page(browser_page)
+        dialog, workflow, _ = _open_image_prompt(browser_page)
+        _ = dialog.get_by_role("combobox", name="Resolution presets").select_option("1920 × 1080")
+        _ = workflow.select_option(small.key)
+        _expect_size(dialog, 1024, 576)
+        expect(dialog.get_by_role("combobox", name="Apply aspect ratio")).to_have_value("16:9")
+        _ = workflow.select_option(large.key)
+        _expect_size(dialog, 1920, 1080)
+
+
+def test_ratio_lock_survives_reload_on_a_workflow_without_dimensions(browser_page: Page) -> None:
+    canvas, plain = _canvas("Canvas", 16), _image_choice("Plain")
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(canvas, plain)):
+        _open_chat_page(browser_page)
+        dialog, workflow, _ = _open_image_prompt(browser_page)
+        dialog.get_by_role("button", name="16:9").click()
+        _select_and_save_workflow(workflow, plain)
+        browser_page.reload()
+        _ = _open_image_prompt(browser_page)
+        _ = workflow.select_option(canvas.key)
+        expect(dialog.get_by_role("combobox", name="Apply aspect ratio")).to_have_value("16:9")
+        _expect_size(dialog, 1360, 768)
+
+
+def test_mobile_resolution_presets_paste_and_custom_ratio(touch_browser_page: Page) -> None:
+    page = touch_browser_page
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(_canvas("Canvas", 16),)):
+        _open_chat_page(page)
+        dialog, _, _ = _open_image_prompt(page)
+        aspect = dialog.get_by_role("combobox", name="Apply aspect ratio")
+        presets = dialog.get_by_role("combobox", name="Resolution presets")
+        _ = presets.select_option("1920 × 1080")
+        _expect_size(dialog, 1920, 1088)
+        expect(aspect).to_have_value("16:9")
+        page.set_viewport_size({"width": 320, "height": 640})
+        assert dialog.locator("[data-dimension]:enabled").evaluate_all(
+            "fields => fields.every(field => field.scrollWidth <= field.clientWidth)"
+        )
+        width = dialog.get_by_role("spinbutton", name="Width")
+        for text in ("768x1280", " 769 × 1279 "):
+            assert width.evaluate(
+                """(field, text) => {
+                    const clipboardData = new DataTransfer();
+                    clipboardData.setData('text/plain', text);
+                    const paste = new ClipboardEvent('paste', {bubbles: true, cancelable: true, clipboardData});
+                    return !field.dispatchEvent(paste);
+                }""",
+                text,
+            )
+            _expect_size(dialog, 768, 1280)
+        _ = aspect.select_option("custom")
+        custom = dialog.get_by_role("textbox", name="Custom aspect ratio")
+        custom.fill("3:0")
+        custom.press("Enter")
+        assert custom.evaluate("input => !input.checkValidity()")
+        custom.fill("5:3")
+        custom.press("Enter")
+        _expect_size(dialog, 1280, 768)
+        expect(custom).to_be_hidden()
+        expect(aspect.locator("option:checked")).to_contain_text("5:3")
+        assert dialog.evaluate("d => d.scrollWidth === d.clientWidth")
+        expect(dialog.get_by_role("button", name="Generate", exact=True)).to_be_in_viewport(ratio=1)
+
+
+def _paired_canvas() -> tuple[ModelChoice, ModelChoice]:
+    text = _canvas("Sketch", 16)
+    edit = replace(
+        text, key=text.key + " - Image to image", workflow_parameters=(SOURCE_PARAMETER, *text.workflow_parameters)
+    )
+    return text, edit
+
+
+def test_studio_uses_workflow_limits_and_reveals_invalid_collapsed_settings(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    page = browser_page
+    canvas = _canvas("Sketch", 16)
+    batch = WorkflowParameter("4.amount", "Copies", 1, 1, 5, 2, is_batch_size=True)
+    extra = (
+        WorkflowParameter("9.steps", "Steps", 20, 1, 50, 1),
+        WorkflowParameter("9.cfg", "Guidance", 4.0, 0, 20, 0.5),
+        WorkflowParameter("9.denoise", "Denoise", 0.5, 0, 1, 0.1),
+    )
+    sketch = replace(canvas, workflow_parameters=(batch, *extra, *canvas.workflow_parameters))
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(sketch,)):
+        _open_chat_page(page)
+        dialog, _, _ = _open_image_prompt(page, "City")
+        count = dialog.get_by_role("spinbutton", name="Copies")
+        up = dialog.get_by_role("button", name="Increase copies")
+        down = dialog.get_by_role("button", name="Decrease copies")
+        expect(down).to_be_disabled()
+        up.click()
+        expect(count).to_have_value("3")
+        up.click()
+        expect(up).to_be_disabled()
+        down.click()
+        expect(count).to_have_value("3")
+        count.fill("4.5")
+        expect(up).to_be_enabled()
+        up.click()
+        expect(count).to_have_value("5")
+        down.click()
+        summary = dialog.locator("[data-sampling] summary")
+        expect(summary).to_contain_text("Steps 20 · Guidance 4.0")
+        steps = dialog.get_by_role("spinbutton", name="Steps")
+        expect(steps).to_be_hidden()
+        summary.click()
+        steps.fill("51")
+        summary.click()
+        expect(summary).to_contain_text("Steps 51")
+        dialog.get_by_role("button", name="Generate", exact=True).click()
+        expect(steps).to_be_focused()
+        with page.expect_response(
+            lambda response: (
+                response.url.endswith("/chat/image-draft") and "9.steps=17" in (response.request.post_data or "")
+            )
+        ):
+            steps.fill("17")
+        draft = browser_server.state.chats[0].image_draft
+        assert draft and dict(draft.parameters)["4.amount"] == "3"
+        dialog.get_by_role("button", name="Reset settings").click()
+        expect(count).to_have_value("1")
+        expect(down).to_be_disabled()
+        expect(steps).to_have_value("20")
+
+
+def _expect_frame(dialog: Locator, image: ImageAttachment, crop: ImageCrop | None) -> None:
+    stage = dialog.locator("[data-crop-stage]").bounding_box()
+    frame = dialog.locator("[data-crop-frame]").bounding_box()
+    assert stage and frame
+    expected = crop or ImageCrop(0, 0, image.width, image.height)
+    assert frame["x"] - stage["x"] == pytest.approx(stage["width"] * expected.left / image.width, abs=0.1)
+    assert frame["y"] - stage["y"] == pytest.approx(stage["height"] * expected.top / image.height, abs=0.1)
+    assert frame["width"] == pytest.approx(stage["width"] * expected.width / image.width, abs=0.1)
+    assert frame["height"] == pytest.approx(stage["height"] * expected.height / image.height, abs=0.1)
+    value = dialog.locator("form[data-chat-mutation]").evaluate("form => new FormData(form).get('source_crop')")
+    if crop is None:
+        assert value is None
+    else:
+        assert value and ImageCrop(**json.loads(value)) == crop
+
+
+def test_viewfinder_submits_only_the_visible_crop_and_restores_it_across_tabs(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    page = browser_page
+    image = _seed_source_image(browser_server)
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=_paired_canvas()):
+        _open_chat_page(page)
+        page.route("**/chat/generate-image", lambda route: route.fulfill(status=409, body="Workflow changed"))
+        other = page.context.new_page()
+        other.goto(page.url)
+        remote, _, _ = _open_image_prompt(other)
+        dialog, _, _ = _open_image_prompt(page, "The harbour at dusk")
+        _ = dialog.get_by_role("combobox", name="Source image").select_option(image.id)
+        _expect_frame(dialog, image, None)
+        square = dialog.get_by_role("button", name="1:1")
+        square.click()
+        expect(square).to_have_attribute("aria-pressed", "true")
+        _expect_frame(dialog, image, ImageCrop(8, 0, 32, 32))
+        zoom = dialog.get_by_role("slider", name="Zoom")
+        zoom.evaluate("""slider => {
+            for (let i = 0; i < 100; i++) {
+                slider.stepUp();
+                slider.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+        }""")
+        expect(zoom).to_have_value("2")
+        _expect_frame(dialog, image, ImageCrop(16, 8, 16, 16))
+        grid = dialog.get_by_role("button", name="Grid")
+        grid.click()
+        expect(grid).to_have_attribute("aria-pressed", "true")
+        move = dialog.get_by_role("button", name="Move crop")
+        move.press("Shift+ArrowRight")
+        move.press("ArrowUp")
+        selected = ImageCrop(26, 7, 16, 16)
+        _expect_frame(dialog, image, selected)
+        with page.expect_response("**/chat/generate-image") as submitted:
+            dialog.get_by_role("button", name="Generate", exact=True).click()
+        body = parse_qs(submitted.value.request.post_data or "")
+        assert body["source_id"] == [image.id] and ImageCrop(**json.loads(body["source_crop"][0])) == selected
+        draft = browser_server.state.chats[0].image_draft
+        assert draft and draft.crop == selected and draft.source == image
+        expect(remote.locator('[name="source_crop"]')).to_have_value(
+            dialog.locator('[name="source_crop"]').input_value()
+        )
+        _expect_frame(remote, image, selected)
+        other.close()
+        page.reload()
+        _ = _open_image_prompt(page)
+        expect(zoom).to_have_value("2")
+        _expect_frame(dialog, image, selected)
+        dialog.get_by_role("button", name="Reset crop").click()
+        _expect_frame(dialog, image, None)
+        expect(zoom).to_have_value("1")
+        expect(dialog.get_by_role("combobox", name="Apply aspect ratio")).to_have_value("3:2")
+
+
+def test_viewfinder_lock_toggle_leaves_the_full_image_and_pixels_unchanged(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    image = _seed_source_image(browser_server, data=image_bytes(size=(960, 540)))
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=_paired_canvas()):
+        _open_chat_page(browser_page)
+        dialog, _, _ = _open_image_prompt(browser_page)
+        _ = dialog.get_by_role("combobox", name="Source image").select_option(image.id)
+        _expect_size(dialog, 1360, 768)
+        _expect_frame(dialog, image, None)
+        lock = dialog.get_by_role("button", name="Lock aspect ratio")
+        for _ in range(2):
+            lock.click()
+            _expect_size(dialog, 1360, 768)
+            _expect_frame(dialog, image, None)
+        dialog.get_by_role("button", name="Undo size change").click()
+        _expect_frame(dialog, image, None)
+
+
+def test_viewfinder_can_crop_a_full_legacy_source_to_the_existing_output_shape(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    image = _seed_source_image(browser_server)
+    model = ModelRef(new_backend_id(), "Sketch")
+    edit = replace(_paired_canvas()[1], key=workflow_key(model.backend_id, model.model_id))
+    browser_server.state.chats[0].image_draft = ImageDraft(model, "Landscape", 1, source=image)
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(edit,)):
+        _open_chat_page(browser_page)
+        dialog, _, _ = _open_image_prompt(browser_page)
+        _expect_frame(dialog, image, None)
+        width = dialog.get_by_role("spinbutton", name="Width")
+        width.fill("768")
+        width.fill("")
+        width.press("Tab")
+        _expect_size(dialog, 1024, 1024)
+        _expect_frame(dialog, image, None)
+        dialog.get_by_role("button", name="1:1").click()
+        _expect_frame(dialog, image, ImageCrop(8, 0, 32, 32))
+        dialog.get_by_role("button", name="Undo size change").click()
+        _expect_frame(dialog, image, None)
+        dialog.get_by_role("slider", name="Zoom").fill("2")
+        dialog.get_by_role("button", name="Move crop").press("ArrowRight")
+        _expect_frame(dialog, image, ImageCrop(13, 8, 24, 16))
+        dialog.get_by_role("button", name="1:1").click()
+        dialog.get_by_role("button", name="Undo size change").click()
+        _expect_frame(dialog, image, ImageCrop(13, 8, 24, 16))
+        dialog.get_by_role("button", name="1:1").click()
+        dialog.get_by_role("button", name="Move crop").press("ArrowRight")
+        dialog.get_by_role("button", name="Undo size change").click()
+        _expect_frame(dialog, image, ImageCrop(14, 8, 24, 16))
+
+
+def test_viewfinder_touch_drag_clamps_to_edges_and_clears_on_source_change(
+    touch_browser_page: Page, browser_server: BrowserServer
+) -> None:
+    page = touch_browser_page
+    page.set_viewport_size({"width": 320, "height": 640})
+    image = _seed_source_image(browser_server)
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=_paired_canvas()):
+        _open_chat_page(page)
+        dialog, _, _ = _open_image_prompt(page)
+        _ = dialog.get_by_role("combobox", name="Source image").select_option(image.id)
+        dialog.get_by_role("slider", name="Zoom").fill("2")
+        _expect_frame(dialog, image, ImageCrop(12, 8, 24, 16))
+        stage = dialog.locator("[data-crop-stage]")
+        stage.scroll_into_view_if_needed()
+        bounds = stage.bounding_box()
+        assert bounds
+        session = page.context.new_cdp_session(page)
+        x, y = bounds["x"], bounds["y"]
+        _dispatch_touch(session, "touchStart", x + bounds["width"] / 2, y + bounds["height"] / 2)
+        _dispatch_touch(session, "touchMove", x + 3, y + 5)
+        _dispatch_touch(session, "touchEnd")
+        _expect_frame(dialog, image, ImageCrop(0, 0, 24, 16))
+        assert dialog.locator(".jouzetsu-image-studio").evaluate("el => el.scrollWidth === el.clientWidth")
+        expect(dialog.get_by_role("button", name="Generate", exact=True)).to_be_in_viewport(ratio=1)
+        with page.expect_response("**/chats/*/images"):
+            dialog.locator("[data-source-file]").set_input_files(
+                {"name": "new.png", "mimeType": "image/png", "buffer": image_bytes(size=(35, 57))}
+            )
+        expect(dialog).not_to_have_attribute("aria-busy", "true")
+        saved = browser_server.state.chats[0].image_draft
+        assert saved and saved.source and saved.crop is None
+        _expect_frame(dialog, saved.source, None)
+        dialog.get_by_role("button", name="9:16").click()
+        dialog.get_by_role("button", name="Remove source").click()
+        expect(stage).to_be_hidden()
+        assert dialog.locator("form[data-chat-mutation]").evaluate("form => !new FormData(form).has('source_crop')")
+
+
+def test_source_matching_carries_the_edited_size_back_to_text(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    image = _seed_source_image(browser_server)
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=_paired_canvas()):
+        _open_chat_page(browser_page)
+        dialog, _, _ = _open_image_prompt(browser_page)
+        _ = dialog.get_by_role("combobox", name="Source image").select_option(image.id)
+        _expect_size(dialog, 1248, 832)
+        aspect = dialog.get_by_role("combobox", name="Apply aspect ratio")
+        expect(aspect).to_have_value("3:2")
+        _ = aspect.select_option("1:1")
+        dialog.get_by_role("button", name="Match source ratio").click()
+        _expect_size(dialog, 1248, 832)
+        dialog.get_by_role("button", name="Match source size").click()
+        _expect_size(dialog, 96, 64)
+        _expect_frame(dialog, image, None)
+        dialog.get_by_role("button", name="Undo size change").click()
+        _ = aspect.select_option("9:16")
+        dialog.get_by_role("button", name="Remove source").click()
+        _expect_size(dialog, 768, 1360)
+        expect(aspect).to_have_value("9:16")
+        expect(dialog.get_by_role("button", name="Undo size change")).to_be_disabled()
+
+
+_AREA_PARAMETER: Final = WorkflowParameter("5.megapixels", "Area", 1.0, 0.25, 4.0, 0.05, source_scale_step=32)
+
+
+def _megapixel_workflows(pixels: WorkflowParameter = _AREA_PARAMETER) -> tuple[ModelChoice, ModelChoice]:
+    text = _canvas("Sketch", 32)
+    edit = replace(text, key=text.key + " - Image to image", workflow_parameters=(SOURCE_PARAMETER, pixels))
+    return text, edit
+
+
+def _scale_workflow() -> ModelChoice:
+    return replace(_image_choice("Scale"), workflow_parameters=(SOURCE_PARAMETER, _AREA_PARAMETER))
+
+
+def test_viewfinder_keeps_the_selection_when_workflows_follow_or_ignore_the_source(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    page = browser_page
+    image = _seed_source_image(browser_server)
+    text, edit = _paired_canvas()
+    scale = _scale_workflow()
+    plain = _image_choice("Plain")
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(text, edit, scale, plain)):
+        _open_chat_page(page)
+        dialog, workflow, _ = _open_image_prompt(page, "Landscape")
+        _ = dialog.get_by_role("combobox", name="Source image").select_option(image.id)
+        dialog.get_by_role("button", name="1:1").click()
+        dialog.get_by_role("button", name="Move crop").press("ArrowRight")
+        selected = ImageCrop(9, 0, 32, 32)
+        _expect_frame(dialog, image, selected)
+        _ = workflow.select_option(scale.key)
+        _expect_frame(dialog, image, selected)
+        expect(dialog.get_by_role("group", name="Resolution")).to_contain_text("1024 × 1024")
+        _select_and_save_workflow(workflow, plain)
+        saved = browser_server.state.chats[0].image_draft
+        assert saved and saved.source == image and saved.crop == selected
+        form = dialog.locator("form[data-chat-mutation]")
+        assert form.evaluate("form => !new FormData(form).has('source_crop')")
+        assert form.evaluate("form => !new FormData(form).has('source_id')")
+        expect(dialog.get_by_role("img", name="Source preview")).to_be_hidden()
+        _select_and_save_workflow(workflow, scale)
+        page.reload()
+        _ = _open_image_prompt(page)
+        _expect_frame(dialog, image, selected)
+        expect(dialog.get_by_role("group", name="Resolution")).to_contain_text("1024 × 1024")
+        _ = workflow.select_option(label=text.label)
+        _expect_frame(dialog, image, selected)
+        _expect_size(dialog, 1024, 1024)
+
+
+def test_viewfinder_retains_exact_ratio_through_rounded_crops_and_source_scaling(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    page = browser_page
+    image = _seed_source_image(browser_server)
+    text, edit = _paired_canvas()
+    scale = _scale_workflow()
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(text, edit, scale)):
+        _open_chat_page(page)
+        dialog, workflow, _ = _open_image_prompt(page)
+        _ = dialog.get_by_role("combobox", name="Source image").select_option(image.id)
+        dialog.get_by_role("button", name="16:9").click()
+        _select_and_save_workflow(workflow, scale)
+        with page.expect_response("**/chat/image-draft"):
+            dialog.get_by_role("slider", name="Zoom").fill("2")
+        crop = ImageCrop(12, 9, 24, 14)
+        _expect_frame(dialog, image, crop)
+        draft = browser_server.state.chats[0].image_draft
+        assert draft and draft.locked_ratio == AspectRatio(16, 9)
+        page.reload()
+        _ = _open_image_prompt(page)
+        _ = workflow.select_option(label=text.label)
+        expect(dialog.get_by_role("combobox", name="Apply aspect ratio")).to_have_value("16:9")
+        _expect_frame(dialog, image, crop)
+        _ = workflow.select_option(scale.key)
+        dialog.get_by_role("button", name="Reset settings").click()
+        _expect_frame(dialog, image, None)
+        _ = workflow.select_option(label=text.label)
+        expect(dialog.get_by_role("combobox", name="Apply aspect ratio")).to_have_value("3:2")
+
+
+def test_source_megapixel_rounding_uses_the_full_decimal_step_range(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    image = _seed_source_image(browser_server)
+    choices = _megapixel_workflows(replace(_AREA_PARAMETER, minimum=1.0, maximum=1.15))
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=choices):
+        _open_chat_page(browser_page)
+        dialog, _, _ = _open_image_prompt(browser_page)
+        _ = dialog.get_by_role("combobox", name="Source image").select_option(image.id)
+        area = dialog.get_by_role("spinbutton", name="Area")
+        for requested, rounded in (("1.025", "1.05"), ("9", "1.15")):
+            area.fill(requested)
+            area.press("Tab")
+            expect(area).to_have_value(rounded)
+            assert area.evaluate("input => input.checkValidity()")
+
+
+def test_source_scaling_matches_comfyui_and_blocks_zero_pixel_edges(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    image = _seed_source_image(browser_server)
+    pixels = replace(_AREA_PARAMETER, minimum=1 / 128, step=1 / 128, source_scale_step=256)
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=_megapixel_workflows(pixels)):
+        _open_chat_page(browser_page)
+        dialog, _, _ = _open_image_prompt(browser_page)
+        _ = dialog.get_by_role("combobox", name="Source image").select_option(image.id)
+        area = dialog.get_by_role("spinbutton", name="Area")
+        area.fill("0.015625")
+        assert not area.evaluate("input => input.checkValidity()")
+        area.fill("0.5859375")
+        assert area.evaluate("input => input.checkValidity()")
+        expect(dialog.get_by_role("group", name="Resolution")).to_contain_text("1024 × 512")
+
+
+def test_source_megapixels_translate_to_the_text_grid(browser_page: Page, browser_server: BrowserServer) -> None:
+    image = _seed_source_image(browser_server)
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=_megapixel_workflows()):
+        _open_chat_page(browser_page)
+        dialog, _, _ = _open_image_prompt(browser_page)
+        _ = dialog.get_by_role("combobox", name="Source image").select_option(image.id)
+        expect(dialog.get_by_role("combobox", name="Apply aspect ratio")).to_be_hidden()
+        area = dialog.get_by_role("spinbutton", name="Area")
+        area.fill("0.34")
+        area.press("Tab")
+        expect(area).to_have_value("0.35")
+        area.fill("1.52")
+        area.press("Tab")
+        expect(area).to_have_value("1.5")
+        expect(dialog.get_by_role("group", name="Resolution")).to_contain_text("1536 × 1024")
+        dialog.get_by_role("slider", name="Zoom").fill("2")
+        _expect_frame(dialog, image, ImageCrop(12, 8, 24, 16))
+        dialog.get_by_role("button", name="Remove source").click()
+        _expect_size(dialog, 1536, 1024)
+
+
+def test_reattaching_a_source_supersedes_legacy_unoriented_dimensions(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    page = browser_page
+    chat = browser_server.state.chats[0]
+    data = image_bytes()
+    original = browser_server.state.images.store(data, "source.png")
+    legacy = replace(original, width=original.height, height=original.width)
+    chat.messages.append(Message(role="user", content="Original", images=(legacy,)))
+    chat.draft_images = (legacy,)
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=_paired_canvas()):
+        _open_chat_page(page)
+        dialog, _, _ = _open_image_prompt(page)
+        with page.expect_response("**/chats/*/images"):
+            dialog.locator("[data-source-file]").set_input_files(
+                {"name": original.name, "mimeType": "image/png", "buffer": data}
+            )
+        expect(dialog).not_to_have_attribute("aria-busy", "true")
+        _expect_size(dialog, 1248, 832)
+        assert chat.image_draft_source == original
+        page.reload()
+        _ = _open_image_prompt(page)
+        dialog.get_by_role("button", name="1:1").click()
+        _expect_frame(dialog, original, ImageCrop(8, 0, 32, 32))
+
+
+def test_invalid_upload_dimensions_leave_the_text_workflow_intact(browser_page: Page) -> None:
+    page = browser_page
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=_paired_canvas()):
+        _open_chat_page(page)
+        dialog, workflow, _ = _open_image_prompt(page)
+        original = workflow.input_value()
+        invalid = {"draft_revision": 1, "source_id": "invalid", "width": "48", "height": 32}
+        page.route("**/chats/*/images", lambda route: route.fulfill(json=invalid), times=1)
+        dialog.locator("[data-source-file]").set_input_files(
+            {"name": "picture.png", "mimeType": "image/png", "buffer": image_bytes()}
+        )
+        expect(dialog.get_by_role("alert")).to_have_text("The server did not confirm the source image.")
+        expect(dialog).not_to_have_attribute("aria-busy", "true")
+        expect(workflow).to_have_value(original)
+        expect(dialog.locator('select[name="source_id"]')).to_have_value("")
+        _expect_size(dialog, 1024, 1024)
+
+
+def _close_during_source_save(dialog: Locator, *, saving_prompt: bool) -> Route:
+    page = dialog.page
+    pending: list[Route] = []
+    path = "**/chat/image-draft" if saving_prompt else "**/chats/*/images"
+    page.route(path, lambda route: pending.append(route), times=1)
+    with page.expect_request(path):
+        if saving_prompt:
+            dialog.get_by_role("textbox", name="Image prompt").fill("Before upload")
+        dialog.locator("[data-source-file]").set_input_files(
+            {"name": "photo.png", "mimeType": "image/png", "buffer": image_bytes()}
+        )
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+    return pending[0]
+
+
+@pytest.mark.parametrize("leave_during", [None, "prompt", "upload"])
+def test_closing_studio_during_upload_keeps_the_source_size(
+    browser_page: Page, browser_server: BrowserServer, leave_during: Literal["prompt", "upload"] | None
+) -> None:
+    page = browser_page
+    chat = browser_server.state.chats[0]
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=_paired_canvas()):
+        _expose_event_source(page)
+        _open_chat_page(page)
+        dialog, _, _ = _open_image_prompt(page)
+        pending = _close_during_source_save(dialog, saving_prompt=leave_during == "prompt")
+        _refresh_chat_from_event(page)
+        if leave_during:
+            page.get_by_test_id("open-nav-button").click()
+            page.get_by_role("link", name="Jouzetsu home", exact=True).click(no_wait_after=True)
+            _wait_for_animation_frames(page)
+            expect(page).to_have_url(f"{browser_server.base_url}/chats/{chat.id}")
+        if leave_during == "prompt":
+            uploads: list[Route] = []
+            page.route("**/chats/*/images", lambda route: uploads.append(route), times=1)
+            with page.expect_request("**/chats/*/images"):
+                pending.continue_()
+            _wait_for_animation_frames(page)
+            pending = uploads[0]
+        with page.expect_response("**/chat/image-draft") as saved:
+            pending.continue_()
+        assert saved.value.ok
+        if leave_during:
+            expect(page.get_by_test_id("launch-chats-link")).to_be_visible()
+            page.goto(f"/chats/{chat.id}")
+        _ = _open_image_prompt(page)
+        _expect_size(dialog, 1248, 832)
+        expect(dialog.get_by_role("combobox", name="Apply aspect ratio")).to_have_value("3:2")
+        expect(dialog).not_to_contain_text("Saving image")
+        assert chat.image_draft and chat.image_draft.locked_ratio == AspectRatio(3, 2)
+
+
+def test_failed_prompt_save_before_upload_leaves_closed_studio_ready_for_retry(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    page = browser_page
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=_paired_canvas()):
+        _open_chat_page(page)
+        dialog, _, prompt = _open_image_prompt(page)
+        pending = _close_during_source_save(dialog, saving_prompt=True)
+        pending.fulfill(status=503)
+        expect(page.locator("#notice-area")).to_contain_text("Could not save")
+        _ = _open_image_prompt(page)
+        expect(dialog).not_to_contain_text("Saving image")
+        expect(prompt).to_have_value("Before upload")
+        with page.expect_response("**/chat/image-draft") as saved:
+            page.keyboard.press("Escape")
+        assert saved.value.ok
+        draft = browser_server.state.chats[0].image_draft
+        assert draft and draft.prompt == "Before upload" and draft.source is None
+
+
+def test_source_upload_keeps_local_settings_when_refresh_beats_acknowledgement(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    page = browser_page
+    chat = browser_server.state.chats[0]
+    text, edit = _megapixel_workflows()
+    guidance = WorkflowParameter("4.cfg", "Guidance", 4.0, 0, 20, 0.5)
+    text = replace(text, workflow_parameters=(*text.workflow_parameters, guidance))
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(text, edit)):
+        _open_chat_page(page)
+        dialog, _, _ = _open_image_prompt(page)
+        with page.expect_response("**/chat/image-draft"):
+            dialog.get_by_role("spinbutton", name="Guidance").fill("6")
+        with page.expect_response("**/chat/image-draft"):
+            _ = dialog.get_by_role("combobox", name="Resolution presets").select_option("2")
+        expect(dialog).to_have_attribute("data-image-draft-revision", "2")
+        _hold_next_response(page, f"/chats/{chat.id}/images")
+        dialog.locator("[data-source-file]").set_input_files(
+            {"name": "picture.png", "mimeType": "image/png", "buffer": image_bytes()}
+        )
+        page.wait_for_function("() => Boolean(window.releaseResponse)")
+        expect(dialog).to_have_attribute("data-image-draft-revision", "3")
+        page.evaluate("window.releaseResponse()")
+        expect(dialog).not_to_have_attribute("aria-busy", "true")
+        expect(dialog.get_by_role("spinbutton", name="Area")).to_have_value("2")
+        assert chat.image_draft and dict(chat.image_draft.parameters) == {"5.megapixels": "2"}
+        dialog.get_by_role("button", name="Remove source").click()
+        expect(dialog.get_by_role("spinbutton", name="Guidance")).to_have_value("6")
+
+
+def test_source_upload_acknowledgement_keeps_a_newer_remote_crop(
+    browser_page: Page, browser_server: BrowserServer
+) -> None:
+    page = browser_page
+    chat = browser_server.state.chats[0]
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=_paired_canvas()):
+        _open_chat_page(page)
+        other = page.context.new_page()
+        other.goto(page.url)
+        remote, _, _ = _open_image_prompt(other)
+        dialog, _, _ = _open_image_prompt(page)
+        _hold_next_response(page, f"/chats/{chat.id}/images")
+        dialog.locator("[data-source-file]").set_input_files(
+            {"name": "source.png", "mimeType": "image/png", "buffer": image_bytes()}
+        )
+        page.wait_for_function("() => Boolean(window.releaseResponse)")
+        expect(remote.get_by_role("slider", name="Zoom")).to_be_visible()
+        remote.get_by_role("button", name="1:1").click()
+        expect(dialog).to_have_attribute("data-image-draft-revision", "2")
+        page.evaluate("window.releaseResponse()")
+        expect(dialog).not_to_have_attribute("aria-busy", "true")
+        assert chat.image_draft_source
+        _expect_frame(dialog, chat.image_draft_source, ImageCrop(8, 0, 32, 32))
+        other.close()
+
+
+def test_resolution_lock_syncs_independently_of_dimensions(browser_page: Page) -> None:
+    with patch("jouzetsu.web.view_models._image_workflows", return_value=(_canvas("Canvas", 16),)):
+        _open_chat_page(browser_page)
+        other = browser_page.context.new_page()
+        _open_chat_page(other)
+        dialog, _, _ = _open_image_prompt(browser_page)
+        remote, _, _ = _open_image_prompt(other)
+        lock = dialog.get_by_role("button", name="Lock aspect ratio")
+        remote_lock = remote.get_by_role("button", name="Lock aspect ratio")
+        lock.click()
+        expect(remote_lock).to_have_attribute("aria-pressed", "true")
+        remote_lock.click()
+        expect(lock).to_have_attribute("aria-pressed", "false")
+        _expect_size(dialog, 1024, 1024)
+        other.close()
 
 
 def test_aspect_presets_respect_asymmetric_limits_and_unaligned_maxima(browser_page: Page) -> None:
@@ -4416,6 +5259,10 @@ def test_model_picker_fits_its_scroll_container(
     }""")
     picker.press("End")
     last = options.locator('[data-model-value="model-29"]')
+    # A pending scroll or viewport refresh can remeasure the list after keyboard navigation.
+    picker.evaluate("element => element.scrollIntoView({block: 'center'})")
+    browser_page.evaluate("window.dispatchEvent(new Event('resize'))")
+    _wait_for_animation_frames(browser_page)
     expect(last).to_be_in_viewport()
     last.click()
     expect(picker).to_have_text("Model 29")
@@ -5544,6 +6391,29 @@ def test_slow_draft_requests_coalesce_continued_typing(browser_page: Page, brows
     assert browser_page.evaluate("window.draftRequests") == 2
 
 
+def test_manual_composer_keeps_scrolling_and_restores_height_after_refresh(browser_page: Page) -> None:
+    _expose_event_source(browser_page)
+    browser_page.set_viewport_size({"width": 412, "height": 844})
+    _open_chat_page(browser_page)
+    field = browser_page.get_by_test_id("message-input")
+    handle = browser_page.get_by_test_id("composer-resize-handle")
+    field.fill("Short draft")
+    handle.press("End")
+    manual_height = field.evaluate("input => input.clientHeight")
+    field.fill("Line\n" * 80)
+    _refresh_chat_from_event(browser_page)
+    expect(field).to_have_css("overflow-y", "auto")
+    assert field.evaluate("input => input.scrollHeight > input.clientHeight")
+    browser_page.set_viewport_size({"width": 412, "height": 440})
+    _wait_for_animation_frames(browser_page)
+    assert field.evaluate("input => input.clientHeight") < manual_height
+    browser_page.set_viewport_size({"width": 412, "height": 844})
+    expect(field).to_have_js_property("clientHeight", manual_height)
+    handle.press("Escape")
+    field.fill("Short again")
+    assert field.evaluate("input => input.clientHeight") < manual_height
+
+
 @pytest.mark.parametrize("resized", [False, True])
 @pytest.mark.parametrize("interaction", ["echo", "typing", "composition", "backspace"])
 def test_delayed_draft_echo_keeps_mobile_keyboard_input_connected(
@@ -5563,22 +6433,10 @@ def test_delayed_draft_echo_keeps_mobile_keyboard_input_connected(
         _open_chat_page(page)
         if resized:
             page.get_by_test_id("composer-resize-handle").press("ArrowUp")
-        page.evaluate("""() => {
-            const original = fetch.bind(window);
-            window.fetch = async (url, options) => {
-                const response = await original(url, options);
-                if (new URL(url, location.href).pathname === '/fragments/chat/composer' && !window.heldComposer) {
-                    window.heldComposer = true;
-                    const markup = await response.text();
-                    await new Promise(resolve => { window.releaseComposer = resolve; });
-                    return new Response(markup, {status: response.status});
-                }
-                return response;
-            };
-        }""")
+        _hold_next_response(page, "/fragments/chat/composer")
         input_field = page.get_by_test_id("message-input")
         input_field.fill("Mobile keyboard input")
-        page.wait_for_function("() => typeof window.releaseComposer === 'function'")
+        page.wait_for_function("() => typeof window.releaseResponse === 'function'")
         page.clock.install()
         page.clock.pause_at("2030-01-01T00:00:00Z")
         input_field.focus()
@@ -5607,7 +6465,7 @@ def test_delayed_draft_echo_keeps_mobile_keyboard_input_connected(
             });
             const setSelection = keyboardInput.setSelectionRange.bind(keyboardInput);
             keyboardInput.setSelectionRange = (...args) => { window.selectionWrites += 1; setSelection(...args); };
-            window.releaseComposer();
+            window.releaseResponse();
         }""")
         page.wait_for_function("() => document.getElementById('chat-fragment').dataset.draftRevision === '1'")
         assert page.evaluate("""() => (
@@ -6000,9 +6858,28 @@ def test_draft_preservation_rejects_a_missing_composer(browser_page: Page) -> No
         const drafts = new DraftController(() => draft, message => { error = message; });
         drafts.handleInput();
         draft = null;
-        return {preserved: await drafts.preserve(), dirty: drafts.isDirty, error};
+        return {preserved: await drafts.flush(), dirty: drafts.isDirty, error};
     }""")
     assert result == {"preserved": False, "dirty": True, "error": "Could not save the current draft"}
+
+
+def test_invalid_draft_receipt_keeps_the_local_edit_for_retry(browser_page: Page) -> None:
+    _open_chat_page(browser_page)
+    browser_page.route("**/chat/draft", lambda route: route.fulfill(json={"draft_revision": "invalid"}), times=1)
+    message = browser_page.get_by_test_id("message-input")
+    revision = browser_page.locator('.jouzetsu-composer-form [name="draft_revision"]')
+    original = revision.input_value()
+    message.fill("Keep this edit")
+    notice = browser_page.locator("#notice-area")
+    expect(notice).to_contain_text("Could not save the current draft")
+    expect(revision).to_have_value(original)
+    expect(message).to_have_value("Keep this edit")
+    with browser_page.expect_response("**/chat/draft") as saved:
+        notice.get_by_role("button", name="Retry").click()
+    assert saved.value.ok
+    expect(revision).to_have_value(str(saved.value.json()["draft_revision"]))
+    browser_page.reload()
+    expect(message).to_have_value("Keep this edit")
 
 
 def test_chat_home_navigation_retains_a_rejected_draft(browser_page: Page, browser_server: BrowserServer) -> None:
@@ -6079,6 +6956,24 @@ def test_access_refresh_keeps_expansion_with_its_device(browser_page: Page, brow
     _refresh_utility_in_background(browser_page)
     expect(expanded.locator("..")).to_have_js_property("open", True)
     expect(browser_page.get_by_test_id(f"device-card-toggle-{second}").locator("..")).to_have_js_property("open", False)
+
+
+def test_utility_refresh_restores_the_direction_of_a_text_selection(browser_page: Page) -> None:
+    _open_utility_page(browser_page, "/settings")
+    prompt = browser_page.get_by_test_id("global-prompt")
+    prompt.evaluate("""field => {
+        field.value = 'Original prompt';
+        field.focus();
+        field.setSelectionRange(1, 7, 'backward');
+    }""")
+
+    _refresh_utility_in_background(browser_page)
+
+    expect(prompt).to_have_value("Background refresh")
+    expect(prompt).to_be_focused()
+    expect(prompt).to_have_js_property("selectionStart", 1)
+    expect(prompt).to_have_js_property("selectionEnd", 7)
+    expect(prompt).to_have_js_property("selectionDirection", "backward")
 
 
 def test_utility_refresh_coalesces_overlapping_updates(browser_page: Page) -> None:
@@ -6363,6 +7258,15 @@ def test_chats_workspace_restores_independent_browser_selections(
         context.close()
 
 
+def _resource_count(page: Page, path: str) -> int:
+    return int(
+        page.evaluate(
+            "path => performance.getEntriesByType('resource').filter(e => new URL(e.name).pathname === path).length",
+            path,
+        )
+    )
+
+
 def test_long_transcript_draft_updates_only_refresh_composers(
     browser_page: Page, browser_server: BrowserServer, chromium_browser: Browser
 ) -> None:
@@ -6402,18 +7306,8 @@ def test_long_transcript_draft_updates_only_refresh_composers(
         expect(browser_page.get_by_test_id("remove-draft-image")).to_have_count(1)
         for page in (browser_page, other):
             assert page.evaluate("window.transcriptMutations") == 0
-            assert (
-                page.evaluate(
-                    "performance.getEntriesByType('resource').filter(e => new URL(e.name).pathname === '/fragments/chat').length"
-                )
-                == 0
-            )
-            assert (
-                page.evaluate(
-                    "performance.getEntriesByType('resource').filter(e => new URL(e.name).pathname === '/fragments/chat/composer').length"
-                )
-                > 0
-            )
+            assert _resource_count(page, "/fragments/chat") == 0
+            assert _resource_count(page, "/fragments/chat/composer") > 0
         assert len(browser_server.state.chats[0].messages) == 160
     finally:
         context.close()
@@ -6447,33 +7341,42 @@ def test_focused_draft_refresh_preserves_running_generation_status(
         context.close()
 
 
+def test_delayed_full_refresh_preserves_acknowledged_draft(browser_page: Page, browser_server: BrowserServer) -> None:
+    _expose_event_source(browser_page)
+    _open_chat_page(browser_page)
+    browser_server.state.chats[0].title = "Updated title"
+    browser_page.evaluate("performance.clearResourceTimings()")
+    _hold_next_response(browser_page, "/fragments/chat")
+    _refresh_chat_from_event(browser_page)
+    field = browser_page.get_by_test_id("message-input")
+    field.fill("Newer draft")
+    fragment = browser_page.locator("#chat-fragment")
+    expect(fragment).to_have_attribute("data-draft-revision", "1")
+    with browser_page.expect_response("**/fragments/chat/composer?*"):
+        browser_page.evaluate("window.releaseResponse()")
+        _wait_for_animation_frames(browser_page)
+        assert fragment.get_attribute("data-draft-revision") == "1"
+        assert field.input_value() == "Newer draft"
+    expect(browser_page.get_by_test_id("active-chat-title")).to_have_text("Updated title")
+    assert _resource_count(browser_page, "/fragments/chat") == 1
+
+
 def test_delayed_composer_response_cannot_replace_a_newly_selected_chat(
     browser_page: Page, browser_server: BrowserServer
 ) -> None:
     _open_chat_page(browser_page)
     _create_chat_in_background(browser_page)
     second = browser_server.state.chats[0]
-    browser_page.evaluate("""() => {
-        const original = fetch.bind(window);
-        window.fetch = async (url, options) => {
-            const response = await original(url, options);
-            if (new URL(url, location.href).pathname === '/fragments/chat/composer' && !window.heldComposer) {
-                window.heldComposer = true;
-                await new Promise((resolve) => { window.releaseComposer = resolve; });
-                window.composerReleased = true;
-            }
-            return response;
-        };
-    }""")
+    _hold_next_response(browser_page, "/fragments/chat/composer")
     browser_page.get_by_test_id("message-input").fill("First-chat draft")
-    browser_page.wait_for_function("() => typeof window.releaseComposer === 'function'")
+    browser_page.wait_for_function("() => typeof window.releaseResponse === 'function'")
     browser_page.get_by_test_id("open-nav-button").click()
     browser_page.locator(f'a[href="/chats/{second.id}"]').click()
     browser_page.wait_for_function(
         "id => document.getElementById('chat-fragment').dataset.chatId === id",
         arg=second.id,
     )
-    browser_page.evaluate("window.releaseComposer()")
-    browser_page.wait_for_function("() => window.composerReleased === true")
+    browser_page.evaluate("window.releaseResponse()")
+    _wait_for_animation_frames(browser_page)
     expect(browser_page.get_by_test_id("message-input")).to_have_value("")
     expect(browser_page).to_have_url(f"{browser_server.base_url}/chats/{second.id}")

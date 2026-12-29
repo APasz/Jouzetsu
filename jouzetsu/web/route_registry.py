@@ -43,6 +43,7 @@ from ..backend_models import (
 )
 from ..backend_protocol import BackendError, BackendReachability, QueueJob
 from ..character_presets import CharacterNameSuggestionsCatalog, CharacterPresetCatalog
+from ..chat_codec import decode_image_crop
 from ..config import (
     AppConfig,
     GenerationSettings,
@@ -54,13 +55,16 @@ from ..config import (
 from ..image_generation import ImageInputs
 from ..image_storage import ImageCleanup, ImageStorage
 from ..inference import GenerationMode, RevisionConflict
+from ..json_codec import unique_object
 from ..model_downloads import ModelDownloadRequest, huggingface_repository
 from ..models import (
+    AspectRatio,
     Character,
     CharacterField,
     Chat,
     ChatPromptMode,
     ImageAttachment,
+    ImageCrop,
     Message,
     chat_prompt_mode_from_text,
     image_attachments_from_json,
@@ -649,20 +653,30 @@ def _image_workflow(form: _FormValues) -> ModelRef:
     return ModelRef(BackendId(backend_id), name)
 
 
-def _selected_source(form: _FormValues) -> str | None:
-    """Preserve an omitted picker and distinguish it from an explicit removal."""
-    sources = form.texts("source_id")
-    if len(sources) > 1:
-        raise ValueError("select just one source image")
-    return sources[0] if sources else None
-
-
 def _image_inputs(form: _FormValues) -> ImageInputs:
     return tuple(
         (name.removeprefix(PARAMETER_PREFIX), form.text(name))
         for name, _ in form.values.multi_items()
         if name.startswith(PARAMETER_PREFIX)
     )
+
+
+def _locked_ratio(form: _FormValues) -> AspectRatio | None:
+    value = form.optional_text("locked_ratio")
+    return AspectRatio.parse(value.strip()) if value is not None else None
+
+
+def _source_crop(form: _FormValues) -> ImageCrop | None:
+    value = form.optional_text("source_crop")
+    if value is None:
+        return None
+    try:
+        crop = decode_image_crop(json.loads(value, object_pairs_hook=unique_object))
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("invalid source crop") from exc
+    if crop is None:
+        raise ValueError("invalid source crop")
+    return crop
 
 
 def _register_chat_routes(context: RouteContext) -> None:
@@ -687,7 +701,9 @@ def _register_chat_routes(context: RouteContext) -> None:
                 images=context.state.session(chat_id).chat.draft_images if workflow is None else (),
                 workflow=workflow,
                 image_inputs=_image_inputs(form) if workflow is not None else (),
-                source_id=_selected_source(form),
+                locked_ratio=_locked_ratio(form),
+                source_id=form.optional_text("source_id"),
+                crop=_source_crop(form),
             )
         except RevisionConflict as exc:
             return PlainTextResponse(str(exc), status_code=409)
@@ -712,7 +728,8 @@ def _register_chat_routes(context: RouteContext) -> None:
                     _image_workflow(form),
                     form.text("prompt"),
                     _image_inputs(form),
-                    source_id=_selected_source(form) or "",
+                    source_id=form.optional_text("source_id") or "",
+                    crop=_source_crop(form),
                 )
             if action == "regenerate-image":
                 return await runtime.regenerate_image(chat_id, revision, message_id)
@@ -928,8 +945,10 @@ def _register_chat_routes(context: RouteContext) -> None:
             workflow = _image_workflow(form) if form.has("workflow") else None
             if workflow and len(uploads) != 1:
                 raise ValueError("select exactly one source image")
-            if _selected_source(form):
+            if form.optional_text("source_id"):
                 raise ValueError("select just one source image")
+            if form.has("source_crop"):
+                raise ValueError("select a crop after uploading the new source image")
             images: list[ImageAttachment] = []
             total_bytes = 0
             limits = context.state.images.limits
@@ -947,9 +966,18 @@ def _register_chat_routes(context: RouteContext) -> None:
                         form.text("prompt"),
                         workflow=workflow,
                         image_inputs=_image_inputs(form),
+                        locked_ratio=_locked_ratio(form),
                         uploaded_source=images[0],
                     )
-                    return JSONResponse({"draft_revision": saved_revision, "source_id": images[0].id})
+                    source = images[0]
+                    return JSONResponse(
+                        {
+                            "draft_revision": saved_revision,
+                            "source_id": source.id,
+                            "width": source.width,
+                            "height": source.height,
+                        }
+                    )
                 chat = context.state.session(chat_id).chat
                 merged_images = tuple({image.id: image for image in (*chat.draft_images, *images)}.values())
                 limits.validate_image_count(len(merged_images))

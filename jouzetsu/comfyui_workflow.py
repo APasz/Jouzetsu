@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Container
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final, NotRequired, TypedDict, cast
@@ -24,6 +25,7 @@ from .image_generation import (
     WorkflowParameter,
 )
 from .image_storage import ImageLimits
+from .json_codec import unique_object
 
 _PROMPT_KEY: Final = "prompt"
 _PLACEHOLDERS: Final = {"{{" + key + "}}": key for key in (_PROMPT_KEY, SEED_KEY, NEGATIVE_KEY, SOURCE_KEY)}
@@ -37,6 +39,7 @@ class Node(TypedDict):
 
 type Graph = dict[str, Node]
 type Bindings = dict[str, dict[str, str]]
+type _Target = tuple[str, str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,10 +49,33 @@ class _Range:
     maximum: int
     step: int | None = None
     dimension: Dimension | None = None
+    is_batch_size: bool = False
+
+
+def _shared_range(presets: list[_Range]) -> _Range | None:
+    """Intersect automatic limits before applying the primitive's explicit overrides."""
+    if not presets:
+        return None
+    first = presets[0]
+    if len(presets) == 1 or all(item == first for item in presets):
+        return first
+    # Only dimensions have automatic increments, all on the same 8 or 16 pixel grid.
+    strict = max(presets, key=lambda item: item.step or 1)
+    if all(item.dimension is not None for item in presets):
+        if all(item.dimension == first.dimension for item in presets):
+            return strict
+        return replace(strict, label="Size", dimension=None)
+    return _Range(
+        " / ".join(sorted({item.label for item in presets})),
+        max(item.minimum for item in presets),
+        min(item.maximum for item in presets),
+        strict.step,
+    )
 
 
 _DIMENSIONS: Final = {"width": _Range("Width", 64, 4096, 8, "width"), "height": _Range("Height", 64, 4096, 8, "height")}
-_LATENT: Final = {**_DIMENSIONS, "batch_size": _Range("Batch size", 1, ImageLimits().max_images_per_message)}
+_BATCH_SIZE: Final = _Range("Batch size", 1, ImageLimits().max_images_per_message, is_batch_size=True)
+_LATENT: Final = {**_DIMENSIONS, "batch_size": _BATCH_SIZE}
 _LATENT_16: Final = {**_LATENT, **{key: replace(value, step=16) for key, value in _DIMENSIONS.items()}}
 _STEPS: Final = _Range("Steps", 1, 150)
 _SAMPLING: Final = {"steps": _STEPS, "cfg": _Range("CFG", 0, 100), "denoise": _Range("Denoise", 0, 1)}
@@ -58,7 +84,7 @@ _COMMON: Final = {
     "EmptySD3LatentImage": _LATENT_16,
     "EmptyFlux2LatentImage": _LATENT_16,
     "ImageScale": _DIMENSIONS,
-    "RepeatLatentBatch": {"amount": _LATENT["batch_size"]},
+    "RepeatLatentBatch": {"amount": _BATCH_SIZE},
     "Flux2Scheduler": {**_DIMENSIONS, "steps": _STEPS},
     "KSampler": _SAMPLING,
     "KSamplerAdvanced": _SAMPLING,
@@ -68,11 +94,12 @@ _ALLOWED_FIELDS: Final = frozenset({"label", "min", "max", "step", "choices"})
 
 
 def _parameter(
-    key: str, name: str, value: object, options: dict[str, object], preset: _Range | None
+    key: str, name: str, value: object, options: dict[str, object], preset: _Range | None, source_scale_step: int | None
 ) -> WorkflowParameter:
     if options.keys() - _ALLOWED_FIELDS or type(value) not in (int, float, str, bool):
         raise ValueError("invalid workflow control or non-literal input")
-    label = options.get("label", preset.label if preset else name.replace("_", " ").title())
+    default_label = "Megapixels" if source_scale_step else name.replace("_", " ").title()
+    label = options.get("label", preset.label if preset else default_label)
     choices = options.get("choices", [])
     if "choices" in options and not isinstance(value, str):
         raise ValueError("only text parameters support choices")
@@ -99,32 +126,65 @@ def _parameter(
         limit("step", step),
         tuple(cast(list[str], choices)),
         dimension=preset.dimension if preset and type(value) is int else None,
+        source_scale_step=source_scale_step if type(value) is float else None,
+        is_batch_size=preset is not None and preset.is_batch_size and type(value) is int,
     )
 
 
-def _literal_target(graph: Graph, node_id: str, name: str) -> tuple[str, str] | None:
-    """Follow shared primitive dimensions without replacing or breaking graph edges."""
-    value = graph[node_id]["inputs"][name]
-    if type(value) in (int, float):
-        return node_id, name
+def _first_output(value: object) -> str | None:
+    """Return the upstream node ID for an edge from its first output."""
     if isinstance(value, list):
         link = cast(list[object], value)
         if len(link) == 2 and isinstance(link[0], str) and type(link[1]) is int and link[1] == 0:
-            source = graph.get(link[0])
-            if (
-                source
-                and source["class_type"] in ("PrimitiveInt", "PrimitiveFloat")
-                and type(source["inputs"].get("value")) in (int, float)
-            ):
-                return link[0], "value"
+            return link[0]
+    return None
+
+
+def _source_scale_step(graph: Graph, node_id: str, controls: Container[_Target]) -> int | None:
+    """Estimate output size only for a fixed increment and the unresized source."""
+    node = graph[node_id]
+    multiple = 1
+    if "resolution_steps" in node["inputs"]:
+        target = _literal_target(graph, node_id, "resolution_steps")
+        if target is None or target in controls:
+            return None
+        owner, name = target
+        multiple = graph[owner]["inputs"][name]
+        if type(multiple) is not int or multiple < 1:
+            return None
+
+    def image_input(target: Node) -> Node | None:
+        upstream = _first_output(target["inputs"].get("image"))
+        return graph.get(upstream) if upstream is not None else None
+
+    source = image_input(node)
+    if source and source["class_type"] == "JoinImageWithAlpha":
+        source = image_input(source)
+    image = source["inputs"].get("image") if source else None
+    return multiple if isinstance(image, str) and _PLACEHOLDERS.get(image) == SOURCE_KEY else None
+
+
+def _literal_target(graph: Graph, node_id: str, name: str) -> _Target | None:
+    """Follow shared primitive values without replacing or breaking graph edges."""
+    value = graph[node_id]["inputs"].get(name)
+    if type(value) in (int, float):
+        return node_id, name
+    if (
+        (upstream := _first_output(value)) is not None
+        and (source := graph.get(upstream))
+        and source["class_type"] in ("PrimitiveInt", "PrimitiveFloat")
+        and type(source["inputs"].get("value")) in (int, float)
+    ):
+        return upstream, "value"
     return None
 
 
 def _compile_controls(graph: Graph) -> tuple[Bindings, tuple[WorkflowParameter, ...]]:
     """Resolve shared inputs once and strip local control definitions from the API graph."""
     bindings: Bindings = {}
-    targets: dict[tuple[str, str], _Range | None] = {}
-    overrides: dict[tuple[str, str], dict[str, object] | None] = {}
+    targets: dict[_Target, list[_Range]] = {}
+    overrides: dict[_Target, dict[str, object] | None] = {}
+    scalers: dict[_Target, str | None] = {}
     placeholders: set[str] = set()
     negative_default: str | None = None
     for node_id, node in graph.items():
@@ -144,12 +204,14 @@ def _compile_controls(graph: Graph) -> tuple[Bindings, tuple[WorkflowParameter, 
                 negative_default = default
             bindings.setdefault(node_id, {})[name] = key
             placeholders.add(key)
+        if node["class_type"] == "ImageScaleToTotalPixels" and (
+            target := _literal_target(graph, node_id, "megapixels")
+        ):
+            # A shared control can drive several scalers with different inputs or step sizes.
+            scalers[target] = node_id if target not in scalers else None
         for name, preset in _COMMON.get(node["class_type"], {}).items():
-            if name in inputs and (target := _literal_target(graph, node_id, name)):
-                previous = targets.get(target)
-                # A scheduler and an image scaler may share a stricter latent dimension.
-                if not previous or (preset.step or 1) >= (previous.step or 1):
-                    targets[target] = preset
+            if target := _literal_target(graph, node_id, name):
+                targets.setdefault(target, []).append(preset)
         for name, options in controls.items():
             if name not in inputs or name in bindings.get(node_id, {}):
                 raise ValueError("custom controls require an existing literal input")
@@ -157,7 +219,7 @@ def _compile_controls(graph: Graph) -> tuple[Bindings, tuple[WorkflowParameter, 
             if target in overrides:
                 raise ValueError("multiple control definitions for the same input")
             overrides[target] = None if options is False else json_object(options)
-            targets.setdefault(target, None)
+            targets.setdefault(target, [])
     if _PROMPT_KEY not in placeholders:
         raise ValueError("missing prompt binding")
 
@@ -166,15 +228,18 @@ def _compile_controls(graph: Graph) -> tuple[Bindings, tuple[WorkflowParameter, 
         parameters.append(SOURCE_PARAMETER)
     if NEGATIVE_KEY in placeholders:
         parameters.append(WorkflowParameter(NEGATIVE_KEY, "Negative prompt", negative_default or ""))
-    for target, preset in targets.items():
-        options = overrides.get(target, {})
+    for target, options in overrides.items():
         if options is None:
-            continue
+            del targets[target]
+    for target, presets in targets.items():
         node_id, name = target
         key = f"{node_id}.{name}"
         value = graph[node_id]["inputs"][name]
+        preset = _shared_range(presets)
+        scaler = scalers.get(target)
+        scale_step = _source_scale_step(graph, scaler, targets) if scaler is not None and preset is None else None
         try:
-            parameter = _parameter(key, name, value, options, preset)
+            parameter = _parameter(key, name, value, overrides.get(target) or {}, preset, scale_step)
         except ValueError:
             # A nonstandard literal outside the automatic range remains a fixed input.
             if target in overrides:
@@ -187,13 +252,6 @@ def _compile_controls(graph: Graph) -> tuple[Bindings, tuple[WorkflowParameter, 
     if len({parameter.key for parameter in parameters}) != len(parameters):
         raise ValueError("ambiguous workflow parameter names")
     return bindings, tuple(parameters)
-
-
-def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    fields = dict(pairs)
-    if len(fields) != len(pairs):
-        raise ValueError("duplicate workflow key")
-    return fields
 
 
 def _finite_float(token: str) -> float:
@@ -218,7 +276,7 @@ class Workflow:
             graph = json_object(
                 json.loads(
                     path.read_bytes(),
-                    object_pairs_hook=_unique_object,
+                    object_pairs_hook=unique_object,
                     parse_float=_finite_float,
                     parse_constant=_finite_float,
                 )
@@ -237,17 +295,15 @@ class Workflow:
                 f"Invalid workflow {path.name}. Use ComfyUI API JSON with {{{{prompt}}}} and valid controls.",
             ) from exc
 
-    def prepare(
-        self, prompt: str, inputs: ImageInputs = (), *, source_name: str | None = None
-    ) -> tuple[Graph, tuple[ImageSetting, ...]]:
-        """Validate the requested settings and capture the exact submitted values."""
+    def resolve(self, inputs: ImageInputs, *, has_source: bool) -> tuple[ImageSetting, ...]:
+        """Validate all controls and choose the seed before a job can enter the queue."""
         supplied = dict(inputs)
         if len(supplied) != len(inputs):
             raise ValueError("duplicate workflow input")
         if SOURCE_PARAMETER in self.parameters:
-            if not source_name:
+            if not has_source:
                 raise ValueError("Choose a source image for this workflow.")
-        elif source_name is not None:
+        elif has_source:
             raise ValueError("This workflow does not accept a source image.")
         settings = tuple(
             ImageSetting(parameter.key, parameter.label, parameter.resolve(supplied.pop(parameter.key, None)))
@@ -258,6 +314,10 @@ class Workflow:
             raise ValueError("This workflow does not support a random seed.")
         if supplied:
             raise ValueError("The workflow no longer accepts these settings. Review the controls in Generate image.")
+        return settings
+
+    def bind_settings(self, prompt: str, settings: tuple[ImageSetting, ...], *, source_name: str | None) -> Graph:
+        """Bind resolved values to this captured workflow once the source filename is known."""
         values = {item.key: item.value for item in settings}
         values[_PROMPT_KEY] = prompt
         if source_name is not None:
@@ -269,7 +329,16 @@ class Workflow:
             for name, key in names.items():
                 node["inputs"][name] = values[key]
             bound[node_id] = node
-        return bound, settings
+        return bound
+
+    def prepare(
+        self, prompt: str, inputs: ImageInputs = (), *, source_name: str | None = None
+    ) -> tuple[Graph, tuple[ImageSetting, ...]]:
+        """Resolve and bind a workflow with an already available source."""
+        if source_name == "":
+            raise ValueError("Choose a source image for this workflow.")
+        settings = self.resolve(inputs, has_source=source_name is not None)
+        return self.bind_settings(prompt, settings, source_name=source_name), settings
 
     def bind(self, prompt: str, inputs: ImageInputs = ()) -> Graph:
         return self.prepare(prompt, inputs)[0]

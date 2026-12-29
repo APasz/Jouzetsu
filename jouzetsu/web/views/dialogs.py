@@ -114,6 +114,8 @@ def _image_details(message: Message) -> tuple[HTML, ...]:
     if generation := message.image_generation:
         if generation.source:
             rows.append(_detail_row("Source image", generation.source.name))
+        if crop := generation.crop:
+            rows.append(_detail_row("Source crop", f"{crop.width} × {crop.height} at ({crop.left}, {crop.top})"))
         rows.append(_detail_row("Generation time", f"{generation.duration_seconds:.2f} s"))
         rows.extend(_detail_row(item.label, str(item.value)) for item in generation.settings)
     return tuple(rows)

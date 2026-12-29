@@ -11,6 +11,14 @@ from typing import Final, Literal, cast
 _SURROGATES: Final[re.Pattern[str]] = re.compile(r"[\ud800-\udfff]")
 
 
+def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Reject duplicate JSON keys before a later value can overwrite an earlier one."""
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return fields
+
+
 def is_utf8_text(value: str) -> bool:
     """JSON escapes can decode to unpaired surrogates that cannot be saved or rendered."""
     return value.isascii() or _SURROGATES.search(value) is None

@@ -51,12 +51,13 @@ from .views.context import PageContext
 from .views.icons import ICON_VIEW_BOX, icon_sprite_url
 
 _ASSET_DIRECTORY: Path = Path(__file__).resolve().parent / "static"
-_THEME_STYLESHEETS: Final[tuple[str, ...]] = (
+THEME_STYLESHEETS: Final[tuple[str, ...]] = (
     "theme/foundation.css",
     "theme/chat.css",
     "theme/composer.css",
     "theme/panels.css",
     "theme/workspace.css",
+    "theme/image-studio.css",
     "theme/diagnostics.css",
     "theme/notices.css",
     "theme/responsive.css",
@@ -141,7 +142,7 @@ class WebApplication:
                     href=app_icon_url(config.ui.icon_colors),
                     type="image/svg+xml",
                 ),
-                *(Link(rel="stylesheet", href=_static_asset_url(stylesheet)) for stylesheet in _THEME_STYLESHEETS),
+                *(Link(rel="stylesheet", href=_static_asset_url(stylesheet)) for stylesheet in THEME_STYLESHEETS),
                 Link(rel="stylesheet", href="/theme.css", data_live_theme="true"),
                 Script(src=_static_asset_url("app.js"), type="module"),
             ),

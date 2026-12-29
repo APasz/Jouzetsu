@@ -33,7 +33,7 @@ from jouzetsu.models import (
 )
 from jouzetsu.state import AppState
 from jouzetsu.storage import ChatStorage
-from jouzetsu.web.application import WebApplication
+from jouzetsu.web.application import THEME_STYLESHEETS, WebApplication
 from jouzetsu.web.security import CSRF_HEADER_NAME
 from jouzetsu.web.ui_events import UiEventBroker
 
@@ -41,16 +41,6 @@ _LOCAL_DEVICE_ID: Final[str] = "dvc_localhost-device-0001"
 _REMOTE_DEVICE_ID: Final[str] = "dvc_remote-device-0001"
 _CHAT_CLIENT_DIRECTORY: Final[Path] = Path(__file__).parents[1] / "jouzetsu" / "web" / "static"
 _THEME_DIRECTORY: Final[Path] = _CHAT_CLIENT_DIRECTORY / "theme"
-_THEME_STYLESHEETS: Final[tuple[str, ...]] = (
-    "foundation.css",
-    "chat.css",
-    "composer.css",
-    "panels.css",
-    "workspace.css",
-    "diagnostics.css",
-    "notices.css",
-    "responsive.css",
-)
 
 
 def _chat_client_source() -> str:
@@ -66,7 +56,9 @@ def _chat_client_source() -> str:
 def _theme_styles() -> str:
     """Return the complete stylesheet in its cascade order."""
 
-    return "\n".join((_THEME_DIRECTORY / stylesheet).read_text(encoding="utf-8") for stylesheet in _THEME_STYLESHEETS)
+    return "\n".join(
+        (_CHAT_CLIENT_DIRECTORY / stylesheet).read_text(encoding="utf-8") for stylesheet in THEME_STYLESHEETS
+    )
 
 
 def _build_state(
@@ -156,7 +148,7 @@ def test_character_client_adds_template_fields_without_duplicate_or_destructive_
     assert "#applyPresets(button)" in script
     assert "const normalizedFieldLabel" in script
     assert "const normalizedFieldLabel = (value) => value.trim().toLowerCase();" in script
-    assert "addedRows.push(...addPresetRows(fields, presetFields(selectedBase)));" in script
+    assert "addPresetRows(fields, definitions)" in script
     assert "removePresetRows" not in script
     assert "#syncPromptPreview(form)" in script
     assert "#syncPromptMode(form)" in script
@@ -489,7 +481,8 @@ def test_chat_page_renders_the_message_details_context_menu_and_dialog() -> None
 def test_chat_client_preserves_drafts_and_focuses_the_edit_composer() -> None:
     script: str = _chat_client_source()
 
-    assert "async preserve()" in script
+    assert "await this.#drafts.flush()" in script
+    assert "await this.#imageDrafts.flush()" in script
     assert "const enteringEditMode" in script
     assert "this.#composer.focusInput(renderedInput);" in script
     assert "#syncEditValidation(form, input)" in script

@@ -3,31 +3,35 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections import Counter
 from collections.abc import Iterator
 from typing import Final, Literal, NamedTuple
 
 from ...backend_codec import backend_fingerprint
 from ...backend_models import BackendId
+from ...chat_codec import encode_image_crop
 from ...image_generation import NEGATIVE_KEY, SOURCE_PARAMETER, ImageInputs, WorkflowParameter
-from ...models import Chat, ImageAttachment, ImageMediaType
+from ...models import Chat, ImageAttachment, ImageCrop, ImageMediaType
 from ..html import (
     H2,
     HTML,
     A,
     Button,
+    Details,
     Dialog,
     Div,
     Fieldset,
     Form,
     Img,
     Input,
+    Label,
     Noscript,
     Option,
-    P,
     Select,
     Small,
     Span,
+    Summary,
     Textarea,
 )
 from .backends import memory_release_form_id, render_memory_release
@@ -43,7 +47,6 @@ _IMAGE_WORKFLOW_SUFFIX: Final = " - Image to image"
 _NO_SOURCE_LABEL: Final = "None (text to image)"
 _VIEWER_ID: Final = "image-viewer"
 PARAMETER_PREFIX: Final = "parameter."
-_ASPECT_RATIOS: Final = ((1, 1), (4, 3), (3, 4), (3, 2), (2, 3), (16, 9), (9, 16), (21, 9))
 _ACCEPT_IMAGES: Final = ",".join(media.value for media in ImageMediaType)
 
 
@@ -102,10 +105,12 @@ def _parameter_field(
         attributes["data_text_name"] = PARAMETER_PREFIX + text_key if text_key else ""
         attributes["data_image_name"] = PARAMETER_PREFIX + image_key if image_key else ""
     if parameter.key == NEGATIVE_KEY:
-        return field(
-            parameter.label,
-            Textarea(_textarea_value(value), rows=2, placeholder="Optional", **attributes),
-            classes="jouzetsu-negative-prompt",
+        return Details(
+            Summary(Span(parameter.label), Small(data_setting_summary="true", aria_hidden="true")),
+            Textarea(
+                _textarea_value(value), rows=2, placeholder="What to avoid…", aria_label=parameter.label, **attributes
+            ),
+            cls="jouzetsu-negative-prompt",
         )
     if choices := parameter.options:
         unavailable = value not in choices
@@ -127,39 +132,180 @@ def _parameter_field(
             required=parameter.default is not None,
             placeholder="Random" if parameter.default is None else None,
             data_dimension=parameter.dimension,
+            data_source_scale_step=parameter.source_scale_step,
+            inputmode="numeric" if parameter.dimension or parameter.is_batch_size else None,
+            aria_label=parameter.label if parameter.is_batch_size else None,
             **attributes,
+        )
+    if parameter.is_batch_size:
+
+        def stepper(icon: Literal["minus", "plus"], label: str) -> HTML:
+            return Button(
+                render_icon(icon),
+                type="button",
+                cls="jouzetsu-button",
+                aria_label=f"{label} {parameter.label.lower()}",
+                data_batch_step=icon,
+            )
+
+        return Div(
+            Span(parameter.label, cls="jouzetsu-section-title"),
+            Div(stepper("minus", "Decrease"), control, stepper("plus", "Increase")),
+            cls="jouzetsu-batch-size",
         )
     return field(parameter.label, control)
 
 
-def _dimension_actions(choice: _WorkflowChoice, selected: str) -> HTML | None:
-    def supports_resize(item: ModelChoice) -> bool:
-        axes = [parameter.dimension for parameter in item.workflow_parameters if parameter.dimension]
-        return axes.count("height") == axes.count("width") == 1
+type _ResolutionAction = Literal["undo", "reset", "swap", "apply", "cancel", "source-ratio", "source-size"]
 
-    resizable = [item.key for item in choice if item is not None and supports_resize(item)]
-    if not resizable:
-        return None
-    only = resizable[0] if choice.edit and len(resizable) == 1 else None
+
+def _resolution_controls() -> HTML:
+    """Share one set of shortcuts. The active workflow supplies the actual numeric inputs."""
+
+    def action(label: str, name: _ResolutionAction, *, description: str = "") -> HTML:
+        return Button(
+            label,
+            type="button",
+            cls="jouzetsu-button",
+            data_resolution_action=name,
+            aria_label=description or None,
+            title=description or None,
+        )
+
     return Div(
-        Select(
-            Option("Aspect ratio…", value=""),
-            *(Option(f"{width}:{height}", value=f"{width}:{height}") for width, height in _ASPECT_RATIOS),
-            aria_label="Apply aspect ratio",
-            data_aspect_ratio="true",
+        Div(
+            Span(Span(data_shape="true"), cls="jouzetsu-shape-preview", aria_hidden="true"),
+            Div(
+                Span("Resolution", cls="jouzetsu-section-title"),
+                Small(data_resolution_summary="true", cls="jouzetsu-form-help"),
+            ),
+            action("Undo", "undo", description="Undo size change"),
+            action("Reset", "reset", description="Reset resolution"),
+            cls="jouzetsu-resolution-heading",
         ),
-        Button("Swap width and height", type="button", cls="jouzetsu-button", data_swap_dimensions="true"),
-        cls="jouzetsu-dimension-actions",
-        data_resize_workflow=only,
-        hidden=only is not None and only != selected,
+        Div(
+            Button(
+                render_icon("lock"),
+                Span("Lock"),
+                type="button",
+                cls="jouzetsu-button",
+                data_resolution_action="lock",
+                aria_label="Lock aspect ratio",
+                aria_pressed="false",
+            ),
+            action("Swap", "swap", description="Swap width and height"),
+            cls="jouzetsu-resolution-fields",
+        ),
+        Div(data_quick_ratios="true", role="group", aria_label="Common aspect ratios"),
+        Select(aria_label="Apply aspect ratio", title="Aspect ratio", data_aspect_ratio="true"),
+        Select(aria_label="Resolution presets", data_size_preset="true"),
+        Div(
+            Input(
+                type="text",
+                aria_label="Custom aspect ratio",
+                placeholder="e.g. 5:3",
+                autocomplete="off",
+                maxlength=24,
+            ),
+            action("Apply", "apply"),
+            action("Cancel", "cancel"),
+            data_custom_ratio="true",
+            hidden=True,
+        ),
+        Div(
+            action("Match source ratio", "source-ratio"),
+            action("Match source size", "source-size"),
+            data_match_source="true",
+            hidden=True,
+        ),
+        Small(
+            Span("Paste a size or ratio into either field.", data_resolution_hint="true"),
+            Span(role="status", data_resolution_notice="true"),
+            cls="jouzetsu-form-help jouzetsu-resolution-help",
+        ),
+        cls="jouzetsu-resolution",
+        role="group",
+        aria_label="Resolution",
+        data_resolution="true",
+        hidden=True,
+    )
+
+
+def _viewfinder(source: ImageAttachment | None, crop: ImageCrop | None) -> HTML:
+    """Keep the original and the selected region separate, including in saved drafts."""
+    return Div(
+        Input(
+            type="hidden",
+            name="source_crop",
+            disabled=crop is None,
+            value=json.dumps(encode_image_crop(crop), separators=(",", ":")) if crop else "",
+        ),
+        Div(
+            Div(
+                Img(
+                    alt="Source preview",
+                    draggable="false",
+                    loading="lazy",
+                    src=f"/images/{source.id}?thumbnail=1" if source else None,
+                ),
+                Button(
+                    Span(data_crop_frame="true"),
+                    type="button",
+                    aria_label="Move crop",
+                    aria_describedby="crop-help",
+                    data_crop_move="true",
+                ),
+                data_crop_stage="true",
+            ),
+            cls="jouzetsu-viewfinder-stage",
+        ),
+        Div(
+            Small(data_crop_size="true"),
+            Small(id="crop-help", cls="jouzetsu-form-help"),
+            cls="jouzetsu-viewfinder-caption",
+        ),
+        Div(
+            Label(
+                Span("Zoom", cls="jouzetsu-field-label"),
+                Input(type="range", min=1, max=4, step=0.01, value=1, data_crop_zoom="true"),
+                Small("1×", aria_hidden="true", data_zoom_label="true"),
+            ),
+            Button(
+                "Grid",
+                type="button",
+                cls="jouzetsu-button",
+                data_crop_grid="true",
+                aria_pressed="false",
+                title="Show or hide thirds grid",
+            ),
+            Button(
+                "Reset crop",
+                type="button",
+                cls="jouzetsu-button",
+                data_crop_reset="true",
+                aria_label="Reset crop",
+                title="Restore the full image and its aspect ratio",
+            ),
+            cls="jouzetsu-viewfinder-tools",
+        ),
+        cls="jouzetsu-viewfinder",
+        data_viewfinder="true",
+        hidden=source is None,
     )
 
 
 def _source_picker(
-    chat: Chat, selected: ImageAttachment | None, *, mode: Literal["hidden", "text", "edit", "required"]
+    chat: Chat,
+    selected: ImageAttachment | None,
+    crop: ImageCrop | None,
+    *,
+    mode: Literal["hidden", "text", "edit", "required"],
 ) -> HTML:
-    """Share a single list and thumbnail across all image-to-image workflows."""
-    images = {image.id: image for image in chat.image_attachments()}
+    """Share a single source and viewfinder across all image-to-image workflows."""
+    # Resolve duplicate identifiers in the same order as Chat.image_source.
+    images: dict[str, ImageAttachment] = {}
+    for image in chat.image_attachments():
+        images.setdefault(image.id, image)
     paired = mode in ("text", "edit")
     enabled = mode != "hidden"
     # Older text drafts could retain a source while the picker was hidden.
@@ -167,46 +313,48 @@ def _source_picker(
     if retained:
         selected = None
     return Fieldset(
-        Img(
-            alt="Source preview",
-            src=f"/images/{selected.id}?thumbnail=1" if enabled and selected else None,
-            hidden=not (enabled and selected),
-            loading="lazy",
-            width=72,
-            height=72,
-        ),
-        field(
-            SOURCE_PARAMETER.label,
-            Select(
-                Option("Choose from this chat…", value="", label=_NO_SOURCE_LABEL if paired else None),
-                *(
-                    Option(
-                        f"{image.name} · {image.width} × {image.height}",
-                        value=image.id,
-                        selected=selected is not None and selected.id == image.id,
-                    )
-                    for image in reversed(images.values())
+        Div(
+            field(
+                SOURCE_PARAMETER.label,
+                Select(
+                    Option("Choose from this chat…", value="", label=_NO_SOURCE_LABEL if paired else None),
+                    *(
+                        Option(
+                            f"{image.name} · {image.width} × {image.height}",
+                            value=image.id,
+                            data_width=image.width,
+                            data_height=image.height,
+                            selected=selected is not None and selected.id == image.id,
+                        )
+                        for image in reversed(images.values())
+                    ),
+                    name="source_id",
+                    required=not paired,
+                    data_no_source_label=_NO_SOURCE_LABEL,
+                    data_retained_source=retained.id if retained else None,
                 ),
-                name="source_id",
-                required=not paired,
-                data_no_source_label=_NO_SOURCE_LABEL,
-                data_retained_source=retained.id if retained else None,
             ),
+            Button(
+                "Upload", type="button", cls="jouzetsu-button", aria_label="Upload image", data_source_upload="true"
+            ),
+            Button(
+                render_icon("close"),
+                type="button",
+                cls="jouzetsu-button",
+                aria_label="Remove source",
+                title="Remove source",
+                data_remove_source="true",
+                hidden=not selected,
+            ),
+            Input(type="file", accept=_ACCEPT_IMAGES, hidden=True, data_source_file="true"),
+            cls="jouzetsu-source-controls",
         ),
-        Button("Upload image", type="button", cls="jouzetsu-button", data_source_upload="true"),
-        Button("Remove source", type="button", cls="jouzetsu-button", data_remove_source="true", hidden=not selected),
-        Input(type="file", accept=_ACCEPT_IMAGES, hidden=True, data_source_file="true"),
+        _viewfinder(selected if enabled else None, crop),
         Small(
-            "Choose, paste or drop a source for image-to-image.",
+            "Choose, paste or drop an image to edit it.",
             cls="jouzetsu-form-help",
             data_source_hint="true",
-            hidden=not paired or selected is not None,
-        ),
-        Small(
-            "Generate sends the original image to ComfyUI and saves it with the result.",
-            cls="jouzetsu-form-help",
-            data_source_notice="true",
-            hidden=paired and selected is None,
+            hidden=selected is not None,
         ),
         cls="jouzetsu-workflow-fields jouzetsu-source-picker",
         data_source_picker="true",
@@ -215,13 +363,13 @@ def _source_picker(
     )
 
 
-def _parameter_fields(choice: _WorkflowChoice, values: dict[str, str], *, editing: bool) -> Iterator[HTML]:
-    """Render one input for each compatible pair. Keep ambiguous or mode-specific inputs independent."""
+def _parameter_bindings(choice: _WorkflowChoice) -> Iterator[tuple[WorkflowParameter, str | None, str | None]]:
+    """Share compatible inputs across variants, keeping ambiguous or mode-specific inputs independent."""
     parameters = choice.primary.workflow_parameters
     if choice.edit is None:
         for item in parameters:
             if item != SOURCE_PARAMETER:
-                yield _parameter_field(item, values, text_key=item.key, image_key=item.key, editing=False)
+                yield item, item.key, item.key
         return
 
     remaining = {item.key: item for item in choice.edit.workflow_parameters if item != SOURCE_PARAMETER}
@@ -233,13 +381,13 @@ def _parameter_fields(choice: _WorkflowChoice, values: dict[str, str], *, editin
         if other is not None:
             del remaining[other.key]
             if item.shares_control_with(other):
-                yield _parameter_field(item, values, text_key=item.key, image_key=other.key, editing=editing)
+                yield item, item.key, other.key
                 continue
-        yield _parameter_field(item, values, text_key=item.key, image_key=None, editing=editing)
+        yield item, item.key, None
         if other is not None:
-            yield _parameter_field(other, values, text_key=None, image_key=other.key, editing=editing)
+            yield other, None, other.key
     for item in remaining.values():
-        yield _parameter_field(item, values, text_key=None, image_key=item.key, editing=editing)
+        yield item, None, item.key
 
 
 def _workflow_controls(
@@ -248,26 +396,55 @@ def _workflow_controls(
     selected: str,
     inputs: ImageInputs,
     source: ImageAttachment | None,
+    crop: ImageCrop | None,
     *,
     active: _WorkflowChoice | None,
 ) -> HTML:
     values = dict(inputs)
     # Refresh the form only for changed graph definitions or a newer draft, independently of live input values.
     schema = tuple((item.key, item.workflow_parameters) for choice in choices for item in choice if item is not None)
-    groups = [
-        Fieldset(
-            *_parameter_fields(choice, values if choice is active else {}, editing=selected == choice.edit_key),
-            _dimension_actions(choice, selected),
-            data_requires_source="true" if choice.requires_source else None,
-            cls="jouzetsu-form-grid jouzetsu-workflow-fields",
-            data_workflow_fields=choice.primary.key,
-            aria_label="Workflow settings",
-            disabled=choice is not active,
-            hidden=choice is not active,
+    negatives: list[HTML] = []
+    groups: list[HTML] = []
+    for choice in choices:
+        if not (choice.primary.workflow_parameters or choice.edit):
+            continue
+        settings: list[HTML] = []
+        batches: list[HTML] = []
+        attributes = {
+            "data_workflow_fields": choice.primary.key,
+            "disabled": choice is not active,
+            "hidden": choice is not active,
+        }
+        for parameter, text_key, image_key in _parameter_bindings(choice):
+            control = _parameter_field(
+                parameter,
+                values if choice is active else {},
+                text_key=text_key,
+                image_key=image_key,
+                editing=selected == choice.edit_key,
+            )
+            if parameter.key == NEGATIVE_KEY:
+                negatives.append(Fieldset(control, cls="jouzetsu-workflow-fields", **attributes))
+            elif parameter.is_batch_size:
+                batches.append(control)
+            else:
+                settings.append(control)
+        groups.append(
+            Fieldset(
+                *batches,
+                Details(
+                    Summary(Span("Sampling"), Small(data_setting_summary="true", aria_hidden="true")),
+                    Div(*settings, cls="jouzetsu-form-grid jouzetsu-workflow-fields", data_setting_fields="true"),
+                    data_sampling="true",
+                )
+                if settings
+                else None,
+                data_requires_source="true" if choice.requires_source else None,
+                cls="jouzetsu-workflow-fields jouzetsu-studio-settings",
+                aria_label="Workflow settings",
+                **attributes,
+            )
         )
-        for choice in choices
-        if choice.primary.workflow_parameters or choice.edit
-    ]
     if active is None and inputs:
         groups.append(
             Fieldset(
@@ -280,9 +457,21 @@ def _workflow_controls(
     else:
         mode = "required" if active and active.requires_source else "hidden"
     return Div(
-        _source_picker(chat, source, mode=mode) if any(item.edit or item.requires_source for item in choices) else None,
+        Div(
+            *negatives,
+            _source_picker(chat, source, crop, mode=mode)
+            if any(item.edit or item.requires_source for item in choices)
+            else None,
+            cls="jouzetsu-studio-source",
+        ),
         *groups,
+        _resolution_controls()
+        if any(item.dimension or item.source_scale_step for _, parameters in schema for item in parameters)
+        else None,
         data_workflow_controls="true",
+        data_locked_ratio=str(chat.image_draft.locked_ratio)
+        if chat.image_draft and chat.image_draft.locked_ratio
+        else None,
         data_workflow_schema=hashlib.sha256(repr(schema).encode()).hexdigest(),
         hidden=active is None or not (active.primary.workflow_parameters or active.edit),
     )
@@ -345,6 +534,7 @@ def render_generation_dialog(chat: Chat, workflows: tuple[ModelChoice, ...], *, 
     prompt = ""
     inputs: ImageInputs = ()
     source = chat.image_draft_source
+    crop = draft.crop if draft else None
     if draft is not None:
         selected = workflow_key(draft.workflow.backend_id, draft.workflow.model_id)
         prompt = draft.prompt
@@ -356,6 +546,7 @@ def render_generation_dialog(chat: Chat, workflows: tuple[ModelChoice, ...], *, 
         if previous.image_generation:
             inputs = previous.image_generation.variation_inputs
             source = previous.image_generation.source
+            crop = previous.image_generation.crop
     else:
         selected = next(
             (item.key for item in workflows if SOURCE_PARAMETER not in item.workflow_parameters), workflows[0].key
@@ -366,26 +557,38 @@ def render_generation_dialog(chat: Chat, workflows: tuple[ModelChoice, ...], *, 
         Div(
             Form(
                 Div(
-                    H2("Generate image", cls="jouzetsu-modal-title", id="generate-image-title"),
-                    close_dialog_button(IMAGE_DIALOG_ID),
-                    cls="jouzetsu-dialog-heading",
-                ),
-                _workflow_selector(choices, selected, active),
-                field(
-                    "Image prompt",
-                    Textarea(
-                        _textarea_value(prompt),
-                        name="prompt",
-                        rows=5,
-                        required=True,
-                        autofocus=True,
-                        placeholder="Describe the image you want…",
+                    Div(
+                        H2(
+                            render_icon("image"),
+                            "Generate image",
+                            cls="jouzetsu-modal-title",
+                            id="generate-image-title",
+                        ),
+                        _workflow_selector(choices, selected, active),
+                        close_dialog_button(IMAGE_DIALOG_ID),
+                        cls="jouzetsu-dialog-heading",
                     ),
+                    cls="jouzetsu-dialog-header",
                 ),
-                _workflow_controls(chat, choices, selected, inputs, source, active=active),
-                P(
-                    "Jouzetsu saves this draft in the chat. Generate sends your prompt and settings to ComfyUI.",
-                    cls="jouzetsu-form-help",
+                Div(
+                    Label(
+                        Span(
+                            Span("Image prompt", cls="jouzetsu-section-title"),
+                            Small(data_image_mode="true", cls="jouzetsu-form-help", aria_hidden="true"),
+                            cls="jouzetsu-studio-heading",
+                        ),
+                        Textarea(
+                            _textarea_value(prompt),
+                            name="prompt",
+                            rows=5,
+                            required=True,
+                            autofocus=True,
+                            placeholder="Describe the image you want…",
+                        ),
+                        cls="jouzetsu-field jouzetsu-studio-prompt",
+                    ),
+                    _workflow_controls(chat, choices, selected, inputs, source, crop, active=active),
+                    cls="jouzetsu-image-studio",
                 ),
                 id=_GENERATION_FORM_ID,
                 action="/chat/generate-image",
@@ -394,6 +597,11 @@ def render_generation_dialog(chat: Chat, workflows: tuple[ModelChoice, ...], *, 
             ),
             dialog_feedback(always_render=True),
             Div(
+                Small(
+                    "Draft autosaves to chat",
+                    Span(data_image_destination="true"),
+                    cls="jouzetsu-form-help jouzetsu-studio-draft",
+                ),
                 _memory_actions(workflows),
                 Button(
                     "Reset settings",
@@ -411,7 +619,7 @@ def render_generation_dialog(chat: Chat, workflows: tuple[ModelChoice, ...], *, 
                 ),
                 cls="jouzetsu-dialog-actions",
             ),
-            cls="jouzetsu-modal-card jouzetsu-dialog-body",
+            cls="jouzetsu-modal-card jouzetsu-studio-card",
         ),
         id=IMAGE_DIALOG_ID,
         data_image_dialog="true",

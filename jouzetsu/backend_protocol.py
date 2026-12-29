@@ -14,7 +14,7 @@ from typing import Final, Literal, Protocol, cast, runtime_checkable
 from .backend_models import BackendId, ModelRef, validate_model_descriptor
 from .image_generation import ImageGeneration, ImageInputs, WorkflowParameter, validate_image_inputs
 from .model_downloads import DownloadProgress, ModelDownloadRequest
-from .models import ImageAttachment, Role, validate_image_references, validate_image_source
+from .models import ImageAttachment, ImageCrop, Role, validate_image_references, validate_image_source
 from .runtime import (
     REASONING_OPTIONS,
     ChatStreamEvent,
@@ -130,10 +130,11 @@ class GenerationRequest:
     reasoning: ReasoningOption | None = None
     image_inputs: ImageInputs = ()
     image_source: ImageAttachment | None = None
+    image_crop: ImageCrop | None = None
 
     def __post_init__(self) -> None:
         validate_image_inputs(self.image_inputs)
-        validate_image_source(self.image_source)
+        validate_image_source(self.image_source, self.image_crop)
         if self.reasoning is not None and self.reasoning not in REASONING_OPTIONS:
             raise ValueError("unknown reasoning option")
         if not isinstance(cast(object, self.messages), tuple) or not all(

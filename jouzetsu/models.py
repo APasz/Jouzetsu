@@ -52,7 +52,7 @@ CHARACTER_STORY_PROMPT_CLOSING: str = (
     "unless they ask you to."
 )
 CHARACTER_CUSTOM_PROMPT_PREVIEW_EMPTY: str = "Enter a custom instruction."
-CHAT_SCHEMA_VERSION: Final[int] = 8
+CHAT_SCHEMA_VERSION: Final[int] = 10
 CHAT_TITLE_MAX_LENGTH: Final[int] = 48
 _TITLE_QUOTE_PAIRS: Final[tuple[tuple[str, str], ...]] = (('"', '"'), ("'", "'"), ("“", "”"), ("‘", "’"))
 CHARACTER_SCHEMA_VERSION: Final[int] = 1
@@ -105,6 +105,13 @@ class ImageAttachmentJSON(TypedDict):
     size_bytes: int
 
 
+class ImageCropJSON(TypedDict):
+    left: int
+    top: int
+    width: int
+    height: int
+
+
 class ImageDraftJSON(TypedDict):
     backend_id: str
     model_id: str
@@ -112,6 +119,8 @@ class ImageDraftJSON(TypedDict):
     revision: int
     parameters: dict[str, str]
     source: ImageAttachmentJSON | None
+    locked_ratio: str | None
+    crop: ImageCropJSON | None
 
 
 class ImageSettingJSON(TypedDict):
@@ -124,6 +133,7 @@ class ImageGenerationJSON(TypedDict):
     settings: list[ImageSettingJSON]
     duration_seconds: float
     source: ImageAttachmentJSON | None
+    crop: ImageCropJSON | None
 
 
 class MessageJSON(TypedDict):
@@ -715,9 +725,37 @@ def image_attachments_from_json(raw: object) -> tuple[ImageAttachment, ...]:
     return decode_images(raw)
 
 
-def validate_image_source(source: object) -> None:
+@dataclass(frozen=True, slots=True)
+class ImageCrop:
+    """A non-destructive selection in oriented source pixels, before workflow scaling."""
+
+    left: int
+    top: int
+    width: int
+    height: int
+
+    def __post_init__(self) -> None:
+        if not all(type(n) is int for n in (self.left, self.top, self.width, self.height)):
+            raise TypeError("image crop coordinates must be integers")
+        if self.left < 0 or self.top < 0 or self.width < 1 or self.height < 1:
+            raise ValueError("image crop requires a non-negative origin and positive dimensions")
+
+    @property
+    def box(self) -> tuple[int, int, int, int]:
+        return self.left, self.top, self.left + self.width, self.top + self.height
+
+
+def validate_image_source(source: object, crop: object = None) -> None:
     if source is not None and not isinstance(source, ImageAttachment):
         raise TypeError("image source must be an image attachment")
+    if crop is not None:
+        if not isinstance(crop, ImageCrop):
+            raise TypeError("image crop must be an ImageCrop")
+        if source is None:
+            raise ValueError("an image crop requires a source image")
+        _, _, right, bottom = crop.box
+        if right > source.width or bottom > source.height:
+            raise ValueError("image crop exceeds source dimensions")
 
 
 def validate_image_references(raw: object) -> None:
@@ -824,6 +862,28 @@ class Message:
 
 
 @dataclass(frozen=True, slots=True)
+class AspectRatio:
+    """A requested shape, independent of the workflow's rounded pixel dimensions."""
+
+    width: int
+    height: int
+
+    def __post_init__(self) -> None:
+        if not all(type(n) is int and 0 < n < 2**53 for n in (self.width, self.height)):
+            raise ValueError("aspect ratio requires two positive browser-safe integers")
+
+    @classmethod
+    def parse(cls, value: str) -> AspectRatio:
+        if not re.fullmatch(r"[0-9]+:[0-9]+", value):
+            raise ValueError("expected an aspect ratio such as 16:9")
+        width, height = value.split(":")
+        return cls(int(width), int(height))
+
+    def __str__(self) -> str:
+        return f"{self.width}:{self.height}"
+
+
+@dataclass(frozen=True, slots=True)
 class ImageDraft:
     """The workflow and editable prompt last saved in a chat's image dialog."""
 
@@ -832,10 +892,14 @@ class ImageDraft:
     revision: int
     parameters: ImageInputs = ()
     source: ImageAttachment | None = None
+    locked_ratio: AspectRatio | None = None
+    crop: ImageCrop | None = None
 
     def __post_init__(self) -> None:
         validate_image_inputs(self.parameters)
-        validate_image_source(self.source)
+        validate_image_source(self.source, self.crop)
+        if self.locked_ratio is not None and not isinstance(cast(object, self.locked_ratio), AspectRatio):
+            raise TypeError("locked ratio must be an aspect ratio")
         if not isinstance(cast(object, self.workflow), ModelRef):
             raise TypeError("image workflow must be a model reference")
         if not isinstance(cast(object, self.prompt), str):
@@ -992,10 +1056,10 @@ class Chat:
         return any(message.role == "user" and message.images for message in self.messages)
 
     def image_attachments(self) -> Iterator[ImageAttachment]:
-        """Include both pending uploads and saved galleries, regardless of role."""
-        yield from self.draft_images
+        """Prefer a reattached source's current dimensions over older references to the same bytes."""
         if self.image_draft_source:
             yield self.image_draft_source
+        yield from self.draft_images
         for message in self.messages:
             if message.images:
                 yield from message.image_attachments()

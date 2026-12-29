@@ -1,0 +1,1771 @@
+<div id="jouzetsu-image-lab">
+  <svg width="0" height="0" style="position:absolute;overflow:hidden" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="ji-sky" x2="0" y2="1">
+        <stop stop-color="var(--sky, #81bcbd)"/>
+        <stop offset=".55" stop-color="var(--haze, #f8d7a5)"/>
+        <stop offset="1" stop-color="var(--low, #f79464)"/>
+      </linearGradient>
+      <linearGradient id="ji-sea" x2="0" y2="1">
+        <stop stop-color="var(--bay, #80b8b3)"/>
+        <stop offset="1" stop-color="var(--water, #237986)"/>
+      </linearGradient>
+      <pattern id="ji-shimmer" width="83" height="17" patternUnits="userSpaceOnUse">
+        <path d="M2 2h40M54 9h20M27 13h10" fill="none" stroke="#fff6da" stroke-width="1.4" opacity=".38"/>
+      </pattern>
+      <pattern id="ji-grain" width="6" height="6" patternUnits="userSpaceOnUse">
+        <path d="M1 0v1m4 2v1M3 5v1" stroke="#1b2032" opacity=".14"/>
+      </pattern>
+      <g id="ji-pine" fill="currentColor">
+        <path d="M0 0l-9 28 4-2-11 22 7-4-14 24 8-3-16 28 13-4-18 27 32-5v19h8v-19l30 5-15-26 10 3-14-28 8 3-14-24 7 4L5 26l4 2z"/>
+      </g>
+      <g id="ji-pines">
+        <use href="#ji-pine" transform="translate(2 19) scale(.82)"/>
+        <use href="#ji-pine" x="43"/>
+        <use href="#ji-pine" transform="translate(74 39) scale(.63)"/>
+        <use href="#ji-pine" transform="translate(115 11) scale(1.12)"/>
+        <use href="#ji-pine" transform="translate(157 28) scale(.93)"/>
+        <use href="#ji-pine" transform="translate(195 24) scale(.79)"/>
+      </g>
+      <g id="ji-window">
+        <rect width="27" height="24" rx="2" fill="#1e3947"/>
+        <path d="M2 3h23v8L2 21z" fill="var(--glass, #88afb3)"/>
+        <path d="M3 3h22v4H3z" fill="#fff4c5" opacity=".75"/>
+        <path d="M13 0v24" stroke="#1e3947" stroke-width="1.5"/>
+      </g>
+      <g id="ji-car">
+        <path d="M6 8h244v60H6z" fill="#1b3040"/>
+        <path d="M4 15q0-12 15-12h213q15 0 15 12v43H4z" fill="#db3826"/>
+        <path d="M5 12q0-8 11-8h217q10 0 12 8Z" fill="#fcaa66"/>
+        <path d="M4 45h243v5H4z" fill="#ffde9b"/>
+        <path d="M9 2h230M12 58h225" stroke="#283947" stroke-width="4"/>
+        <path d="M34 1v-6h42v6m98 0v-6h42v6" fill="#384555"/>
+        <use href="#ji-window" x="10" y="15"/>
+        <use href="#ji-window" x="43" y="15"/>
+        <use href="#ji-window" x="76" y="15"/>
+        <use href="#ji-window" x="145" y="15"/>
+        <use href="#ji-window" x="178" y="15"/>
+        <use href="#ji-window" x="211" y="15"/>
+        <path d="M110 58V13h28v45m-14-44v44" stroke="#951f1d" fill="none" stroke-width="2"/>
+        <path d="M114 16h8v23h-8zm13 0h8v23h-8z" fill="#213847"/>
+        <path d="M21 67h50m109 0h48" stroke="#162735" stroke-width="9"/>
+      </g>
+      <g id="ji-mast" fill="#1d3440">
+        <path d="M-4 0h8l3 289H-6zM-26 14h53v5h-53zm-5 8h61v4h-61zm-4 34h95v6h-95z"/>
+        <path d="M0 98l47-38M3 69l27-10" stroke="#1d3440" stroke-width="3"/>
+        <path d="M-21 14V6m39 8V6M-9 14V7M-24 56v-7m78 7v-7" stroke="#1d3440" stroke-width="5"/>
+        <path d="M-6 132h14v16H-6z" fill="#fac876"/>
+      </g>
+      <symbol id="ji-landscape" viewBox="0 0 960 640" preserveAspectRatio="xMidYMid slice">
+        <path fill="url(#ji-sky)" d="M0 0h960v640H0z"/>
+        <circle cx="683" cy="160" r="86" fill="var(--sun, #fff2bb)"/>
+        <g fill="var(--cloud, #fff1cc)" opacity=".74">
+          <path d="M0 157h68l31-11h43l28-16h33l16 9h70l19 8h39l19 6h64v4H0zm578-49h46l13-8h54l26-18h41l9 7h31l25 13h67v6z"/>
+          <path d="M555 213h173l24-10h38l24-18h50l18 11h78v23H555zm-324-99h74l15-7h52v4h60v3zm-231-46h64l17-9h36l10 5h63v4z"/>
+        </g>
+        <path fill="var(--ridge, #9c9c9a)" d="M0 275l57-17 39 4 83-36 112 32 68-24 62 24 42-5 190 44 67-25 45 1 105-42 29 13 61-18v140H0z"/>
+        <path fill="var(--mountain, #516d80)" d="M0 344l121-37 117-45 99-49 45-33 29-25 18-2 16 3 28 27 54 39 60 34 101 46 143 42z"/>
+        <path fill="var(--shade, #758a93)" d="M435 155l12 6 67 56 47 23 43 27 129 56-94-18-49-17-30-2-76-56-40-23-18-36z"/>
+        <path fill="var(--snow, #fff2d3)" d="M302 230l48-29 31-21 30-25 18-2 16 3 34 32 59 40-60-24 15 20-36-17 9 16-37-33-14-13-27 37 12-24-51 44 10-15-31 13 13-15z"/>
+        <path fill="#fcce99" d="M421 159l21 2 33 30-22-9 3 11-13-12-4 9z" opacity=".83"/>
+        <path fill="var(--ridge, #9c9c9a)" opacity=".54" d="M256 269l99-44-41 32 36-13-80 40zm116 6 39-75-23 77zm70-59 71 57-34-16 16 17z"/>
+        <path d="M0 315l63-24 45-4 25-12 49 6 84-26 61 24 31 1 42 13 54-12 52 11 67-18 22 4 35-9 59 23 49-23 52-1 74-28 96 24v91H0z" fill="var(--hill, #3c6c77)"/>
+        <path d="M0 321l130-45 104 50 90-14 65 22 58-6 46 4 120-33 43 6 68-22 43 23 121-51 72 11v117H0z" fill="var(--pine, #20505a)"/>
+        <path fill="url(#ji-sea)" d="M0 351h960v183H0z"/>
+        <path fill="url(#ji-shimmer)" d="M0 351h960v148H0z"/>
+        <path d="M620 354h122l-78 7 71 7-61 6 29 4-124 5 103-12-40-3z" fill="#ffdfa8" opacity=".75"/>
+        <path d="M0 382h280l-48-10-66-29-31-13-40-41-95-9zm960-67-51-1-89 44-50 3-62 30h252z" fill="var(--dark, #173b47)"/>
+        <g color="var(--dark, #173b47)">
+          <use href="#ji-pines" transform="translate(855 209) scale(1.25)"/>
+          <use href="#ji-pines" transform="translate(83 267) scale(.75)"/>
+          <use href="#ji-pines" transform="translate(-18 196) scale(1.2)"/>
+          <use href="#ji-pines" transform="translate(751 282) scale(.8)"/>
+        </g>
+        <g fill="none" stroke="#1e3540">
+          <path d="M486 122q10-4 18 4 7-10 17-10m-68 10q7-2 14 4 4-6 11-7m65-28q11 0 14 6 8-10 18-9" stroke-width="2.5"/>
+          <path d="M-10 56Q206 157 324 161Q507 240 738 142Q835 180 971 145M-10 65Q206 168 324 168Q507 248 738 149Q835 185 971 151" stroke-width="1.6"/>
+          <path d="M-10 94Q181 196 324 208Q507 288 738 188Q855 215 971 198" stroke-width="2"/>
+          <path d="M0 317L960 279M0 299L960 260m-636 28 32 14m382-34 32 18" stroke-width="2.5"/>
+          <path d="M135 103l30 190m156-82 16 75m210-52 8 42m184-88v83M860 201l-4 64"/>
+        </g>
+        <g transform="translate(0 424) rotate(-2.2)">
+          <path d="M0 0h960v17H0z" fill="#0f2532"/>
+          <g transform="translate(180 -4)">
+            <use href="#ji-car"/>
+            <use href="#ji-car" x="250"/>
+            <path d="M489 4h41l18 14v38h-59z" fill="#ce3226"/>
+            <path d="M491 8h37l15 9v20h-52z" fill="#1b374a"/>
+            <path d="M520 11h7l13 8v12h-13z" fill="#ffdf99"/>
+            <path d="M490 45h56" stroke="#ffda88" stroke-width="5"/>
+            <circle cx="541" cy="46" r="4" fill="#fff4cc"/>
+            <path d="M60-6l44-27-38-17h37M347-7l43-26-40-17h37" stroke="#1b3440" fill="none" stroke-width="4"/>
+          </g>
+          <path d="M0 69h980v15H0z" fill="#111e2c"/>
+          <path d="M0 73h980" stroke="#b27652" stroke-width="4"/>
+        </g>
+        <use href="#ji-mast" transform="translate(321 147) scale(.68 1.22)"/>
+        <use href="#ji-mast" transform="translate(735 128) scale(.66 1.20)"/>
+        <path d="M0 491l960-40v195H0z" fill="#203341"/>
+        <path d="M0 501l960-36m-960 48 960-36" stroke="#f1a45b" stroke-width="4" opacity=".7"/>
+        <path d="M0 526l960-36-67 15-52 23-112-12-22 9-40-4-35 15-48-4-104 30-161-20-49 36-99-22-85 33-86 8z" fill="#346263"/>
+        <path d="M0 509l73-11 41 69 70-24 47 47 113-32 30 28 91-31 60 52 138-74 38 8 87-69 40 42 52-81 40 38 40-31v202H0z" fill="#112939"/>
+        <g color="#102937">
+          <use href="#ji-pines" transform="translate(-41 361) scale(1.74)"/>
+          <use href="#ji-pines" transform="translate(812 310) scale(1.62)"/>
+        </g>
+        <path d="M0 608l52 1 27-29 34 4 25-22 31 27 53-13 26 27 37-4 17 21 38 2 12-23 27 1 29-17 33 27 98 30H0zm960-80-41 6-38-10-42 33-40-17-48 53-50-41-69 65-65 23h393z" fill="#bd5834"/>
+        <path d="M0 585l67 45 79-18 64 28h130l51-17 65 17h230l54-36 50 10 54-38 64 15 52-31v80H0z" fill="#0a1e2b"/>
+        <path fill="url(#ji-grain)" d="M0 0h960v640H0z"/>
+      </symbol>
+    </defs>
+  </svg>
+  <svg width="0" height="0" style="position:absolute;overflow:hidden" aria-hidden="true">
+    <defs>
+      <linearGradient id="ji-night" x2=".25" y2="1">
+        <stop stop-color="#121b3c"/><stop offset=".49" stop-color="#2c5c80"/><stop offset=".8" stop-color="#d18186"/><stop offset="1" stop-color="#ffb182"/>
+      </linearGradient>
+      <linearGradient id="ji-beam">
+        <stop stop-color="#fff3ba" stop-opacity=".05"/><stop offset="1" stop-color="#fff3ba" stop-opacity=".86"/>
+      </linearGradient>
+      <pattern id="ji-stars" width="114" height="135" patternUnits="userSpaceOnUse" fill="#efffed">
+        <circle cx="41" cy="17" r="1.7"/><circle cx="14" cy="59" r="1"/><circle cx="63" cy="96" r="1.2"/><circle cx="103" cy="68" r="1.8"/>
+      </pattern>
+      <symbol id="ji-beacon" viewBox="0 0 640 960" preserveAspectRatio="xMidYMid slice">
+        <path fill="url(#ji-night)" d="M0 0h640v960H0z"/>
+        <path fill="url(#ji-stars)" d="M0 0h640v510H0z"/>
+        <circle cx="192" cy="269" r="83" fill="#ffdfab"/>
+        <path fill="#8b7796" d="M0 306h64l18-16h18l14-9h24l38 19h36l12 6H0zm442-42h44l17-12h22l13-16h49l21 16h32v12z"/>
+        <path d="M0 353l406 46v28L0 530z" fill="url(#ji-beam)"/>
+        <path d="M0 578l91-37 32 17 41-11 47 42 76 27 83-51 43 29 46-31 45 12 73-104 63 48v204H0z" fill="#30456b"/>
+        <path d="M0 624l34-8 37 17 39-5 29 14 40 2 36 21 142-23 73-21 92-72 52-4 66-51v244H0z" fill="#192d4e"/>
+        <path d="M0 656h640v304H0z" fill="#174966"/>
+        <path fill="url(#ji-shimmer)" d="M0 656h640v304H0z"/>
+        <path d="M157 660h76l-56 23 30 2-19 14 28 4-64 8 54 11-69 3 45-14-27-7 31-12-38-7 34-16z" fill="#ffbd8a"/>
+        <path d="M372 682l20-247h47l22 247z" fill="#fff3c7"/>
+        <path d="M379 579l6-64h61l7 64z" fill="#d14a3d"/>
+        <path d="M419 440h20l22 242h-42z" fill="#26304e" opacity=".55"/>
+        <path fill="#11243f" d="M375 433h82v20h-82zm11-47 30-23 32 23v11h-62zm4 8h53v38h-53zm17 207h13v27h-13zm0-124h8v16h-8z"/>
+        <path fill="#fff2b3" d="M396 399h16v28h-16zm21 0h19v28h-19z"/>
+        <path d="M374 432v-14h83v14m-41-70v-20" stroke="#11243f" fill="none" stroke-width="5"/>
+        <path d="M0 852l82-33 29 13 46-27 63 8 84-108 86-43 83-6 36-38 27 17 104-120v445H0z" fill="#102440"/>
+        <path d="M129 845l109-38 74-94 82-45-93 89-12 44-61 7-59 45z" fill="#ab6167"/>
+        <g color="#102440"><use href="#ji-pines" transform="translate(517 461) scale(1.5)"/></g>
+        <path d="M0 870l103 30 121-36 32-30 40 13 72-51 57 30 30-66 50-8 92-82 43 39v251H0z" fill="#0b1832"/>
+        <path fill="url(#ji-grain)" d="M0 0h640v960H0z"/>
+      </symbol>
+    </defs>
+  </svg>
+
+  <div class="viz-carousel viz-dotted-background" aria-label="Generate image dialog designs">
+    <section data-variant="Studio" aria-label="Studio with an output inspector">
+      <div class="ji-stage">
+        <article class="ji-ui studio" aria-label="Studio" data-layout="studio">
+          <header data-part="header"></header>
+          <div class="panes">
+            <div class="writing stack">
+              <div data-part="prompt"></div>
+              <details data-part="negative"></details>
+              <div data-part="source"></div>
+            </div>
+            <div class="inspector stack">
+              <div data-part="size"></div>
+              <div data-part="count"></div>
+              <div data-part="tuning"></div>
+            </div>
+          </div>
+          <footer data-part="footer"></footer>
+        </article>
+      </div>
+    </section>
+    <section data-variant="Quick compose" aria-label="Quick compose with one tool open at a time" hidden>
+      <div class="ji-stage">
+        <article class="ji-ui quick" aria-label="Quick compose" data-layout="quick">
+          <header data-part="header"></header>
+          <div class="quick-main">
+            <div data-part="prompt"></div>
+            <div class="tools" role="group" aria-label="Prompt tools">
+              <button data-tool="source"><i data-lucide="image-plus"></i><span data-ref="tool-source">Source</span></button>
+              <button data-tool="size" aria-expanded="true"><i data-lucide="scan"></i><span data-ref="tool-size"></span></button>
+              <button data-tool="settings"><i data-lucide="sliders-horizontal"></i>Settings</button>
+            </div>
+            <div class="tray" data-tray="size">
+              <div data-part="size"></div>
+            </div>
+            <div class="tray" data-tray="source" hidden>
+              <div data-part="source"></div>
+            </div>
+            <div class="tray stack" data-tray="settings" hidden>
+              <details data-part="negative" open></details>
+              <div data-part="tuning"></div>
+            </div>
+          </div>
+          <footer data-part="footer"></footer>
+        </article>
+      </div>
+    </section>
+    <section data-variant="Viewfinder" aria-label="Viewfinder for framing a source image" hidden>
+      <div class="ji-stage">
+        <article class="ji-ui finder" aria-label="Viewfinder" data-layout="finder">
+          <header data-part="header"></header>
+          <div class="panes">
+            <div class="view">
+              <div class="worktop">
+                <div data-ref="photo" class="photo">
+                  <div data-part="art"></div>
+                  <button class="crop" data-ref="crop" aria-label="Move crop with arrow keys or drag" aria-describedby="ji-crop-help">
+                    <span class="thirds"></span>
+                    <span class="reticle"></span>
+                  </button>
+                </div>
+                <div class="crop-status">
+                  <span id="ji-crop-help"><i data-lucide="move"></i>Drag to frame</span>
+                  <span data-ref="frame-size"></span>
+                </div>
+              </div>
+              <div class="framing row">
+                <button data-do="pick" class="quiet"><i data-lucide="images"></i>Source</button>
+                <label class="zoom"><output data-ref="zoom-value"></output><input type="range" min="1" step=".05" max="2.5" value="1.2" data-ref="zoom" aria-label="Crop zoom"></label>
+                <button data-do="center" class="quiet" aria-label="Reset framing" data-tooltip="Reset framing"><i data-lucide="crosshair"></i></button>
+                <button data-do="guide" class="quiet" aria-label="Show thirds" data-tooltip="Show thirds" aria-pressed="true"><i data-lucide="grid-3x3"></i></button>
+              </div>
+            </div>
+            <div class="inspector stack">
+              <div data-part="size"></div>
+              <div data-part="tuning"></div>
+            </div>
+          </div>
+          <div class="caption">
+            <div data-part="prompt"></div>
+          </div>
+          <footer data-part="footer"></footer>
+        </article>
+      </div>
+    </section>
+    <section data-variant="Contact sheet" aria-label="Contact sheet with independently editable variations" hidden>
+      <div class="ji-stage">
+        <article class="ji-ui sheet" aria-label="Contact sheet" data-layout="sheet">
+          <header data-part="header"></header>
+          <div class="collection stack">
+            <div class="shared row">
+              <div data-part="prompt"></div>
+              <button class="source-tile" data-do="pick" aria-label="Choose shared source">
+                <span data-part="art"></span>
+                <span>Source</span>
+              </button>
+            </div>
+            <div class="rail">
+              <div class="row">
+                <h3 data-ref="frames-heading">Source framing</h3>
+                <span class="muted" data-ref="included"></span>
+                <button class="quiet" data-do="all">Select all</button>
+              </div>
+              <div class="frames" role="group" aria-label="Choose variations"></div>
+            </div>
+            <div class="frame-editor">
+              <div class="row">
+                <h3 data-ref="editing"></h3>
+                <label class="seed">Seed<input type="number" data-ref="seed" min="0" max="4294967295" placeholder="Random" inputmode="numeric" aria-label="Variation seed"></label>
+                <button class="quiet" data-do="shuffle" aria-label="Choose a new seed" data-tooltip="New seed"><i data-lucide="dices"></i></button>
+                <button class="quiet" data-do="tune" aria-label="Shared sampling settings" data-tooltip="Shared settings"><i data-lucide="sliders-horizontal"></i></button>
+              </div>
+              <div data-part="size"></div>
+            </div>
+          </div>
+          <footer data-part="footer"></footer>
+        </article>
+      </div>
+    </section>
+  </div>
+
+  <template id="ji-header">
+    <div class="identity row">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+        <rect x="2.5" y="5" width="18.5" height="16" rx="2.5"/>
+        <path d="M3 18l5.5-5 3.5 3 4-4 5 5M17 1v8m-4-4h8"/>
+        <circle cx="8" cy="9.5" r="1.5" fill="currentColor" stroke="none"/>
+      </svg>
+      <h2>Generate image</h2>
+    </div>
+    <label class="workflow">
+      <i data-lucide="workflow"></i>
+      <select aria-label="Workflow" data-ref="workflow">
+        <option value="chroma">Chroma1-HD</option>
+        <option value="pony">Pony Diffusion V6 XL</option>
+        <option value="qwen">Qwen Image 2512</option>
+        <option value="asp">bigASP V2.5</option>
+      </select>
+      <i data-lucide="chevron-down"></i>
+    </label>
+    <button data-do="more" class="quiet" data-tooltip="More actions" aria-label="More actions" aria-expanded="false"><i data-lucide="ellipsis"></i></button>
+    <button data-do="close" class="quiet" data-tooltip="Close" aria-label="Close dialog"><i data-lucide="x"></i></button>
+  </template>
+
+  <template id="ji-prompt">
+    <label>
+      <span class="row"><span class="heading">Prompt</span><span class="muted" data-ref="mode"></span></span>
+      <textarea data-ref="prompt" aria-label="Image prompt" maxlength="600" rows="4" placeholder="Describe the image you want…">A red train below Mount Fuji. Peach clouds, a deep teal bay, vintage travel poster.</textarea>
+    </label>
+  </template>
+
+  <template id="ji-negative">
+    <summary><i data-lucide="chevron-right"></i><span>Negative prompt</span><span data-ref="negative-preview" class="muted"></span></summary>
+    <textarea data-ref="negative" aria-label="Negative prompt" rows="2" maxlength="240" placeholder="What should the image avoid?">Blur, text, watermark</textarea>
+  </template>
+
+  <template id="ji-art">
+    <svg aria-hidden="true" width="100%" height="100%" viewBox="0 0 960 640" preserveAspectRatio="xMidYMid slice">
+      <use href="#ji-landscape" width="960" height="640"/>
+    </svg>
+  </template>
+
+  <template id="ji-source">
+    <div class="row">
+      <h3>Source image</h3>
+      <button data-do="pick" class="link" data-ref="change">Change</button>
+    </div>
+    <div class="attached">
+      <button data-part="art" class="source-art" data-do="pick" aria-label="Choose source image"></button>
+      <div class="byline row">
+        <span data-ref="filename"></span>
+        <span data-ref="source-size"></span>
+        <button data-do="remove" aria-label="Remove source" data-tooltip="Remove source"><i data-lucide="x"></i></button>
+      </div>
+    </div>
+    <button class="drop" data-do="pick" hidden>
+      <i data-lucide="image-plus"></i>
+      <span>Add a source image</span>
+      <span class="muted">From this chat</span>
+    </button>
+  </template>
+
+  <template id="ji-size">
+    <div class="size-title row">
+      <h3>Resolution</h3>
+      <span class="muted" data-ref="mp"></span>
+      <button data-do="undo" class="quiet" aria-label="Undo size change" data-tooltip="Undo size change" disabled><i data-lucide="undo-2"></i></button>
+      <button data-do="swap" class="quiet" aria-label="Swap width and height" data-tooltip="Swap width and height"><i data-lucide="arrow-left-right"></i></button>
+    </div>
+    <div class="pixel-pair">
+      <label>Width<span><input type="number" data-axis="w" inputmode="numeric" step="16" min="64" max="4096" aria-label="Width">px</span></label>
+      <button data-do="lock" class="quiet" aria-label="Lock aspect ratio" aria-pressed="true" data-tooltip="Lock aspect ratio">
+        <i data-lucide="link-2"></i><i data-lucide="unlink-2"></i>
+      </button>
+      <label>Height<span><input type="number" data-axis="h" inputmode="numeric" step="16" min="64" max="4096" aria-label="Height">px</span></label>
+    </div>
+    <div class="ratio-strip" role="group" aria-label="Aspect ratio">
+      <button data-ratio="1:1"><span></span><b>1:1</b></button>
+      <button data-ratio="4:3"><span></span><b>4:3</b></button>
+      <button data-ratio="3:2"><span></span><b>3:2</b></button>
+      <button data-ratio="16:9"><span></span><b>16:9</b></button>
+      <button data-do="custom" aria-label="Custom aspect ratio" data-tooltip="Custom ratio"><i data-lucide="settings-2"></i><span>More</span></button>
+    </div>
+    <div class="size-actions row">
+      <label class="preset">
+        <i data-lucide="scaling"></i>
+        <select data-ref="preset" aria-label="Size presets"><option value="">Size presets</option></select>
+        <i data-lucide="chevron-down"></i>
+      </label>
+      <button data-do="match" class="quiet" data-tooltip="Use source dimensions"><i data-lucide="scan"></i>Match source</button>
+    </div>
+    <output class="correction" aria-live="polite"></output>
+  </template>
+
+  <template id="ji-count">
+    <h3>Images</h3>
+    <div class="stepper">
+      <button class="quiet" data-do="less" aria-label="One fewer image"><i data-lucide="minus"></i></button>
+      <output data-ref="count" aria-live="polite"></output>
+      <button class="quiet" data-do="more-images" aria-label="One more image"><i data-lucide="plus"></i></button>
+    </div>
+  </template>
+
+  <template id="ji-shortlist">
+    <div class="shortlist" role="group" aria-label="Frequent sizes">
+      <button data-size="1024x1024">1024 × 1024</button>
+      <button data-size="1536x1024">1536 × 1024</button>
+      <button data-size="1920x1080">1920 × 1080</button>
+      <button data-do="custom" aria-label="Change aspect ratio"><i data-lucide="ratio"></i><span></span></button>
+    </div>
+  </template>
+
+  <template id="ji-tuning">
+    <button data-do="tune">
+      <i data-lucide="sliders-horizontal"></i>
+      <span>Sampling</span>
+      <span class="muted" data-ref="summary"></span>
+      <i data-lucide="chevron-right"></i>
+    </button>
+  </template>
+
+  <template id="ji-footer">
+    <div class="smallprint">
+      <div><i data-lucide="messages-square"></i>Chat draft</div>
+      <span class="muted" data-ref="delivery"></span>
+    </div>
+    <button class="primary" data-do="generate">
+      <i data-lucide="sparkles"></i>
+      <span data-ref="cta">Generate</span><kbd>Ctrl ↵</kbd>
+    </button>
+  </template>
+
+  <template id="ji-take">
+    <div class="take">
+      <button class="still">
+        <span class="mat"><span data-part="art"></span></span>
+        <span class="legend"><strong></strong><span></span></span>
+      </button>
+      <label class="include"><input type="checkbox"></label>
+    </div>
+  </template>
+
+  <template id="ji-overlays">
+    <div class="popover" data-overlay="more" hidden>
+      <button data-do="match-ratio"><i data-lucide="ratio"></i>Match source ratio</button>
+      <button data-do="reset-size"><i data-lucide="rotate-ccw"></i>Reset size</button>
+      <button data-do="reset"><i data-lucide="refresh-ccw"></i>Reset settings</button>
+    </div>
+    <div class="veil" hidden>
+      <div class="subdialog" role="dialog" aria-label="Image options">
+        <div class="subhead row">
+          <h3 data-ref="overlay-title"></h3>
+          <button data-do="back" class="quiet" aria-label="Back to draft"><i data-lucide="x"></i></button>
+        </div>
+        <div data-overlay="pick" hidden>
+          <div class="library">
+            <button data-file="train">
+              <svg aria-hidden="true" viewBox="0 0 960 640" preserveAspectRatio="xMidYMid slice"><use href="#ji-landscape" width="960" height="640"/></svg>
+              <strong>Coast.png</strong><span>1536 × 1024</span>
+            </button>
+            <button data-file="beacon">
+              <svg aria-hidden="true" viewBox="0 0 640 960" preserveAspectRatio="xMidYMid slice"><use href="#ji-beacon" width="640" height="960"/></svg>
+              <strong>Beacon.png</strong><span>1024 × 1536</span>
+            </button>
+          </div>
+          <button data-do="remove" class="plain"><i data-lucide="image-off"></i>Use text only</button>
+        </div>
+        <div data-overlay="tune" class="stack" hidden>
+          <div class="knobs">
+            <label>Steps<input type="number" data-ref="steps" min="1" max="150" value="26"></label>
+            <label>CFG<input type="number" data-ref="cfg" min="0" max="100" step=".1" value="3.5"></label>
+            <label>Denoise<input type="number" data-ref="denoise" min="0" max="1" step=".05" value=".65"></label>
+          </div>
+          <label class="sampler-seed">Seed<input type="number" data-ref="seed" min="0" max="4294967295" placeholder="Random" inputmode="numeric"></label>
+          <div class="settings-extra"></div>
+          <button data-do="back" class="primary">Done</button>
+        </div>
+        <div data-overlay="custom" class="stack" hidden>
+          <label>Width to height<input data-ref="aspect" type="text" maxlength="17" placeholder="5:3" spellcheck="false"></label>
+          <div class="extras row">
+            <button data-extra="5:4">5:4</button><button data-extra="16:10">16:10</button>
+            <button data-extra="2:1">2:1</button><button data-extra="21:9">21:9</button>
+          </div>
+          <button class="primary" data-do="apply-ratio">Apply ratio</button>
+        </div>
+        <div data-overlay="review" class="stack" hidden>
+          <div class="review-list"></div>
+          <p class="muted">Design preview only. Nothing was sent to ComfyUI.</p>
+          <button data-do="back" class="primary">Back to draft</button>
+        </div>
+      </div>
+    </div>
+  </template>
+  <style>
+    #jouzetsu-image-lab { container: image-preview / inline-size }
+    #jouzetsu-image-lab .ji-stage {
+      display: grid;
+      place-items: center;
+      container: dialog / inline-size;
+      min-height: 610px;
+      margin-inline: auto;
+      padding: 16px 12px 10px;
+    }
+    #jouzetsu-image-lab .ji-ui {
+      --paper: light-dark(#fff, #131316);
+      --fill: light-dark(#f5f5f7, #1d1d21);
+      --inset: light-dark(#f0f0f3, #0e0e11);
+      --line: light-dark(#dedee4, #36363e);
+      --line-strong: light-dark(#c5c5cf, #505059);
+      --ink: light-dark(#1f1e26, #f3f3f5);
+      --soft: light-dark(#64636f, #b1b0bb);
+      --accent: light-dark(#684397, #c49af3);
+      --active: color-mix(in srgb, var(--accent) 10%, var(--paper));
+      --action: light-dark(#bf213b, #c52842);
+      --action-text: light-dark(#fff, #fff9fa);
+      --r: 7px;
+      --pad: 20px;
+      --gap: 15px;
+      --tap: 32px;
+      --shadow: light-dark(#25243517, #0005);
+      width: min(100%, 690px);
+      position: relative;
+      color: var(--ink);
+      background: var(--paper);
+      border: 1px solid var(--line-strong);
+      border-radius: calc(var(--r) * 1.55);
+      box-shadow: 0 14px 34px -12px var(--shadow), 0 3px 7px -2px var(--shadow);
+      font: 400 14px/1.4 "Fira Sans", "Segoe UI", system-ui, sans-serif;
+      font-variant-numeric: tabular-nums;
+      isolation: isolate;
+      &, & * { box-sizing: border-box; min-width: 0 }
+      & [hidden] { display: none !important }
+      & :where(h2,h3,p) { margin: 0; color: inherit; font-family: inherit }
+      & h2 { font-size: 18px; font-weight: 640; letter-spacing: -.025em; line-height: 1.3 }
+      & h3, & .heading { color: var(--ink); font-size: 13px; font-weight: 590; line-height: 20px }
+      & .muted { color: var(--soft); font-size: 12px; font-weight: 400 }
+      & .row, & header, & footer, & [data-part=count], & .stepper {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      & .stack { display: flex; flex-direction: column; gap: var(--gap) }
+      & button, & input, & textarea, & select { margin: 0; font: inherit; color: inherit; accent-color: var(--accent) }
+      & kbd { display: none }
+      & button, & select {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        min-height: var(--tap);
+        border: 1px solid var(--line);
+        border-radius: var(--r);
+        background: var(--paper);
+        padding: 4px 10px;
+        font-size: 13px;
+        line-height: 1.35;
+        font-weight: 480;
+        color: var(--ink);
+      }
+      & :is(button, summary, select):hover:not(:disabled) { background-color: var(--fill); border-color: var(--line-strong) }
+      & :disabled { opacity: .42; cursor: default }
+      & button:active:not(:disabled) { filter: brightness(.92) }
+      & .quiet, & .link, & .plain {
+        background-color: transparent;
+        color: var(--soft);
+        min-width: var(--tap);
+        border-color: transparent;
+        padding: 4px 6px;
+      }
+      & .link { color: var(--accent); font-size: 12px; font-weight: 550; min-height: 24px; padding: 2px 5px }
+      & .quiet:hover:not(:disabled), & .link:hover { color: var(--ink); background-color: var(--inset); border-color: transparent }
+      & button[aria-pressed=true], & .tools [aria-expanded=true], & .library button[aria-current=true] {
+        color: var(--accent);
+        border-color: color-mix(in srgb, var(--accent) 65%, var(--line));
+        background-color: var(--active);
+        font-weight: 600;
+      }
+      & button.primary {
+        border: 0;
+        gap: 9px;
+        min-height: max(40px,var(--tap));
+        background: var(--action);
+        color: var(--action-text);
+        font-size: 14px;
+        font-weight: 610;
+        padding: 8px 19px;
+      }
+      & button.primary:hover:not(:disabled) { background: color-mix(in srgb,var(--action) 88%,#21000a) }
+      & .lucide { flex-shrink: 0; width: 16px; height: 16px; stroke-width: 1.8 }
+      & label { display: block; color: var(--soft); font-size: 12px; font-weight: 500 }
+      & textarea, & input:is([type=number],[type=text]) {
+        display: block;
+        width: 100%;
+        border: 1px solid var(--line);
+        padding: 9px 11px;
+        color: var(--ink);
+        font-size: 14px;
+        font-weight: 400;
+        background: var(--fill);
+        border-radius: var(--r);
+        margin-top: 5px;
+        line-height: 1.5;
+      }
+      & input::placeholder, & textarea::placeholder { color: var(--soft) }
+      & textarea { resize: vertical; min-height: 62px }
+      & input[type=number] { appearance: textfield }
+      & input[type=number]::-webkit-inner-spin-button { appearance: none }
+      & header {
+        gap: 6px;
+        padding: 13px var(--pad);
+        border-bottom: 1px solid var(--line);
+      }
+      & .identity { margin-right: auto }
+      & .identity svg { color: var(--action); flex-shrink: 0 }
+      & :is(.workflow,.preset) { position: relative; display: flex; align-items: center; min-width: 0 }
+      & :is(.workflow,.preset) svg { position: absolute; pointer-events: none; left: 10px; color: var(--soft) }
+      & :is(.workflow,.preset) svg:last-child { right: 8px; left: auto; width: 14px }
+      & :is(.workflow,.preset) select {
+        width: 100%;
+        min-height: max(35px,var(--tap));
+        padding: 6px 27px 6px 34px;
+        appearance: none;
+        text-align: start;
+        color: var(--ink);
+      }
+      & .workflow { width: 191px; margin-right: 4px }
+      & .workflow select { background-color: var(--fill) }
+      & .panes { display: grid; grid-template-columns: minmax(0,1.14fr) minmax(273px,1fr) }
+      & .writing, & .inspector { padding: var(--pad) }
+      & .writing { justify-content: space-between }
+      & .inspector {
+        background: color-mix(in srgb, var(--fill) 47%, var(--paper));
+        border-left: 1px solid var(--line);
+        gap: calc(var(--gap) * .8);
+        justify-content: space-between;
+      }
+      & [data-ref=mode], & [data-ref=change], & [data-ref=mp], & .subhead button, & [data-do=all] { margin-left: auto }
+      & [data-part=prompt] textarea { margin-top: 9px; min-height: 96px; height: 101px; font-size: 15px; line-height: 1.5; padding: 11px 12px }
+      & [data-part=negative] summary {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        list-style: none;
+        font-size: 13px;
+        font-weight: 490;
+        border-radius: var(--r);
+        min-height: 26px;
+      }
+      & summary::-webkit-details-marker { display: none }
+      & summary span:first-of-type { flex: none; white-space: nowrap }
+      & [data-part=negative][open] summary svg { transform: rotate(90deg) }
+      & [data-part=negative][open] [data-ref=negative-preview] { display: none }
+      & [data-part=negative]:not([open]) textarea { display: none }
+      & [data-ref=negative-preview] { margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+      & [data-part=source] { margin-top: auto }
+      & [data-part=source] > .row { margin-bottom: 7px }
+      & [data-part=art] { display: block; overflow: hidden; background: var(--inset) }
+      & [data-part=art] > svg { display: block; width: 100%; height: 100%; pointer-events: none }
+      & .attached {
+        position: relative;
+        display: grid;
+        overflow: hidden;
+        border-radius: var(--r);
+      }
+      & .source-art, & .drop { border: 0; padding: 0; width: 100%; height: 144px }
+      & .drop { flex-direction: column; border: 1px dashed var(--line-strong); background: var(--fill); gap: 3px }
+      & .drop svg { width: 22px; height: 22px; color: var(--accent); margin-bottom: 4px }
+      & .byline {
+        position: absolute;
+        inset: auto 0 0;
+        font-size: 12px;
+        font-weight: 550;
+        color: #fff;
+        background: linear-gradient(transparent,#091725e8);
+        padding: 20px 7px 5px 11px;
+        pointer-events: none;
+      }
+      & .byline button { background: #121723b8; border: 1px solid #ffffff70; padding: 0; min-width: var(--tap); color: #fff; pointer-events: auto; margin-left: auto }
+      & .byline button:hover:not(:disabled) { background: #131a29 }
+      & [data-ref=source-size] { font-size: 11px; font-weight: 400 }
+      & [data-part=size] { display: grid; gap: 11px; grid-template-areas: "title" "pixels" "ratios" "presets" }
+      & .size-title { grid-area: title; gap: 3px; margin-block: -5px }
+      & .size-title .muted { margin-right: 2px }
+      & .pixel-pair { grid-area: pixels; display: grid; gap: 6px; align-items: end; grid-template-columns: 1fr auto 1fr }
+      & .pixel-pair label { font-size: 12px }
+      & .pixel-pair label > span { display: flex; align-items: center; gap: 2px; margin-top: 4px; padding-right: 9px; background: var(--paper); border: 1px solid var(--line-strong); border-radius: var(--r) }
+      & .pixel-pair label:focus-within > span { border-color: var(--accent) }
+      & .pixel-pair input[type=number] { min-height: max(40px,var(--tap)); margin: 0; padding: 5px 0 5px 10px; font-size: 18px; line-height: 1.3; font-weight: 550; background: transparent; border: 0 }
+      & [data-do=lock] { margin-bottom: 4px }
+      & [data-do=lock][aria-pressed=false] :first-child, & [data-do=lock][aria-pressed=true] :last-child { display: none }
+      & .ratio-strip { display: grid; gap: 5px; grid-template-columns: repeat(5, minmax(0,1fr)); grid-area: ratios }
+      & .ratio-strip button { display: flex; gap: 6px; flex-direction: column; font-size: 12px; min-height: 54px; padding: 4px 0 }
+      & [data-ratio] span { height: 14px; width: auto; border: 1.5px solid currentColor; border-radius: 2px }
+      & [data-ratio] b { font-weight: inherit }
+      & [data-do=custom] svg { height: 14px }
+      & .size-actions { grid-area: presets; gap: 4px }
+      & .preset { flex: 1 }
+      & .preset select { font-size: 12px; padding-left: 28px; padding-right: 19px }
+      & .preset svg:first-child { width: 14px; left: 8px }
+      & [data-do=match] { font-size: 12px; gap: 4px }
+      & .correction { color: var(--accent); font-size: 12px }
+      & .correction:empty { display: none }
+      & [data-part=count] { justify-content: space-between; border-top: 1px solid var(--line); padding-top: var(--gap) }
+      & .stepper { gap: 0; background: var(--paper); border-radius: var(--r); border: 1px solid var(--line) }
+      & .stepper output { min-width: 32px; text-align: center; font-weight: 550 }
+      & [data-part=tuning] button { width: 100%; min-height: max(40px,var(--tap)); gap: 7px; padding-inline: 9px }
+      & [data-ref=summary] { margin-left: auto; font-size: 12px }
+      & footer {
+        padding: 14px var(--pad);
+        border-top: 1px solid var(--line);
+        justify-content: space-between;
+        flex-wrap: wrap;
+      }
+      & .smallprint { display: grid; gap: 3px; font-size: 12px }
+      & .smallprint div { display: flex; align-items: center; gap: 6px; font-weight: 550 }
+      & .smallprint svg { color: var(--soft); width: 14px; height: 14px }
+      & footer .primary { margin-left: auto }
+      &.quick { width: min(100%,580px); --pad: 18px; border-radius: calc(var(--r) * 2.5) }
+      &.quick header { border: none; padding-block: 12px 2px; padding-inline: 12px }
+      &.quick .identity { display: none }
+      &.quick .workflow { width: auto; margin: 0 auto 0 0; order: 0; max-width: calc(100% - 2 * var(--tap) - 14px) }
+      &.quick .workflow select { border-color: transparent; background: transparent }
+      &.quick .workflow svg:first-child { color: var(--action) }
+      &.quick kbd { display: inline; padding: 2px 5px; font: inherit; font-size: 11px; border-radius: 4px; color: inherit; background: #ffffff25 }
+      &.quick .quick-main { padding: 0 var(--pad) 14px }
+      &.quick [data-part=prompt] .row { display: none }
+      &.quick [data-part=prompt] textarea { background: transparent; border: 0; font-size: 20px; line-height: 1.5; height: 96px; min-height: 76px; padding: 8px 2px; margin-top: 4px }
+      & .tools { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 12px }
+      & .tools button { border-radius: 18px; font-size: 12px; min-height: max(34px,var(--tap)) }
+      & .tray { margin-top: 12px; border-radius: var(--r); background: var(--fill); padding: 15px }
+      &.quick [data-part=size] {
+        grid-template-areas: "title title" "pixels presets" "shortlist shortlist";
+        grid-template-columns: 1.4fr 1fr;
+        gap: 14px;
+      }
+      & .shortlist { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); grid-area: shortlist; gap: 6px }
+      & .shortlist button { font-size: 12px; padding-inline: 4px }
+      &.quick .size-actions { display: grid; gap: 0; align-self: end }
+      &.quick .size-actions .preset select { min-height: max(42px,var(--tap)) }
+      &.quick.has-source .size-actions .preset select { min-height: 32px }
+      &.quick [data-do=match] { background: var(--paper); border-color: var(--line) }
+      &.quick.has-source [data-do=match] { padding: 2px; border: none; background: transparent; font-size: 12px }
+      &.quick .correction { grid-column: 1/-1 }
+      & footer [data-part=count] { border: none; padding: 0 }
+      &.quick .smallprint { display: none }
+      &.finder .view {
+        --plate: light-dark(#24262b,#0c0c0f);
+        --legend: light-dark(#f7f6f6,#efeff3);
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        padding: 10px;
+        gap: 6px;
+        background: var(--plate);
+        color: var(--legend);
+      }
+      &.finder .inspector { padding: 15px; gap: 12px; background: var(--paper) }
+      &.finder [data-ref=summary] { font-size: 11px }
+      &.finder [data-do=match] svg { display: none }
+      &.finder .panes { grid-template-columns: minmax(0,1.52fr) minmax(256px,1fr); background: var(--fill); border-bottom: 1px solid var(--line) }
+      &.finder footer [data-part=count] { margin-left: auto }
+      &.finder footer .primary { margin-left: 6px }
+      & .worktop { display: flex; align-items: center; justify-content: center; overflow: hidden; border-radius: calc(var(--r) * .6); position: relative; background: #12151a; min-height: 215px; flex: 1 }
+      & .photo { width: 100%; position: relative; overflow: hidden; background-image: radial-gradient(#83839470 .7px,transparent .9px); background-size: 12px 12px }
+      & .photo.portrait { max-width: 166px }
+      & .photo [data-part=art] { position: absolute; inset: 0 }
+      & .crop {
+        position: absolute;
+        min-height: 0;
+        padding: 0;
+        border: 1px solid #fff;
+        border-radius: 0;
+        box-shadow: 0 0 0 500px #10121e9e;
+        cursor: grab;
+        touch-action: none;
+        background: transparent;
+      }
+      & .crop:hover:not(:disabled) { background: transparent; border-color: #fff }
+      & .crop:active:not(:disabled) { cursor: grabbing; filter: none }
+      & .crop::after {
+        content: "";
+        position: absolute;
+        inset: -1px;
+        background: linear-gradient(white,white) left top,linear-gradient(white,white) right top,linear-gradient(white,white) left bottom,linear-gradient(white,white) right bottom;
+        background-size: 10px 3px;
+        background-repeat: no-repeat;
+      }
+      & .thirds { position: absolute; inset: 0; background-image: linear-gradient(90deg,#ffffffad 1px,transparent 1px),linear-gradient(#ffffffad 1px,transparent 1px); background-size: calc(100% / 3) calc(100% / 3) }
+      & .reticle { width: 20px; height: 20px; position: absolute; top: calc(50% - 10px); left: calc(50% - 10px); border: 1px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px #1d23384d }
+      & .crop-status {
+        display: flex;
+        align-items: center;
+        position: absolute;
+        inset: auto 0 0;
+        justify-content: space-between;
+        padding: 20px 9px 8px;
+        font-size: 11px;
+        color: #fff;
+        pointer-events: none;
+        background: linear-gradient(transparent,#111622cb);
+      }
+      & .crop-status span { display: inline-flex; align-items: center; gap: 6px }
+      & .framing { gap: 5px }
+      & .framing .quiet { color: var(--legend) }
+      & .framing .quiet:hover:not(:disabled), & .framing .quiet[aria-pressed=true] { background: #ffffff1f; border-color: #ffffff42; color: var(--legend) }
+      & .zoom { display: flex; align-items: center; flex: 1; gap: 9px; padding-inline: 8px; color: var(--legend); font-size: 11px }
+      & .zoom input[type=range] { flex: 1; width: 100%; min-width: 24px; margin: 0; accent-color: var(--legend); height: var(--tap) }
+      & .caption { padding: 12px var(--pad) }
+      & .caption [data-part=prompt] textarea, & .shared [data-part=prompt] textarea { padding: 8px 10px; min-height: 63px; height: 64px; font-size: 14px; margin-top: 6px }
+      & .collection { padding: 14px var(--pad); gap: 12px }
+      & .shared { align-items: end; gap: 12px }
+      & .shared [data-part=prompt] { flex: 1 }
+      & .source-tile { width: 70px; height: 64px; flex-direction: column; padding: 0; overflow: hidden; gap: 2px; font-size: 11px; padding-bottom: 3px }
+      & .source-tile [data-part=art] { width: 100%; flex: 1 }
+      & .rail {
+        --paper: light-dark(#27272e,#101013);
+        --line: light-dark(#43434a,#39393e);
+        --ink: light-dark(#ffffff,#f4f4f6);
+        --soft: light-dark(#d2d2d9,#bdbdc6);
+        --accent: light-dark(#d3afff,#cfa7fc);
+        --active: light-dark(#41354f,#35294b);
+        --fill: light-dark(#383840,#292831);
+        --inset: light-dark(#14151a,#060608);
+        margin-inline: calc(var(--pad) * -1);
+        padding: 8px var(--pad) 12px;
+        background: var(--paper);
+        color: var(--ink);
+      }
+      & .rail .row { margin-bottom: 6px }
+      & .rail .quiet { padding: 3px; font-size: 12px; min-height: 24px }
+      & .frames { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px }
+      & .take { position: relative }
+      & .still { width: 100%; padding: 4px; display: grid; gap: 7px; text-align: left; grid-template-columns: 1fr }
+      & .mat { container-type:size; width: 100%; height: 117px; display: grid; place-items: center; background: var(--inset); border-radius: calc(var(--r) * .6); overflow: hidden }
+      & .mat [data-part=art] { width: min(100cqw, calc(100cqh * var(--format))); aspect-ratio: var(--format); background-color: var(--line-strong) }
+      & .mat [data-part=art].blank { background: repeating-linear-gradient(45deg,#9694bc22,#9694bc22 5px,#9694bc33 5px,#9694bc33 6px); border: 1px solid var(--soft) }
+      & .view [data-part=art].blank { background: transparent }
+      & .legend { display: flex; gap: 3px; justify-content: space-between; align-items: center; font-size: 12px; padding: 0 5px 3px }
+      & .legend strong { font-weight: 620 }
+      & .legend > span { color: var(--soft); font-size: 11px; font-weight: 480 }
+      & .include { position: absolute; top: 0; left: 0; min-width: var(--tap); min-height: var(--tap); display: grid; place-items: center }
+      & .take input { width: 17px; height: 17px; border: 1px solid var(--paper); box-shadow: 0 0 0 2px var(--paper); border-radius: 3px }
+      & .take:has(:not(:checked)[type=checkbox]) .mat { opacity: .46 }
+      & .frame-editor { display: grid; gap: 7px }
+      & .frame-editor > .row { gap: 5px }
+      & .seed { margin-left: auto; display: flex; gap: 8px; align-items: center }
+      & .seed input[type=number] { margin: 0; padding: 5px 9px; font-size: 12px; width: 106px; min-height: var(--tap) }
+      &.sheet [data-part=size] { grid-template-areas: "pixels ratios title"; grid-template-columns: minmax(197px, .95fr) 1.2fr auto; align-items: end; gap: 12px }
+      &.sheet .size-title { flex-direction: column-reverse; margin: 0; align-self: end; gap: 0 }
+      &.sheet .size-title :is(h3,.muted), &.sheet .size-actions { display: none }
+      &.sheet .ratio-strip button { min-height: 62px }
+      &.sheet .correction { grid-column: 1/-1 }
+      & .popover, & .subdialog {
+        background: var(--paper);
+        border: 1px solid var(--line-strong);
+        border-radius: calc(var(--r) * 1.35);
+        box-shadow: 0 10px 24px -6px var(--shadow);
+      }
+      & .popover {
+        position: absolute;
+        z-index: 3;
+        top: calc(var(--tap) + 17px);
+        right: calc(var(--pad) + var(--tap));
+        display: grid;
+        padding: 6px;
+        width: min(100% - 24px, 214px);
+      }
+      & .popover button { justify-content: start; border: 0; gap: 10px; min-height: max(36px,var(--tap)) }
+      & .veil {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        z-index: 4;
+        background: light-dark(#28253847,#0008);
+        border-radius: inherit;
+        padding: 11px;
+      }
+      & .subdialog { width: min(100%,364px); padding: 14px; display: grid; gap: 13px }
+      &:has(> .veil:not([hidden]) [data-overlay=tune]:not([hidden])) { min-height: 484px }
+      & .subhead { justify-content: space-between }
+      & .subhead h3 { font-size: 16px }
+      & .knobs, & .library { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 9px }
+      & .library { grid-template-columns: repeat(2,minmax(0,1fr)) }
+      & .library button { display: flex; flex-direction: column; padding: 5px 5px 10px; gap: 5px; font-size: 12px }
+      & .library svg { width: 100%; height: 90px; border-radius: calc(var(--r)*.65); margin-bottom: 3px }
+      & .library span { color: var(--soft); font-size: 11px }
+      & [data-overlay=pick] .plain { width: 100%; margin-top: 8px }
+      & .extras { flex-wrap: wrap }
+      & .extras button { flex: 1 }
+      & .settings-extra:empty { display: none }
+      & .review-list { display: grid; gap: 7px }
+      & .review-list span { font-size: 13px; background: var(--fill); padding: 8px; border-radius: var(--r) }
+      & .reopen { padding: 13px; display: flex; align-items: center; justify-content: center }
+      &:has(> .reopen:not([hidden])) { width: auto }
+      &:has(> .reopen:not([hidden])) > :not(.reopen) { display: none }
+    }
+    @container dialog (max-width: 608px) {
+      #jouzetsu-image-lab .ji-ui {
+        --pad: 15px;
+        --gap: 12px;
+        & .panes, &.finder .panes { grid-template-columns: 1fr }
+        & .inspector { border-left: 0; border-top: 1px solid var(--line) }
+        & [data-part=prompt] textarea { min-height: 89px; height: 94px; padding: 8px 10px; margin-top: 6px }
+        & .source-art, & .drop { height: 91px }
+        & .writing { gap: 9px }
+        & .inspector { gap: 12px }
+        &.studio .inspector { display: grid; grid-template-columns: auto 1fr; gap: 10px }
+        &.studio [data-part=size] { grid-column: 1/-1 }
+        &.studio [data-part=count] { padding-top: 0; border: 0 }
+        &.studio [data-part=count] h3, & [data-ref=summary] { display: none }
+        &.quick [data-part=size] { grid-template-areas: "title" "pixels" "shortlist" "presets"; grid-template-columns: 1fr; gap: 10px }
+        &.quick .shortlist { grid-template-columns: repeat(2,minmax(0,1fr)) }
+        &.quick.has-source .size-actions { grid-template-columns: 1fr auto; gap: 6px }
+        &.quick kbd { display: none }
+        &.finder .view { padding: 8px var(--pad) 2px; gap: 4px }
+        &.finder .inspector { padding: 11px var(--pad); gap: 4px }
+        &.finder .size-title { margin-block: -5px -7px }
+        &.finder .inspector [data-part=size] { gap: 9px }
+        &.finder .inspector [data-part=tuning] { align-self: end; position: absolute; right: var(--pad); transform: translateY(-2px) }
+        &.finder [data-do=tune] { border: none; background: transparent; color: var(--accent); font-size: 12px; padding: 0 }
+        &.finder [data-do=tune] > svg:last-child { display: none }
+        &.finder .size-title { padding-right: 88px }
+        &.finder .size-title .muted { display: none }
+        &.finder .size-title h3 { margin-right: auto }
+        &.finder footer .smallprint, &.finder footer [data-part=count] h3 { display: none }
+        &.finder footer [data-part=count] { margin: 0 }
+        &.finder .caption { padding: 4px var(--pad) 10px }
+        & .worktop { flex: none; height: 214px; min-height: 0 }
+        & .worktop .photo:not(.portrait) { max-width: 321px }
+        & .worktop .photo.portrait { max-width: 142px }
+        & .caption [data-part=prompt] textarea { font-size: 14px; height: 85px; min-height: 75px }
+        & .shared [data-part=prompt] textarea { font-size: 14px; height: 100px; min-height: 90px }
+        & .source-tile { height: 100px; width: 60px }
+        & .take .legend { display: grid; justify-content: start; padding: 1px 1px 3px; font-size: 11px }
+        & .legend > span { font-size: 11px }
+        & .frames { gap: 6px }
+        & .mat { height: 105px }
+        &.sheet [data-part=size] { grid-template-areas: "pixels title" "ratios ratios"; grid-template-columns: 1fr auto; gap: 9px }
+        &.sheet .ratio-strip button { min-height: 49px }
+        & .frame-editor > .row { flex-wrap: wrap }
+        & .smallprint .muted { max-width: 200px }
+        & .collection { gap: 10px }
+      }
+    }
+    @container dialog (max-width: 476px) {
+      #jouzetsu-image-lab .ji-ui {
+        --pad: 12px;
+        & header { flex-wrap: wrap; gap: 5px; padding-block: 8px 11px }
+        & .identity { flex: 1 }
+        & .workflow { order: 1; width: 100%; margin: 1px 0 0 }
+        &.quick { --pad: 12px }
+        &.quick [data-part=prompt] textarea { font-size: 17px; height: 106px }
+        & .tools { gap: 5px; justify-content: space-between; margin-top: 6px }
+        & .tools button { flex-grow: 1; padding: 4px 7px; gap: 5px; font-size: 12px }
+        & .tray { padding: 11px }
+        & .size-actions { gap: 5px }
+        & .size-actions select { padding-left: 9px }
+        & .preset svg:first-child { display: none }
+        & footer { padding-block: 11px }
+        & .smallprint { flex: 1; font-size: 12px }
+        & .smallprint .muted { font-size: 11px }
+        & button.primary { padding-inline: 12px; font-size: 13px }
+        & .knobs { gap: 6px }
+        & .subdialog { padding: 11px }
+        & .collection { padding: 11px var(--pad) }
+        & .mat { height: 95px }
+        & .framing button:first-child { padding-left: 0 }
+        & .rail .row { gap: 4px }
+        & [data-ref=frames-heading] { font-size: 12px }
+        & [data-ref=included] { font-size: 11px }
+        & .seed { gap: 5px }
+        & .seed input[type=number] { width: 108px; padding-inline: 5px }
+        & .source-tile { width: 48px }
+        & .shared { gap: 7px }
+        &.studio .attached { display: flex; gap: 9px; align-items: center; background: var(--fill) }
+        &.studio .source-art { width: 84px; height: 56px }
+        &.studio .byline { position: static; display: grid; grid-template-columns: 1fr auto; gap: 2px; flex: 1; padding: 5px; background: transparent; color: var(--ink) }
+        &.studio .byline button { grid-row: 1/3; grid-column: 2; background: transparent; color: var(--soft); border: none }
+        &.studio .byline button:hover:not(:disabled) { background: var(--inset) }
+        &.studio .drop { height: 64px; gap: 2px }
+        &.studio .drop .muted, &.studio [data-part=source] > .row { display: none }
+        &.finder .worktop { height: 177px; min-height: 177px }
+        & .worktop .photo:not(.portrait) { max-width: 265px }
+        & .worktop .photo.portrait { max-width: 118px }
+        & .zoom { padding: 0; gap: 4px }
+        & .framing { gap: 4px }
+        & .framing button:first-child { margin-right: 0 }
+        & .frame-editor .seed { gap: 4px }
+        & .frame-editor > .row { flex-wrap: nowrap }
+        & [data-ref=editing] { white-space: nowrap }
+        & .frame-editor .seed input { min-width: 50px }
+      }
+    }
+    @container dialog (max-width: 352px) {
+      #jouzetsu-image-lab .ji-ui {
+        & h2 { font-size: 16px }
+        & .identity { gap: 6px }
+        & .tools button { padding-inline: 6px }
+        & .tools button svg, & .primary svg, & .size-actions [data-do=match] svg, & .framing button:first-child svg { display: none }
+        & .tools button { font-size: 11px }
+        & .pixel-pair label > span { padding-right: 4px; font-size: 10px }
+        & .pixel-pair input[type=number] { padding-left: 5px; font-size: 16px }
+        & [data-ref=negative-preview] { font-size: 11px }
+        &.quick [data-part=count] h3 { display: none }
+        &.quick .tools button { padding-inline: 5px }
+        &.quick .workflow select { padding-inline: 3px 22px }
+        &.quick .workflow svg:first-child { display: none }
+        & .ratio-strip { gap: 3px }
+        & .size-actions .preset select { padding-right: 16px; padding-left: 6px }
+        & .size-actions .preset svg:last-child { right: 3px }
+        & .size-actions button { padding-inline: 2px }
+        & .frame-editor .seed { display: grid; font-size: 11px; gap: 2px }
+        & .frame-editor > .row { gap: 3px }
+        & .shared [data-part=prompt] textarea { height: 118px }
+        & [data-ref=included] { display: none }
+        & .mat { height: 80px }
+        & .frames { gap: 4px }
+        & .legend > span { font-size: 10px }
+      }
+    }
+    @container image-preview (max-width: 632px) {
+      #jouzetsu-image-lab .ji-stage { padding: 12px 5px 8px }
+    }
+    @container image-preview (max-width: 618px) {
+      #jouzetsu-image-lab .ji-stage { min-height: 832px }
+    }
+    @media (pointer: coarse) {
+      #jouzetsu-image-lab .ji-stage { min-height: 694px }
+      @container image-preview (max-width: 618px) {
+        #jouzetsu-image-lab .ji-stage { min-height: 846px }
+      }
+      #jouzetsu-image-lab .ji-ui {
+        --tap: 44px;
+        & :is(input:not([type=checkbox]),textarea,select), & .seed input[type=number], & :is(.caption,.shared) [data-part=prompt] textarea { font-size: 16px }
+        & .link, & [data-part=negative] summary, & .rail button { min-height: var(--tap) }
+        & .take input { width: 19px; height: 19px }
+        & .frame-editor .seed input[type=number] { width: 108px; padding-inline: 5px }
+        & .caption [data-part=prompt] textarea, & .shared [data-part=prompt] textarea { height: 99px }
+        &.quick.has-source .size-actions .preset select { min-height: var(--tap) }
+        &.quick kbd { display:none }
+      }
+      @container dialog (max-width: 352px) {
+        #jouzetsu-image-lab .ji-ui {
+          & [data-part=prompt] textarea { height: 115px }
+          & .shared [data-part=prompt] textarea { height: 128px }
+          &.quick.has-source .preset select { font-size: 13px }
+        }
+      }
+    }
+  </style>
+  <script>
+  (() => {
+    /** @typedef {'train' | 'beacon' | 'none'} Source */
+    /** @typedef {{w: number, h: number}} Dimensions */
+    /** @typedef {{w: number, h: number, ratio: string | null}} Size */
+    /** @typedef {Size & {seed: number | null, enabled: boolean}} Take */
+    /** @typedef {{workflow: string, source: Source, takes: Take[], active: number, count: number, guide: boolean, x: number, y: number, zoom: number}} Draft */
+    /** @typedef {{privateContent?: Record<string, Draft>}} Snapshot */
+    /** @typedef {{widgetState?: Snapshot, setWidgetState?: (state: Snapshot & {modelContent: null}) => Promise<void>}} Host */
+    /** @typedef {{width: 'auto'|'phone', radius:number, density:'standard'|'compact', action:'crimson'|'plum'|'ocean'}} Design */
+    /** @typedef {{label: string, options: {label:string,value:string}[]}} Choices */
+    /** @typedef {{addSelect: (d: Design, key:keyof Design, options:Choices) => void,
+     * addSlider: (d: Design, key:keyof Design, options:{label:string,min:number,max:number,unit:string}) => void}} Panel */
+    /** @typedef {new (options: {container: HTMLElement, onChange: () => void}) => Panel} TweakPanel */
+    const lab = document.getElementById("jouzetsu-image-lab");
+    if (!lab) return;
+    const host = /** @type {Window & {openai?: Host, Tweak?: TweakPanel}} */ (window);
+    const files = {
+      train: {name: "Coast.png", w: 1536, h: 1024, art: "#ji-landscape"},
+      beacon: {name: "Beacon.png", w: 1024, h: 1536, art: "#ji-beacon"}
+    };
+    const increments = new Map([["chroma", 16], ["pony", 8], ["qwen", 16], ["asp", 8]]);
+    const presets = [[768,768], [1024,1024], [1536,1536], [1024,768], [1280,720], [1536,1024], [1920,1080], [2560,1440], [3840,2160]];
+    const mp = 1024 ** 2;
+    const frameNames = ["Frame A", "Frame B", "Frame C"];
+    const titles = new Map([["pick","Images in this chat"], ["custom","Custom ratio"], ["tune","Sampling settings"], ["review","Generation preview"]]);
+    /** @type {ReturnType<typeof mount>[]} */
+    const views = [];
+    /** @param {number} value @param {number} low @param {number} high */
+    const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+    /** @param {Dimensions} size */
+    const pixels = ({w, h}) => w + " × " + h;
+    /** @param {number} n @param {number} step */
+    const snap = (n, step) => clamp(Math.round(n / step) * step, 64, 4096);
+    /** @param {number} w @param {number} h */
+    const ratioOf = (w, h) => {
+      let a = w, b = h;
+      while (b) [a, b] = [b, a % b];
+      return w / a + ":" + h / a;
+    };
+    /** @param {string} text */
+    const validRatio = text => {
+      if (typeof text !== "string" || !/^[1-9]\d{0,7}:[1-9]\d{0,7}$/.test(text)) return false;
+      const [w, h] = text.split(":").map(Number);
+      return w / h >= 1 / 64 && w / h <= 64;
+    };
+    /** @param {string} ratio @param {number} requestedHeight @param {number} step */
+    const fit = (ratio, requestedHeight, step) => {
+      const [x,y] = ratio.split(":").map(Number);
+      const aspect = x / y;
+      const height = clamp(requestedHeight, Math.max(64,64/aspect), Math.min(4096,4096/aspect));
+      return {w: snap(height * aspect, step), h: snap(height, step), ratio};
+    };
+    /** @param {string} ratio @param {number} area @param {number} step */
+    const reshape = (ratio, area, step) => {
+      const [x,y] = ratio.split(":").map(Number);
+      const common = presets.find(([w,h]) => w * y === h * x && Math.abs(w * h / area - 1) < .05);
+      return fit(ratio, common ? common[1] : Math.sqrt(area * y / x), step);
+    };
+    /** @param {number} w @param {number} h @param {number|null} [seed] @returns {Take} */
+    const take = (w, h, seed = null) => ({ w, h, ratio: ratioOf(w,h), seed, enabled: true });
+    /** @param {string} layout @returns {Draft} */
+    const initial = layout => ({
+      workflow:"chroma", source: layout === "quick" ? "none" : "train",
+      takes: layout === "sheet" ? [take(1536,864,2718),take(1024,1024,2718),take(768,1152,2718)]
+        : [layout === "finder" ? take(1536,864) : take(1536,1024)],
+      active: 0, count: 1, guide: true, x: .5, y: .5, zoom: layout === "finder" ? 1.15 : 1
+    });
+    /** @param {number} n @param {number} lo @param {number} hi */
+    const integer = (n, lo, hi) => Number.isInteger(n) && n >= lo && n <= hi;
+    /** @param {Draft | undefined} state @param {number} length */
+    function compatible(state, length) {
+      if (!state || !increments.has(state.workflow) || !["train","beacon","none"].includes(state.source)) return false;
+      const step = increments.get(state.workflow);
+      return step !== undefined && Number.isFinite(state.zoom) && state.zoom >= 1 && state.zoom <= 2.5
+        && integer(state.count,1,32) && integer(state.active,0,length-1)
+        && typeof state.guide === "boolean" && [state.x,state.y].every(v => Number.isFinite(v) && v >= 0 && v <= 1)
+        && Array.isArray(state.takes) && state.takes.length === length && state.takes.every(t => t
+          && [t.w,t.h].every(n => integer(n,64,4096) && n % step === 0)
+          && (t.ratio === null || validRatio(t.ratio)) && typeof t.enabled === "boolean"
+          && (t.seed === null || integer(t.seed,0,4294967295)));
+    }
+    function save() {
+      const privateContent = Object.fromEntries(views.map(view => [view.layout, structuredClone(view.draft)]));
+      host.openai?.setWidgetState?.({modelContent:null, privateContent}).catch(() => {});
+    }
+
+    /** @template {Element} T
+     * @param {ParentNode} context @param {string} selector @param {{new():T}} type
+     * @returns {T}
+     */
+    function need(context, selector, type) {
+      const el = context.querySelector(selector);
+      if (!(el instanceof type)) throw new Error("Missing dialog element " + selector);
+      return el;
+    }
+    /** @param {string} name */
+    const part = name => /** @type {DocumentFragment} */ (need(lab, "#ji-" + name, HTMLTemplateElement).content.cloneNode(true));
+    /** @param {ParentNode} root @param {string} selector */
+    const elements = (root,selector) => /** @type {NodeListOf<HTMLElement>} */ (root.querySelectorAll(selector));
+    /** @param {HTMLElement} node @param {string} key */
+    function data(node,key) {
+      const value = node.dataset[key];
+      if (value === undefined) throw new Error("Missing dialog data " + key);
+      return value;
+    }
+    /** @param {HTMLElement} ui @param {string} layout */
+    function assemble(ui, layout) {
+      ui.append(part("overlays"));
+      const footer = need(ui,"footer",HTMLElement);
+      const extra = need(ui,".settings-extra",HTMLElement);
+      if (layout === "quick" || layout === "finder") {
+        const count = document.createElement("div");
+        count.dataset.part = "count";
+        footer.before(count);
+        if (layout === "quick") count.setAttribute("aria-label","Image count");
+      }
+      if (layout === "sheet" || layout === "finder") {
+        const negative = document.createElement("details");
+        negative.dataset.part = "negative";
+        negative.open = true;
+        extra.append(negative);
+      }
+      if (layout === "sheet") {
+        need(ui,".sampler-seed",HTMLElement).remove();
+        const frames = need(ui,".frames",HTMLElement);
+        frameNames.forEach((name,i) => {
+          const card = part("take");
+          const select = need(card,"button",HTMLButtonElement);
+          select.dataset.take = String(i);
+          select.ariaLabel = "Edit " + name.toLowerCase() + " variation";
+          need(card,"strong",HTMLElement).textContent = name;
+          const check = need(card,"input",HTMLInputElement);
+          check.dataset.include = String(i);
+          check.ariaLabel = "Include " + name.toLowerCase() + " variation";
+          frames.append(card);
+        });
+      }
+      elements(ui,"[data-part]").forEach(slot => slot.append(part(data(slot,"part"))));
+      ui.querySelectorAll("[data-part=art]:empty").forEach(slot => slot.append(part("art")));
+      if (layout === "quick") {
+        need(ui,".ratio-strip",HTMLElement).replaceWith(part("shortlist"));
+        const hint = need(ui,"kbd",HTMLElement);
+        if (/Mac/.test(navigator.platform)) hint.textContent = "⌘ ↵";
+        need(ui,'option[value="pony"]',HTMLOptionElement).text = "Pony V6 XL";
+        need(ui,'option[value="qwen"]',HTMLOptionElement).text = "Qwen 2512";
+      }
+      if (layout === "quick" || layout === "finder") {
+        const count = need(ui,"[data-part=count]",HTMLElement);
+        footer.insertBefore(count, need(footer,"button",HTMLButtonElement));
+      }
+      const reopen = document.createElement("div");
+      reopen.className = "reopen";
+      reopen.hidden = true;
+      const button = document.createElement("button");
+      button.className = "primary";
+      button.textContent = "Open Generate image";
+      button.dataset.do = "open";
+      reopen.append(button);
+      ui.append(reopen);
+      for (const el of ui.querySelectorAll("button,summary,select,input[type=checkbox]")) {
+        el.classList.add("cursor-interaction");
+        if (el instanceof HTMLButtonElement) el.type = "button";
+      }
+      ui.querySelectorAll("[data-lucide]").forEach(icon => icon.setAttribute("aria-hidden","true"));
+    }
+
+    /** @param {HTMLElement} ui */
+    function mount(ui) {
+      const layout = data(ui,"layout");
+      const sheet = layout === "sheet", finder = layout === "finder", quick = layout === "quick";
+      const draft = initial(layout);
+      assemble(ui, layout);
+      /** @param {string} selector */
+      const el = selector => need(ui,selector,HTMLElement);
+      /** @param {string} key */
+      const ref = key => el("[data-ref=" + key + "]");
+      /** @param {string} key */
+      const input = key => need(ui,"[data-ref=" + key + "]",HTMLInputElement);
+      /** @param {string} key */
+      const button = key => need(ui,"[data-do=" + key + "]",HTMLButtonElement);
+      const workflow = need(ui,"[data-ref=workflow]",HTMLSelectElement);
+      const preset = need(ui,"[data-ref=preset]",HTMLSelectElement);
+      const prompt = need(ui,"[data-ref=prompt]",HTMLTextAreaElement);
+      const negative = need(ui,"[data-ref=negative]",HTMLTextAreaElement);
+      const current = () => draft.takes[draft.active];
+      const step = () => {
+        const value = increments.get(draft.workflow);
+        if (value === undefined) throw new Error("Unknown workflow " + draft.workflow);
+        return value;
+      };
+      const file = () => draft.source === "none" ? null : files[draft.source];
+      /** @param {'w'|'h'} key */
+      const axis = key => need(ui,"[data-axis=" + key + "]",HTMLInputElement);
+      const width = axis("w"), height = axis("h");
+      const selectedCount = () => sheet ? draft.takes.filter(t => t.enabled).length : draft.count;
+      const more = el("[data-overlay=more]");
+      const veil = el(".veil");
+      const crop = finder ? ref("crop") : null;
+      const correction = el(".correction");
+      const focusable = "button:not(:disabled),input,textarea,select";
+      /** @param {Size} size */
+      const sizeOf = ({w,h,ratio}) => ({w,h,ratio});
+      /** @type {Size | null} */
+      let last = null;
+      /** @type {HTMLElement | null} */
+      let opener = null;
+      let lastPresetGroup = "";
+      let tray = "size";
+      /** @type {{x:number, y:number, startX:number, startY:number, dx:number, dy:number} | null} */
+      let drag = null;
+
+      function updateTools() {
+        if (!quick) return;
+        elements(ui,"button[data-tool]").forEach(b => b.setAttribute("aria-expanded", String(b.dataset.tool === tray)));
+        elements(ui,"[data-tray]").forEach(row => row.hidden = row.dataset.tray !== tray);
+        ref("tool-source").textContent = file()?.name ?? "Source";
+        ref("tool-size").textContent = pixels(current());
+        const {w,h,ratio} = current();
+        const custom = button("custom");
+        const label = ratio ?? ratioOf(w,h);
+        need(custom,"span",HTMLElement).textContent = label.length <= 7 ? label : "Ratio";
+        for (const b of elements(ui,"[data-size]")) {
+          const [x,y] = data(b,"size").split("x").map(Number);
+          b.setAttribute("aria-pressed",String(snap(x,step()) === w && snap(y,step()) === h));
+        }
+      }
+      /** @param {boolean} portrait */
+      function updatePresets(portrait) {
+        const key = step() + "-" + portrait;
+        if (key === lastPresetGroup) return;
+        lastPresetGroup = key;
+        preset.length = 1;
+        const sizes = document.createElement("optgroup");
+        sizes.label = "Pixels";
+        for (const [w,h] of presets) {
+          const value = portrait ? [h,w] : [w,h];
+          const actual = value.map(n => snap(n,step()));
+          const requested = value.join(" × ");
+          const adjusted = actual.join(" × ");
+          sizes.append(new Option(requested === adjusted ? requested : requested + " → " + adjusted, value.join("x")));
+        }
+        const amounts = document.createElement("optgroup");
+        amounts.label = "Keep proportions";
+        for (const n of [.5,1,1.5,2,3,4]) amounts.append(new Option(n + " MP",String(n)));
+        preset.append(sizes,amounts);
+      }
+      function showFrame() {
+        if (!crop) return;
+        const photo = ref("photo");
+        const fileSize = file() ?? files.train;
+        const {w,h} = current();
+        const relative = w / h * fileSize.h / fileSize.w;
+        const fw = Math.min(1, relative) / draft.zoom, fh = Math.min(1, 1 / relative) / draft.zoom;
+        photo.style.aspectRatio = fileSize.w + "/" + fileSize.h;
+        photo.classList.toggle("portrait",fileSize.h > fileSize.w);
+        Object.assign(crop.style,{
+          width: fw * 100 + "%", height: fh * 100 + "%",
+          left: (1-fw) * draft.x * 100 + "%", top: (1-fh) * draft.y * 100 + "%"
+        });
+        ref("frame-size").textContent = pixels(current());
+        el(".thirds").hidden = !draft.guide;
+        button("guide").setAttribute("aria-pressed", String(draft.guide));
+        button("center").disabled = draft.x === .5 && draft.y === .5 && draft.zoom === 1;
+        const zoom = input("zoom");
+        zoom.disabled = !file();
+        if (zoom.valueAsNumber !== draft.zoom) zoom.valueAsNumber = draft.zoom;
+        ref("zoom-value").textContent = draft.zoom.toFixed(2) + "×";
+        const movable = Boolean(file()) && (draft.zoom > 1 || Math.abs(relative - 1) > .001);
+        el("#ji-crop-help").hidden = !movable;
+        crop.setAttribute("aria-disabled", String(!movable));
+        crop.style.cursor = movable ? "" : "default";
+      }
+      function showSheet() {
+        const checks = ui.querySelectorAll(".take");
+        checks.forEach((row,i) => {
+          const t = draft.takes[i];
+          const art = need(row,"[data-part=art]",HTMLElement);
+          art.style.setProperty("--format",String(t.w/t.h));
+          need(row,".legend span",HTMLElement).textContent = pixels(t);
+          need(row,"button",HTMLButtonElement).setAttribute("aria-pressed",String(draft.active === i));
+          need(row,"input",HTMLInputElement).checked = t.enabled;
+        });
+        ref("frames-heading").textContent = file() ? "Source framing" : "Output sizes";
+        ref("included").textContent = selectedCount() + " of " + checks.length;
+        ref("editing").textContent = frameNames[draft.active];
+        button("all").textContent = selectedCount() === checks.length ? "Clear all" : "Select all";
+      }
+      function showSource() {
+        const source = file();
+        for (const art of ui.querySelectorAll("[data-part=art]")) {
+          art.classList.toggle("blank",!source);
+          const svg = need(art, "svg", SVGSVGElement);
+          svg.style.visibility = source ? "visible" : "hidden";
+          if (!source) continue;
+          const use = need(svg, "use", SVGUseElement);
+          if (use.getAttribute("href") !== source.art) {
+            svg.setAttribute("viewBox", "0 0 " + source.w + " " + source.h);
+            use.setAttribute("href",source.art);
+            use.setAttribute("width",String(source.w));
+            use.setAttribute("height",String(source.h));
+          }
+        }
+        ref("mode").textContent = source ? "Image to image" : "Text to image";
+        ref("delivery").textContent = !source ? "Prompt & settings · ComfyUI" : finder || sheet ? "Cropped source · ComfyUI" : "Original included · ComfyUI";
+        elements(ui,"[data-file]").forEach(b => b.setAttribute("aria-current",String(b.dataset.file === draft.source)));
+        elements(ui,"[data-do=remove]").forEach(b => b.hidden = !source);
+        button("match").hidden = !source;
+        button("match-ratio").hidden = !source;
+        if (layout === "studio" || quick) {
+          el(".attached").hidden = !source;
+          el(".drop").hidden = Boolean(source);
+          ref("change").hidden = !source;
+          ref("filename").textContent = source?.name ?? "";
+          ref("source-size").textContent = source ? pixels(source) : "";
+        }
+        if (sheet) el(".source-tile > span:last-child").textContent = source ? "Source" : "+ Add";
+        if (quick) ui.classList.toggle("has-source",!!source);
+      }
+      function showSize() {
+        const t = current();
+        for (const control of [width,height]) {
+          const n = control === width ? t.w : t.h;
+          control.step = String(step());
+          if (control.valueAsNumber !== n) control.valueAsNumber = n;
+        }
+        button("lock").setAttribute("aria-pressed",String(Boolean(t.ratio)));
+        button("undo").disabled = !last;
+        const portrait = t.h > t.w;
+        const aspect = t.ratio ?? ratioOf(t.w,t.h);
+        let matched = false;
+        for (const b of elements(ui,"button[data-ratio]")) {
+          const parts = data(b,"ratio").split(":");
+          if (portrait) parts.reverse();
+          const name = parts.join(":");
+          const box = need(b,"span",HTMLElement);
+          box.style.aspectRatio = parts.join("/");
+          need(b,"b",HTMLElement).textContent = name;
+          b.setAttribute("aria-pressed",String(aspect === name));
+          if (aspect === name) matched = true;
+        }
+        const custom = button("custom");
+        custom.setAttribute("aria-pressed",String(!matched && !!t.ratio));
+        need(custom,"span",HTMLElement).textContent = !matched && t.ratio && t.ratio.length < 7 ? t.ratio : "More";
+        ref("mp").textContent = (t.w * t.h / mp).toFixed(2) + " MP";
+        updatePresets(portrait);
+        updateTools();
+        if (sheet) showSheet();
+        if (finder) showFrame();
+      }
+      function render() {
+        workflow.value = draft.workflow;
+        showSource();
+        showSize();
+        if (!sheet) {
+          ref("summary").textContent = input("steps").value + " steps · " + input("cfg").value + " CFG";
+          ref("count").textContent = String(draft.count);
+          button("less").disabled = draft.count <= 1;
+          button("more-images").disabled = draft.count >= 32;
+        }
+        const seed = current().seed;
+        if (input("seed").valueAsNumber !== seed) input("seed").value = seed === null ? "" : String(seed);
+        showNegative();
+        const n = selectedCount();
+        ref("cta").textContent = n > 1 ? "Generate " + n : "Generate";
+        button("generate").disabled = n === 0 || !prompt.value.trim();
+      }
+      function showNegative() {
+        const text = negative.value.trim() || "None";
+        const preview = ref("negative-preview");
+        const summary = el("[data-part=negative] summary");
+        preview.textContent = text;
+        if (text.length > 22 && !el("[data-part=negative]").hasAttribute("open")) summary.dataset.tooltip = text;
+        else delete summary.dataset.tooltip;
+      }
+      /** @param {Size} next @param {Dimensions} [requested] */
+      function resize(next, requested = next) {
+        const t = current();
+        const value = {w:snap(next.w,step()), h:snap(next.h,step()), ratio:next.ratio};
+        if (t.w !== value.w || t.h !== value.h || t.ratio !== value.ratio) last = sizeOf(t);
+        Object.assign(t,value);
+        correction.textContent = requested.w === t.w && requested.h === t.h ? "" : pixels(requested) + " → " + pixels(t);
+        showSize();
+        save();
+      }
+      /** @param {number} w @param {number} h */
+      function exact(w,h,locked = true) {
+        const ratio = ratioOf(w,h);
+        resize({w,h,ratio:locked && validRatio(ratio) ? ratio : null});
+      }
+      /** @param {string} ratio */
+      function setAspect(ratio) {
+        const {w,h} = current();
+        resize(reshape(ratio,w*h,step()));
+      }
+      /** @param {string} text */
+      function usePair(text) {
+        const parsed = /^(\d{1,8})([xX×:])(\d{1,8})$/.exec(text.replace(/\s/g,""));
+        if (!parsed) return false;
+        const w = Number(parsed[1]), h = Number(parsed[3]);
+        if (!w || !h) return false;
+        if (parsed[2] === ":") {
+          if (!validRatio(w + ":" + h)) return false;
+          setAspect(w + ":" + h);
+        } else exact(w,h,!!current().ratio);
+        return true;
+      }
+      /** @param {HTMLInputElement} axis */
+      function editAxis(axis) {
+        const n = axis.valueAsNumber;
+        if (!Number.isFinite(n)) {
+          showSize();
+          return;
+        }
+        const {w,h,ratio} = current();
+        const requested = {w:axis === width ? n : w, h:axis === height ? n : h, ratio};
+        if (ratio) {
+          const [x,y] = ratio.split(":").map(Number);
+          const actual = fit(ratio,axis === width ? n*y/x : n,step());
+          resize(actual,axis === width ? {...actual,w:n} : {...actual,h:n});
+        } else resize(requested);
+      }
+      function hideMenu() {
+        more.hidden = true;
+        button("more").setAttribute("aria-expanded","false");
+      }
+      function closeOverlay() {
+        veil.hidden = true;
+        ui.querySelectorAll(":scope > [inert]").forEach(node => node.removeAttribute("inert"));
+        opener?.focus({preventScroll:true});
+        opener = null;
+      }
+      /** @param {string} key */
+      function openOverlay(key) {
+        hideMenu();
+        const title = titles.get(key);
+        if (!title) throw new Error("Unknown settings panel " + key);
+        opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        ref("overlay-title").textContent = title;
+        elements(veil,"[data-overlay]").forEach(node => node.hidden = node.dataset.overlay !== key);
+        if (key === "custom") {
+          input("aspect").value = current().ratio ?? ratioOf(current().w,current().h);
+          input("aspect").setCustomValidity("");
+        }
+        if (key === "review") {
+          const list = el(".review-list");
+          /** @type {HTMLElement[]} */
+          const items = [];
+          draft.takes.forEach((t,i) => {
+            if (!t.enabled) return;
+            const row = document.createElement("span");
+            row.textContent = (sheet ? frameNames[i] : draft.count + (draft.count === 1 ? " image" : " images"))
+              + " · " + pixels(t) + (t.seed === null ? " · Random seed" : " · Seed " + t.seed);
+            items.push(row);
+          });
+          list.replaceChildren(...items);
+        }
+        for (const node of ui.children) if (node !== veil) node.setAttribute("inert","");
+        veil.hidden = false;
+        const panel = el("[data-overlay=" + key + "]");
+        const first = need(panel,focusable,HTMLElement);
+        first.focus({preventScroll:true});
+        if (key === "custom") input("aspect").select();
+      }
+      /** @param {Source} source */
+      function selectSource(source) {
+        draft.source = source;
+        draft.x = draft.y = .5;
+        draft.zoom = 1;
+        const picked = file();
+        if (picked && !sheet) {
+          setAspect(ratioOf(picked.w,picked.h));
+          input("denoise").value = ".65";
+        }
+        if (!picked) input("denoise").value = "1";
+        if (!veil.hidden) closeOverlay();
+        render();
+        save();
+      }
+      function reset() {
+        const defaults = initial(layout);
+        draft.count = 1;
+        draft.takes = defaults.takes;
+        draft.active = 0;
+        draft.x = draft.y = .5;
+        draft.zoom = 1;
+        last = null;
+        correction.textContent = "";
+        negative.value = negative.defaultValue;
+        for (const key of ["steps","cfg","denoise"]) input(key).value = input(key).defaultValue;
+        if (!file()) input("denoise").value = "1";
+        if (!sheet) exact(1024,1024,false);
+        render();
+        save();
+      }
+      /** @param {string} key */
+      function act(key) {
+        const t = current();
+        const source = file();
+        switch (key) {
+          case "more":
+            more.hidden = !more.hidden;
+            button(key).setAttribute("aria-expanded",String(!more.hidden));
+            if (!more.hidden) need(more,"button:not([hidden])",HTMLButtonElement).focus({preventScroll:true});
+            return;
+          case "open":
+          case "close":
+            el(".reopen").hidden = key === "open";
+            (key === "open" ? prompt : button("open")).focus({preventScroll:true});
+            return;
+          case "back": closeOverlay(); return;
+          case "swap":
+            resize({w:t.h,h:t.w,ratio:t.ratio?.split(":").reverse().join(":") ?? null});
+            return;
+          case "lock": resize({...t,ratio:t.ratio ? null : ratioOf(t.w,t.h)}); return;
+          case "undo":
+            if (!last) return;
+            Object.assign(t,last);
+            last = null;
+            correction.textContent = "";
+            break;
+          case "apply-ratio": {
+            const field = input("aspect");
+            const ratio = field.value.replace(/\s/g,"");
+            if (!validRatio(ratio)) {
+              field.setCustomValidity("Use a ratio such as 5:3 within the workflow limits.");
+              field.reportValidity();
+              return;
+            }
+            setAspect(ratio);
+            closeOverlay();
+            return;
+          }
+          case "match": if (source) exact(source.w,source.h); return;
+          case "match-ratio": if (source) setAspect(ratioOf(source.w,source.h)); return;
+          case "remove": selectSource("none"); return;
+          case "reset-size": exact(1024,1024,false); return;
+          case "reset": reset(); return;
+          case "more-images": draft.count = Math.min(32,draft.count+1); break;
+          case "less": draft.count = Math.max(1,draft.count-1); break;
+          case "guide": draft.guide = !draft.guide; break;
+          case "center": draft.x = draft.y = .5; draft.zoom = 1; break;
+          case "generate": openOverlay("review"); return;
+          case "pick": case "custom": case "tune": openOverlay(key); return;
+          case "shuffle": t.seed = Math.floor(Math.random() * 4294967296); break;
+          case "all": {
+            const enable = selectedCount() !== draft.takes.length;
+            draft.takes.forEach(item => item.enabled = enable);
+            break;
+          }
+          default: throw new Error("Unknown action " + key);
+        }
+        render();
+        save();
+      }
+
+      ui.addEventListener("click", event => {
+        if (!(event.target instanceof Element)) return;
+        const target = event.target.closest("button");
+        if (target?.dataset.do !== "more") hideMenu();
+        if (event.target === veil) closeOverlay();
+        if (!target) return;
+        const data = target.dataset;
+        if (data.do) act(data.do);
+        if (data.file === "beacon" || data.file === "train") selectSource(data.file);
+        if (data.take !== undefined) {
+          draft.active = Number(data.take);
+          correction.textContent = "";
+          last = null;
+          render();
+          save();
+        }
+        if (data.tool) {
+          tray = tray === data.tool ? "" : data.tool;
+          updateTools();
+        }
+        if (data.ratio) setAspect(need(target,"b",HTMLElement).innerText);
+        if (data.size) usePair(data.size);
+        if (data.extra) {
+          input("aspect").value = data.extra;
+          input("aspect").setCustomValidity("");
+        }
+      });
+      el("[data-part=negative]").addEventListener("toggle",showNegative);
+      ui.addEventListener("input", event => {
+        if (event.target === prompt) button("generate").disabled = !prompt.value.trim() || !selectedCount();
+        if (event.target === negative) showNegative();
+        if (event.target === input("aspect")) input("aspect").setCustomValidity("");
+        if (finder && event.target === input("zoom")) {
+          draft.zoom = input("zoom").valueAsNumber;
+          showFrame();
+        }
+      });
+      ui.addEventListener("change", event => {
+        const control = event.target;
+        if (control === preset) {
+          const choice = preset.value;
+          preset.value = "";
+          if (choice && !usePair(choice)) {
+            const t = current();
+            const next = reshape(t.ratio ?? ratioOf(t.w,t.h),Number(choice)*mp,step());
+            resize({...next,ratio:t.ratio});
+          }
+          return;
+        }
+        if (control === workflow) {
+          draft.workflow = workflow.value;
+          const original = pixels(current());
+          for (const t of draft.takes) {
+            t.w = snap(t.w,step());
+            t.h = snap(t.h,step());
+          }
+          last = null;
+          correction.textContent = original === pixels(current()) ? "" : original + " → " + pixels(current());
+        } else if (control instanceof HTMLInputElement) {
+          if (control.dataset.axis) { editAxis(control); return }
+          if (control.dataset.include !== undefined) draft.takes[Number(control.dataset.include)].enabled = control.checked;
+          if (control.type === "number") {
+            if (control === input("seed") && !control.value) current().seed = null;
+            else {
+              const n = control.valueAsNumber, interval = Number(control.step) || 1;
+              const value = Number.isFinite(n) ? n : Number(control.defaultValue);
+              const valid = Number(clamp(Math.round(value / interval) * interval, Number(control.min), Number(control.max)).toFixed(3));
+              if (n !== valid) control.valueAsNumber = valid;
+              if (control === input("seed")) current().seed = valid;
+            }
+          }
+        } else return;
+        render();
+        save();
+      });
+
+      for (const field of [width,height]) {
+        field.addEventListener("paste", e => {
+          if (e.clipboardData && usePair(e.clipboardData.getData("text"))) e.preventDefault();
+        });
+      }
+      ui.addEventListener("keydown", e => {
+        if (e.isComposing) return;
+        if (e.key === "Escape") {
+          e.preventDefault();
+          if (!veil.hidden) closeOverlay();
+          else if (!more.hidden) { hideMenu(); button("more").focus() }
+          else if (quick && tray) { tray = ""; updateTools() }
+          else if (el(".reopen").hidden) act("close");
+        }
+        if (e.key !== "Enter") return;
+        if (e.target === input("aspect")) {
+          e.preventDefault();
+          act("apply-ratio");
+        } else if (e.target instanceof HTMLInputElement && e.target.dataset.axis) editAxis(e.target);
+        else if ((e.metaKey || e.ctrlKey) && veil.hidden && !button("generate").disabled) {
+          e.preventDefault();
+          button("generate").click();
+        }
+      });
+      if (crop) {
+        /** @param {number} x @param {number} y */
+        const position = (x,y) => {
+          draft.x = clamp(x,0,1);
+          draft.y = clamp(y,0,1);
+          showFrame();
+        };
+        crop.addEventListener("pointerdown", e => {
+          if (crop.getAttribute("aria-disabled") === "true" || e.button !== 0) return;
+          const photo = ref("photo");
+          drag = {x:draft.x,y:draft.y,startX:e.clientX,startY:e.clientY,dx:photo.clientWidth-crop.offsetWidth,dy:photo.clientHeight-crop.offsetHeight};
+          crop.setPointerCapture(e.pointerId);
+        });
+        crop.addEventListener("pointermove", e => {
+          if (!drag || !crop.hasPointerCapture(e.pointerId)) return;
+          position(drag.x + (drag.dx > 0 ? (e.clientX-drag.startX)/drag.dx : 0),drag.y + (drag.dy > 0 ? (e.clientY-drag.startY)/drag.dy : 0));
+        });
+        crop.addEventListener("lostpointercapture", () => { drag = null; save() });
+        crop.addEventListener("keydown", e => {
+          if (crop.getAttribute("aria-disabled") === "true") return;
+          const dx = Number(e.key === "ArrowRight") - Number(e.key === "ArrowLeft");
+          const dy = Number(e.key === "ArrowDown") - Number(e.key === "ArrowUp");
+          if (dx || dy) {
+            e.preventDefault();
+            const amount = e.shiftKey ? .25 : .05;
+            position(draft.x + dx*amount,draft.y + dy*amount);
+            save();
+          }
+        });
+      }
+
+      /** @param {Draft | undefined} state */
+      const restore = state => {
+        if (!compatible(state,draft.takes.length) || JSON.stringify(state) === JSON.stringify(draft)) return;
+        Object.assign(draft,structuredClone(state));
+        last = null;
+        render();
+      };
+      if (!file()) input("denoise").value = "1";
+      render();
+      return {layout,draft,restore};
+    }
+
+    /** @param {HTMLElement} ui @param {TweakPanel} Tweak */
+    function bindDesign(ui, Tweak) {
+      const stage = ui.parentElement;
+      if (!stage) throw new Error("Missing dialog stage");
+      /** @type {Design} */
+      const design = {width:"auto", radius:7, density:"standard", action:"crimson"};
+      const accents = {crimson:["#bf213b","#c52842"], plum:["#724498","#7947a8"], ocean:["#006f71","#077477"]};
+      const paint = () => {
+        stage.style.maxWidth = design.width === "phone" ? "390px" : "";
+        stage.style.minHeight = design.width === "phone" ? "846px" : "";
+        ui.style.setProperty("--r",design.radius + "px");
+        const color = accents[design.action];
+        ui.style.setProperty("--action","light-dark(" + color[0] + "," + color[1] + ")");
+        if (design.density === "compact") {
+          ui.style.setProperty("--gap","9px");
+          ui.style.setProperty("--pad","12px");
+        } else {
+          ui.style.removeProperty("--gap");
+          ui.style.removeProperty("--pad");
+        }
+      };
+      const tweak = new Tweak({container:ui,onChange:paint});
+      tweak.addSelect(design,"width",{label:"Preview",options:[{label:"Responsive",value:"auto"},{label:"Phone",value:"phone"}]});
+      tweak.addSelect(design,"density",{label:"Spacing",options:[{label:"Standard",value:"standard"},{label:"Compact",value:"compact"}]});
+      tweak.addSelect(design,"action",{label:"Generate colour",options:[{label:"Crimson",value:"crimson"},{label:"Plum",value:"plum"},{label:"Ocean",value:"ocean"}]});
+      tweak.addSlider(design,"radius",{label:"Corner radius",min:0,max:14,unit:"px"});
+    }
+    for (const ui of lab.querySelectorAll(".ji-ui")) {
+      if (!(ui instanceof HTMLElement)) continue;
+      views.push(mount(ui));
+      if (host.Tweak) bindDesign(ui,host.Tweak);
+    }
+    /** @param {Snapshot | undefined} state */
+    function restoreViews(state) {
+      for (const view of views) view.restore(state?.privateContent?.[view.layout]);
+    }
+    restoreViews(host.openai?.widgetState);
+    window.addEventListener("openai:set_globals", e => {
+      if (e instanceof CustomEvent && e.detail?.globals && "widgetState" in e.detail.globals) restoreViews(e.detail.globals.widgetState);
+    });
+  })();
+  </script>
+</div>

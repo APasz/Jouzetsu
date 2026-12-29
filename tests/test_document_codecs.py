@@ -7,6 +7,7 @@ import json
 import re
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import cast
 from unittest.mock import patch
@@ -42,6 +43,7 @@ from jouzetsu.json_codec import FutureSchemaVersionError, JsonValidationError
 from jouzetsu.models import (
     CHARACTER_SCHEMA_VERSION,
     CHAT_SCHEMA_VERSION,
+    AspectRatio,
     Character,
     CharacterChatBinding,
     CharacterField,
@@ -52,6 +54,7 @@ from jouzetsu.models import (
     ChatJSON,
     ChatPromptMode,
     ImageAttachment,
+    ImageCrop,
     ImageDraft,
     ImageMediaType,
     Message,
@@ -133,6 +136,10 @@ def test_current_documents_round_trip_without_changing_the_input() -> None:
         (("image_draft", "prompt"), None),
         (("image_draft", "parameters"), {"seed": 0}),
         (("image_draft", "parameters"), {"\ud800": "4"}),
+        (("image_draft", "locked_ratio"), False),
+        (("image_draft", "locked_ratio"), "16:0"),
+        (("image_draft", "locked_ratio"), "1.5"),
+        (("image_draft", "locked_ratio"), f"{2**53}:1"),
         (("image_draft", "model_id"), []),
         (("image_draft", "backend_id"), 1),
         (("image_draft", "unexpected"), 1),
@@ -305,7 +312,7 @@ def test_older_chats_preserve_image_drafts_without_inventing_generation_metadata
         del document["image_draft"]
     else:
         draft = cast(dict[str, object], document["image_draft"])
-        del draft["parameters"], draft["source"]
+        del draft["parameters"], draft["source"], draft["locked_ratio"], draft["crop"]
     for message in cast(list[dict[str, object]], document["messages"]):
         del message["image_generation"]
     untouched = copy.deepcopy(document)
@@ -329,11 +336,57 @@ def test_v7_chat_keeps_image_settings_without_a_source() -> None:
     draft = document["image_draft"]
     generation = document["messages"][-1]["image_generation"]
     assert draft and generation
+    del cast(dict[str, object], draft)["locked_ratio"]
     for value in (draft, generation):
         del cast(dict[str, object], value)["source"]
+        del cast(dict[str, object], value)["crop"]
     untouched = copy.deepcopy(document)
     assert decode_chat(document) == chat
     assert document == untouched
+
+
+def test_v8_chat_keeps_the_source_and_dimensions_without_inventing_a_ratio_lock() -> None:
+    chat = _chat()
+    assert chat.image_draft
+    chat.image_draft = replace(
+        chat.image_draft, source=chat.draft_images[0], parameters=(("1.width", "1360"), ("1.height", "768"))
+    )
+    document = encode_chat(chat)
+    document["schema_version"] = 8
+    draft = document["image_draft"]
+    assert draft
+    del cast(dict[str, object], draft)["locked_ratio"]
+    del cast(dict[str, object], draft)["crop"]
+    untouched = copy.deepcopy(document)
+    assert decode_chat(document) == chat
+    assert document == untouched
+    chat.image_draft = replace(chat.image_draft, locked_ratio=AspectRatio(16, 9))
+    assert decode_chat(encode_chat(chat)) == chat
+
+
+def test_v9_chat_keeps_ratio_lock_and_original_sources_until_explicitly_cropped() -> None:
+    chat = _chat()
+    assert chat.image_draft
+    source = chat.draft_images[0]
+    chat.image_draft = replace(chat.image_draft, source=source, locked_ratio=AspectRatio(16, 9))
+    chat.messages.append(
+        Message(
+            role="assistant",
+            content="prompt",
+            images=(source,),
+            attributions=chat.messages[-1].attributions,
+            image_generation=ImageGeneration((), 1.0, source),
+        )
+    )
+    document = encode_chat(chat)
+    document["schema_version"] = 9
+    for value in (document["image_draft"], document["messages"][-1]["image_generation"]):
+        del cast(dict[str, object], value)["crop"]
+    untouched = copy.deepcopy(document)
+    assert decode_chat(document) == chat
+    assert document == untouched
+    chat.image_draft = replace(chat.image_draft, crop=ImageCrop(2, 3, 32, 18))
+    assert decode_chat(encode_chat(chat)) == chat
 
 
 @pytest.mark.parametrize("version", [None, 1, 2, 3, 4])

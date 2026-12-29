@@ -7,19 +7,19 @@ import base64
 import hashlib
 import warnings
 from collections import Counter
-from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Awaitable, Buffer, Callable, Generator, Sequence
+from contextlib import asynccontextmanager, closing, contextmanager
 from dataclasses import dataclass
 from enum import Enum, auto
-from io import BytesIO
+from io import SEEK_END, BytesIO
 from pathlib import Path
-from typing import Final
+from typing import Final, override
 
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageOps
 
 from .async_workers import complete_before_cancelling, run_in_worker
 from .atomic_write import DurableWriteGuard, atomic_write_bytes, remove_path
-from .models import ImageAttachment, ImageMediaType
+from .models import ImageAttachment, ImageCrop, ImageMediaType, validate_image_source
 
 _IMAGE_FORMATS: Final[dict[str, ImageMediaType]] = {
     "JPEG": ImageMediaType.JPEG,
@@ -27,6 +27,8 @@ _IMAGE_FORMATS: Final[dict[str, ImageMediaType]] = {
     "WEBP": ImageMediaType.WEBP,
 }
 _PREVIEW_SIZE: Final[tuple[int, int]] = (320, 240)
+_JPEG_END: Final = b"\xff\xd9"
+_IMAGE_READ_ERRORS: Final = (OSError, SyntaxError, Image.DecompressionBombWarning, Image.DecompressionBombError)
 type StoreImage = Callable[[bytes, str], Awaitable[ImageAttachment]]
 
 
@@ -53,6 +55,46 @@ def _write_if_changed(path: Path, data: bytes) -> None:
     except FileNotFoundError:
         pass
     atomic_write_bytes(path, data)
+
+
+def _expand_palette(image: Image.Image) -> Image.Image:
+    """Resolve palette colours and transparency keys before discarding metadata."""
+    if image.mode == "P" or "transparency" in image.info:
+        return image.convert("RGBA" if image.has_transparency_data else "RGB")
+    return image
+
+
+def _preview_pixels(image: Image.Image) -> Image.Image:
+    if image.mode == "I;16":
+        # Use the high byte in the thumbnail. Direct conversion clips values above 255 to white.
+        return Image.frombytes("L", image.size, image.tobytes(), "raw", "L;16")
+    return image if image.mode == "RGB" else _expand_palette(image).convert("RGB")
+
+
+def _preview_available(path: Path) -> bool:
+    """Check the header and end marker of our own JPEGs without decoding each gallery tile."""
+    try:
+        with path.open("rb") as stream, Image.open(stream, formats=("JPEG",)) as preview:
+            if preview.width > _PREVIEW_SIZE[0] or preview.height > _PREVIEW_SIZE[1]:
+                return False
+            stream.seek(-len(_JPEG_END), SEEK_END)
+            return stream.read(len(_JPEG_END)) == _JPEG_END
+    except _IMAGE_READ_ERRORS:
+        return False
+
+
+class _CropBuffer(BytesIO):
+    """Stop the PNG encoder before a large region exceeds the upload budget."""
+
+    def __init__(self, limit: int) -> None:
+        super().__init__()
+        self._limit = limit
+
+    @override
+    def write(self, data: Buffer, /) -> int:
+        if self.tell() + memoryview(data).nbytes > self._limit:
+            raise ValueError("cropped PNG exceeds the image byte limit")
+        return super().write(data)
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,35 +196,36 @@ class ImageStorage:
         self._publish(image, data, preview)
         return image
 
-    def _prepare(self, data: bytes, name: str) -> tuple[ImageAttachment, bytes]:
-        if not data or len(data) > self.limits.max_image_bytes:
-            raise ValueError(f"each image must be between 1 and {self.limits.max_image_bytes:,} bytes")
+    @contextmanager
+    def _open(self, data: bytes) -> Generator[Image.Image]:
+        """Apply the storage pixel limit and release decoded pixels before encoding a crop."""
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", Image.DecompressionBombWarning)
-                with Image.open(BytesIO(data)) as source:
-                    media_type: ImageMediaType | None = _IMAGE_FORMATS.get(source.format or "")
-                    if media_type is None:
-                        raise ValueError("images must be JPEG, PNG, or WebP")
-                    width, height = source.size
-                    if width * height > self.limits.max_image_pixels:
+                with closing(Image.open(BytesIO(data))) as source:
+                    if source.width * source.height > self.limits.max_image_pixels:
                         raise ValueError("image dimensions exceed the pixel limit")
-                    if getattr(source, "is_animated", False):
-                        raise ValueError("animated images are not supported")
-                    source.verify()
-                with Image.open(BytesIO(data)) as source:
-                    source.load()
-                    ImageOps.exif_transpose(source, in_place=True)
-                    source.thumbnail(_PREVIEW_SIZE)
-                    preview_data = BytesIO()
-                    source.convert("RGB").save(preview_data, format="JPEG", quality=85)
-        except (
-            UnidentifiedImageError,
-            OSError,
-            Image.DecompressionBombWarning,
-            Image.DecompressionBombError,
-        ) as exc:
+                    yield source
+        except _IMAGE_READ_ERRORS as exc:
             raise ValueError("image is invalid, damaged, or too large to decode") from exc
+
+    def _prepare(self, data: bytes, name: str) -> tuple[ImageAttachment, bytes]:
+        if not data or len(data) > self.limits.max_image_bytes:
+            raise ValueError(f"each image must be between 1 and {self.limits.max_image_bytes:,} bytes")
+        with self._open(data) as source:
+            media_type = _IMAGE_FORMATS.get(source.format or "")
+            if media_type is None:
+                raise ValueError("images must be JPEG, PNG, or WebP")
+            if getattr(source, "is_animated", False):
+                raise ValueError("animated images are not supported")
+            source.verify()
+        # Pillow requires reopening after verification. Match the orientation used by ComfyUI's LoadImage.
+        with self._open(data) as source:
+            ImageOps.exif_transpose(source, in_place=True)
+            width, height = source.size
+            source.thumbnail(_PREVIEW_SIZE)
+            preview_data = BytesIO()
+            _preview_pixels(source).save(preview_data, format="JPEG", quality=85)
 
         clean_name: str = Path(name.replace("\\", "/")).name
         clean_name = "".join(character for character in clean_name if character.isprintable()).strip() or "image"
@@ -222,18 +265,17 @@ class ImageStorage:
         original = self.path_for(image)
         if not original.is_file():
             raise ValueError(f"original image is missing: {image.name}")
-        path = self.path_for(image, thumbnail=thumbnail)
-        if thumbnail:
-            try:
-                with Image.open(path) as preview:
-                    preview.verify()
-            except OSError, UnidentifiedImageError:
-                _, preview_data = self._prepare(self.read_original(image), image.name)
-                # A cancelled request can release its reservation while this worker is decoding.
-                with self._write_guard.protect(original, path):
-                    if not original.is_file():
-                        raise ValueError(f"original image is missing: {image.name}")
-                    _write_if_changed(path, preview_data)
+        if not thumbnail:
+            return original
+        path = self.path_for(image, thumbnail=True)
+        if _preview_available(path):
+            return path
+        _, preview_data = self._prepare(self.read_original(image), image.name)
+        # A cancelled request can release its reservation while this worker is decoding.
+        with self._write_guard.protect(original, path):
+            if not original.is_file():
+                raise ValueError(f"original image is missing: {image.name}")
+            _write_if_changed(path, preview_data)
         return path
 
     def validate_available(self, images: Sequence[ImageAttachment]) -> None:
@@ -251,6 +293,25 @@ class ImageStorage:
             raise ValueError(f"original image is missing or damaged: {image.name}")
         return data
 
+    def read_source(self, image: ImageAttachment, crop: ImageCrop | None) -> bytes:
+        """Return the original bytes or losslessly encode the selected, oriented pixels."""
+        validate_image_source(image, crop)
+        if crop is None:
+            return self.read_original(image)
+        with self._open(self.read_original(image)) as source:
+            ImageOps.exif_transpose(source, in_place=True)
+            if source.size != (image.width, image.height):
+                raise ValueError("source dimensions changed, reattach the image before cropping")
+            region = source.crop(crop.box)
+        # Palette entries and embedded thumbnails can disclose pixels outside the selection.
+        # Expanding 16-bit greyscale into 8-bit RGBA clips values above 255.
+        transparency = region.info.pop("transparency", None) if region.mode == "I;16" else None
+        region = region.convert("RGB") if region.mode == "CMYK" else _expand_palette(region)
+        region.info.clear()
+        output = _CropBuffer(self.limits.max_image_bytes)
+        region.save(output, format="PNG", transparency=transparency)
+        return output.getvalue()
+
     def data_url(self, image: ImageAttachment) -> str:
         """Encode full-resolution pixels for LM Studio's image content part.
 
@@ -262,7 +323,7 @@ class ImageStorage:
         data: bytes = self.read_original(image)
         media_type: ImageMediaType = image.media_type
         if media_type is ImageMediaType.WEBP:
-            with Image.open(BytesIO(data)) as source:
+            with self._open(data) as source:
                 output = BytesIO()
                 ImageOps.exif_transpose(source, in_place=True)
                 source.save(output, format="PNG")

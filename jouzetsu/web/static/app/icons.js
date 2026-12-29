@@ -1,4 +1,4 @@
-/** Create client-side icons from the same packaged sprite as server-rendered controls. */
+/** Create icons from the same packaged sprite as server-rendered controls. @param {string} name */
 export const createIcon = (name, classes = 'jouzetsu-svg-icon') => {
     const metadata = document.querySelector('meta[name="jouzetsu-icons"]');
     if (!(metadata instanceof HTMLMetaElement) || !metadata.content || !metadata.dataset.viewBox) {

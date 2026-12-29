@@ -1,14 +1,31 @@
+// @ts-check
 import { CSRF_FORM_FIELD, csrfToken } from './forms.js';
+import { isJsonObject, isNonNegativeInteger } from './json.js';
 import { RETRY_DRAFT_NOTICE_ACTION } from './notices.js';
 
 const DRAFT_SAVE_DELAY_MS = 250;
+const discardResult = () => {};
 
 /** @typedef {{chatId: string, revision: number, value: string, workflow?: string, parameters?: string}} DraftSnapshot */
 
+/** @param {unknown} value @returns {value is Record<string, unknown> & {draft_revision: number}} */
+const isDraftReceipt = value => isJsonObject(value) && isNonNegativeInteger(value.draft_revision);
+
+/** @param {Response} response */
+export const readDraftReceipt = async response => {
+    /** @type {unknown} */
+    const receipt = await response.json();
+    if (!isDraftReceipt(receipt)) throw new Error('The server did not confirm the draft revision.');
+    return receipt;
+};
+
+/** @param {string} chatId @param {number} revision */
 const updateComposerRevision = (chatId, revision) => {
     const shell = document.getElementById('chat-fragment');
     if (shell?.dataset.chatId === chatId) shell.dataset.draftRevision = String(revision);
-    document.querySelectorAll(`form[data-chat-id="${chatId}"] input[name="draft_revision"]`).forEach((input) => { input.value = String(revision); });
+    for (const input of document.querySelectorAll(`form[data-chat-id="${chatId}"] input[name="draft_revision"]`)) {
+        if (input instanceof HTMLInputElement) input.value = String(revision);
+    }
 };
 
 export class DraftController {
@@ -23,9 +40,15 @@ export class DraftController {
     #url;
     #onSaved;
     #retryAction;
+    /** @type {Map<string, number>} */
     #revisions = new Map();
     #conflicted = false;
 
+    /**
+     * @param {() => DraftSnapshot | null} currentDraft
+     * @param {(message: string, isError: boolean, action: import('./notices.js').NoticeAction) => void} announce
+     * @param {{url?: string, onSaved?: typeof updateComposerRevision, retryAction?: import('./notices.js').RetryAction}} [options]
+     */
     constructor(currentDraft, announce, {
         url = '/chat/draft', onSaved = updateComposerRevision, retryAction = RETRY_DRAFT_NOTICE_ACTION,
     } = {}) {
@@ -42,16 +65,15 @@ export class DraftController {
 
     markClean() { this.#dirty = false; this.#conflicted = false; }
 
+    /** @param {string} chatId @param {number} revision @param {() => void} refresh */
     observeRevision(chatId, revision, refresh) {
         // A newer remote edit can arrive while the acknowledgement of our save is in flight.
-        if (!this.#dirty || revision <= this.#revisions.get(chatId)) return;
+        if (!this.#dirty) return;
+        const known = this.#revisions.get(chatId);
+        if (known === undefined || revision <= known) return;
         void this.#queue.then(() => {
-            if (!this.#dirty && revision > this.#revisions.get(chatId)) refresh();
+            if (!this.#dirty && revision > (this.#revisions.get(chatId) ?? known)) refresh();
         });
-    }
-
-    async preserve() {
-        return !this.#dirty || await this.flush();
     }
 
     handleInput() {
@@ -119,6 +141,7 @@ export class DraftController {
         this.#announce(message, true, this.#conflicted ? '' : this.#retryAction);
     }
 
+    /** @param {DraftSnapshot} draft */
     #isCurrent(draft) {
         const current = this.#currentDraft();
         return Boolean(current && current.chatId === draft.chatId
@@ -126,17 +149,21 @@ export class DraftController {
             && current.parameters === draft.parameters);
     }
 
+    /** @template T @param {() => Promise<T>} operation */
     serialize(operation) {
         const write = this.#queue.then(operation);
-        this.#queue = write.catch(() => undefined);
+        // Only the caller needs the response or error. Later writes wait for settlement.
+        this.#queue = write.then(discardResult, discardResult);
         return write;
     }
 
+    /** @param {string} chatId @param {number} revision */
     savedRevision(chatId, revision) {
         this.#revisions.set(chatId, revision);
         this.#onSaved(chatId, revision);
     }
 
+    /** @param {DraftSnapshot} draft */
     #queueDraft(draft) {
         return this.serialize(async () => {
             // Closing or submitting can flush an autosave already in flight.
@@ -146,6 +173,7 @@ export class DraftController {
         });
     }
 
+    /** @param {DraftSnapshot} draft */
     #body(draft) {
         const revision = this.#revisions.get(draft.chatId) ?? draft.revision;
         const body = new URLSearchParams(draft.parameters);
@@ -157,6 +185,7 @@ export class DraftController {
         return body;
     }
 
+    /** @param {DraftSnapshot} draft */
     async #persist(draft, keepalive = false) {
         if (this.#conflicted) throw new Error('Draft changed elsewhere; copy your local text before reloading');
         const response = await window.fetch(this.#url, {
@@ -169,7 +198,7 @@ export class DraftController {
             this.#conflicted = true;
         }
         if (!response.ok) throw new Error('Draft save failed');
-        const result = await response.json();
+        const result = await readDraftReceipt(response);
         this.savedRevision(draft.chatId, result.draft_revision);
     }
 }

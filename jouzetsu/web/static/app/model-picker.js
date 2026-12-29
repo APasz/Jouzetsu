@@ -1,3 +1,4 @@
+// @ts-check
 /** Icon-bearing model comboboxes backed by the existing model form values. */
 /**
  * @typedef {Object} ModelPickerControl
@@ -43,6 +44,9 @@ const positionList = (control) => {
     if (!control.picker.isConnected) return;
     const container = control.picker.closest('.jouzetsu-panel-content, dialog, .jouzetsu-utility-main');
     if (!(container instanceof HTMLElement)) throw new Error('The model picker has no scroll container.');
+    // Measuring at the natural height can clamp the scroll offset of a shorter, already open list.
+    const { scrollTop, scrollHeight, clientHeight } = control.list;
+    const atEnd = scrollTop > 0 && scrollTop + clientHeight >= scrollHeight;
     control.list.classList.remove('opens-upward');
     control.list.style.removeProperty('max-height');
     const clip = container.getBoundingClientRect();
@@ -59,6 +63,7 @@ const positionList = (control) => {
     const upward = below < bounds.height && above > below;
     control.list.classList.toggle('opens-upward', upward);
     control.list.style.maxHeight = `${Math.min(bounds.height, upward ? above : below)}px`;
+    if (scrollTop) control.list.scrollTop = atEnd ? scrollHeight : scrollTop;
 };
 
 /** @param {ModelPickerControl} control @param {HTMLElement} option */
@@ -100,6 +105,7 @@ const open = (control, activeValue = control.input.value, scroll = true) => {
 
 /** @param {Element} current @param {Element} next */
 export const synchronizeModelPickers = (current, next) => {
+    /** @type {(() => void)[]} */
     const restore = [];
     current.querySelectorAll(OPEN_PICKER_SELECTOR).forEach(toggle => {
         const picker = toggle.closest('[data-model-picker]');
@@ -205,7 +211,8 @@ export class ModelPickerController {
             if (event.key === 'Home') index = 0;
             else if (event.key === 'End') index = options.length - 1;
             else if (opened) index = Math.max(0, Math.min(options.length - 1, activeIndex + (event.key === 'ArrowDown' ? 1 : -1)));
-            if (options[index]) setActive(control, options[index]);
+            const option = options[index];
+            if (option) setActive(control, option);
             this.#search = '';
             return true;
         }
@@ -231,7 +238,7 @@ export class ModelPickerController {
         const start = this.#search.length === 1 ? activeIndex + 1 : activeIndex;
         for (let offset = 0; offset < options.length; offset += 1) {
             const option = options[(start + offset) % options.length];
-            if (option.dataset.modelLabel?.toLocaleLowerCase().startsWith(this.#search)) {
+            if (option?.dataset.modelLabel?.toLocaleLowerCase().startsWith(this.#search)) {
                 setActive(control, option);
                 break;
             }

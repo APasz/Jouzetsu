@@ -1,0 +1,557 @@
+/* The prompt and settings scroll together, keeping workflow and generation actions in reach. */
+@media (min-width: 641px) {
+    .jouzetsu-dialog[data-image-dialog] {
+        width: min(840px, calc(100vw - 32px));
+    }
+}
+
+.jouzetsu-dialog[data-image-dialog] {
+    max-width: none;
+    scrollbar-gutter: auto;
+    overflow: hidden;
+}
+
+[data-image-dialog] .jouzetsu-studio-card {
+    --studio-padding: 16px;
+    max-height: inherit;
+    padding: 0;
+    gap: 0;
+}
+
+.jouzetsu-studio-card > form[data-chat-mutation] {
+    min-height: 0;
+    gap: 0;
+}
+
+.jouzetsu-studio-card .jouzetsu-dialog-header {
+    flex: none;
+    padding: 12px var(--studio-padding);
+}
+
+.jouzetsu-studio-card .jouzetsu-dialog-heading,
+.jouzetsu-studio-card .jouzetsu-modal-title,
+.jouzetsu-studio-card .jouzetsu-dialog-heading .jouzetsu-field {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+}
+
+.jouzetsu-studio-card .jouzetsu-modal-title svg {
+    color: var(--jouzetsu-app-key-visual);
+    font-size: 21px;
+}
+
+.jouzetsu-studio-card .jouzetsu-dialog-heading .jouzetsu-field {
+    flex: 0 1 46%;
+    margin-left: auto;
+}
+
+.jouzetsu-studio-card select {
+    min-width: 0;
+    font-size: 14px;
+    text-overflow: ellipsis;
+}
+
+.jouzetsu-image-studio {
+    display: grid;
+    gap: 12px;
+    min-width: 0;
+    min-height: 0;
+    padding: var(--studio-padding);
+    overflow: auto;
+    overscroll-behavior: contain;
+    scroll-padding: var(--studio-padding);
+}
+
+[data-workflow-controls],
+[data-memory-actions],
+[data-memory-actions] > [data-memory-form] {
+    display: contents;
+}
+
+.jouzetsu-studio-heading,
+.jouzetsu-batch-size,
+.jouzetsu-viewfinder-caption {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.jouzetsu-studio-card .jouzetsu-section-title {
+    margin: 0;
+}
+
+.jouzetsu-studio-prompt {
+    gap: 8px;
+}
+
+.jouzetsu-studio-prompt textarea {
+    flex: 1 0 auto;
+    line-height: 1.4;
+}
+
+.jouzetsu-image-studio:has([data-viewfinder]:not([hidden])) .jouzetsu-studio-prompt textarea {
+    height: 100px;
+}
+
+.jouzetsu-studio-source,
+.jouzetsu-studio-settings,
+.jouzetsu-source-picker {
+    display: grid;
+    align-content: start;
+    min-width: 0;
+    gap: 12px;
+}
+
+.jouzetsu-workflow-fields {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.jouzetsu-studio-settings {
+    padding-top: var(--studio-padding);
+    border-top: 1px solid var(--jouzetsu-app-border);
+}
+
+.jouzetsu-studio-settings:not(:has([data-parameter-default]:enabled)),
+.jouzetsu-studio-source:not(:has([data-source-picker]:enabled, textarea:enabled)),
+.jouzetsu-studio-source [data-workflow-fields]:not(:has(textarea:enabled)),
+[data-workflow-fields] .jouzetsu-field:has(> [disabled]),
+.jouzetsu-batch-size:has(input[disabled]),
+[data-image-dialog]:not(:has([data-parameter-default]:enabled)) [data-reset-workflow] {
+    display: none;
+}
+
+@media (min-width: 740px) {
+    .jouzetsu-image-studio:has(.jouzetsu-studio-settings [data-parameter-default]:enabled) {
+        grid-template-columns: minmax(0, 1fr) minmax(330px, 0.95fr);
+        grid-template-rows: 1fr auto;
+        column-gap: var(--studio-padding);
+    }
+
+    .jouzetsu-studio-source {
+        grid-column: 1;
+    }
+
+    .jouzetsu-studio-settings {
+        grid-area: 1 / 2 / 3;
+        padding: 0 0 0 var(--studio-padding);
+        border-top: 0;
+        border-left: 1px solid var(--jouzetsu-app-border);
+    }
+}
+
+/* Expand only the controls that need the extra space. */
+.jouzetsu-image-studio details {
+    min-width: 0;
+    border: 1px solid var(--jouzetsu-app-border);
+}
+
+.jouzetsu-image-studio summary {
+    display: flex;
+    align-items: center;
+    min-height: 36px;
+    padding: 8px 10px;
+    gap: 10px;
+    cursor: pointer;
+    font-size: 13px;
+}
+
+.jouzetsu-image-studio summary::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    flex: none;
+    border: solid currentColor;
+    border-width: 1px 1px 0 0;
+    transform: rotate(45deg);
+}
+
+.jouzetsu-image-studio summary::-webkit-details-marker {
+    display: none;
+}
+
+.jouzetsu-image-studio [open] > summary::before {
+    transform: rotate(135deg);
+}
+
+.jouzetsu-image-studio summary:hover {
+    background: var(--jouzetsu-app-subtle);
+}
+
+.jouzetsu-image-studio summary span {
+    flex: none;
+}
+
+[data-setting-summary] {
+    margin-left: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--jouzetsu-app-text-muted);
+    font-size: 12px;
+}
+
+[open] > summary [data-setting-summary] {
+    display: none;
+}
+
+.jouzetsu-negative-prompt textarea {
+    display: block;
+    width: 100%;
+    min-height: 70px;
+    padding: 8px;
+    border: 0;
+    border-top: 1px solid var(--jouzetsu-app-border);
+}
+
+[data-setting-fields] {
+    padding: 0 10px 10px;
+}
+
+[data-setting-fields] .jouzetsu-field:has([name="parameter.seed"]) {
+    grid-column: 1 / -1;
+}
+
+.jouzetsu-batch-size > div {
+    display: flex;
+}
+
+.jouzetsu-batch-size input {
+    width: 58px;
+    text-align: center;
+    border-inline: 0;
+    appearance: textfield;
+}
+
+.jouzetsu-batch-size input::-webkit-inner-spin-button {
+    appearance: none;
+}
+
+.jouzetsu-source-picker {
+    gap: 8px;
+}
+
+.jouzetsu-source-controls {
+    display: flex;
+    align-items: end;
+    gap: 6px;
+}
+
+.jouzetsu-source-controls .jouzetsu-field {
+    flex: 1;
+}
+
+.jouzetsu-source-controls button {
+    min-height: 34px;
+}
+
+.jouzetsu-studio-card > .jouzetsu-dialog-feedback {
+    margin: 0 var(--studio-padding) 10px;
+}
+
+.jouzetsu-studio-card .jouzetsu-dialog-actions {
+    flex: none;
+    align-items: center;
+    border-top: 1px solid var(--jouzetsu-app-border);
+    padding: 12px var(--studio-padding);
+}
+
+.jouzetsu-studio-card [data-generate-image] {
+    min-width: 110px;
+    min-height: 36px;
+    font-size: 14px;
+}
+
+.jouzetsu-studio-draft {
+    margin-right: auto;
+    line-height: 1.45;
+}
+
+[data-image-destination] {
+    display: block;
+    color: var(--jouzetsu-app-text);
+}
+
+[data-memory-actions] .jouzetsu-dialog-feedback {
+    flex: 1 0 100%;
+}
+
+/* The active workflow lends this panel its actual width and height inputs. */
+.jouzetsu-resolution {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    min-width: 0;
+    font-variant-numeric: tabular-nums;
+}
+
+.jouzetsu-resolution > :not(select),
+.jouzetsu-resolution [data-aspect-ratio][hidden] + select {
+    grid-column: 1 / -1;
+}
+
+.jouzetsu-resolution > div {
+    display: flex;
+    min-width: 0;
+    gap: 6px;
+    align-items: end;
+}
+
+.jouzetsu-resolution > .jouzetsu-resolution-heading {
+    align-items: center;
+}
+
+.jouzetsu-shape-preview {
+    display: grid;
+    flex: 0 0 30px;
+    height: 30px;
+    place-items: center;
+    margin-right: 4px;
+}
+
+.jouzetsu-shape-preview span {
+    min-width: 2px;
+    min-height: 2px;
+    border: 2px solid var(--jouzetsu-app-key-visual);
+    background: var(--jouzetsu-app-subtle);
+}
+
+.jouzetsu-resolution-heading > div {
+    margin-right: auto;
+}
+
+.jouzetsu-resolution-heading small {
+    display: block;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+}
+
+.jouzetsu-resolution :is(.jouzetsu-field, [data-custom-ratio] input, [data-match-source] button, [data-quick-ratios] button) {
+    flex: 1 1 0;
+    min-width: 0;
+}
+
+.jouzetsu-resolution :is(select, [data-custom-ratio] input) {
+    min-width: 0;
+    padding: 7px 6px;
+}
+
+.jouzetsu-resolution-fields input {
+    font-size: 17px;
+    font-variant-numeric: tabular-nums;
+    min-height: 38px;
+}
+
+.jouzetsu-resolution-fields button {
+    height: 38px;
+}
+
+[data-resolution-action="lock"] {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    justify-content: center;
+    width: 78px;
+}
+
+[data-image-dialog] [aria-pressed="true"] {
+    background: var(--jouzetsu-control-subtle);
+    border-color: var(--jouzetsu-control-accent);
+    color: var(--jouzetsu-control-foreground);
+}
+
+[data-resolution-action="lock"][aria-pressed="false"] svg,
+.jouzetsu-resolution-help:has([data-resolution-notice]:not(:empty)) [data-resolution-hint] {
+    display: none;
+}
+
+.jouzetsu-resolution-help {
+    min-height: 1lh;
+    overflow-wrap: anywhere;
+}
+
+[data-quick-ratios] button {
+    display: grid;
+    height: 50px;
+    place-items: center;
+    grid-template-rows: 19px 1fr;
+    gap: 3px;
+    padding: 5px;
+}
+
+[data-quick-ratios] span {
+    height: 15px;
+    border: 1px solid currentColor;
+}
+
+[data-quick-ratios] [aria-pressed="true"] span {
+    border-color: var(--jouzetsu-control-accent);
+    background: var(--jouzetsu-control-accent);
+}
+
+.jouzetsu-studio-card .jouzetsu-button:focus-visible {
+    outline: 2px solid var(--jouzetsu-app-key-visual);
+    outline-offset: 2px;
+}
+
+/* The stage uses the oriented source aspect, independent of thumbnail rounding. */
+.jouzetsu-viewfinder {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+    min-width: 0;
+    font-variant-numeric: tabular-nums;
+}
+
+.jouzetsu-viewfinder-stage {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    place-items: center;
+    background: var(--jouzetsu-app-surface-raised);
+    border: 1px solid var(--jouzetsu-app-border);
+}
+
+[data-crop-stage] {
+    position: relative;
+    width: min(100%, calc(clamp(150px, 30dvh, 260px) * var(--source-aspect)));
+    aspect-ratio: var(--source-aspect);
+    overflow: hidden;
+    user-select: none;
+}
+
+[data-crop-stage] img,
+[data-crop-move] {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+
+[data-crop-move] {
+    background: transparent;
+    padding: 0;
+    min-height: 0;
+    border: 0;
+    cursor: grab;
+    touch-action: none;
+}
+
+[data-crop-move]:disabled {
+    opacity: 1;
+    cursor: default;
+    touch-action: auto;
+}
+
+[data-crop-move]:active {
+    cursor: grabbing;
+}
+
+[data-crop-move]:focus-visible {
+    outline: 3px solid var(--jouzetsu-app-key-visual);
+    outline-offset: -3px;
+}
+
+[data-crop-frame] {
+    position: absolute;
+    box-shadow: 0 0 0 100vmax rgb(0 0 0 / 60%), inset 0 0 0 2px white, inset 0 0 0 3px rgb(0 0 0 / 40%);
+}
+
+[data-crop-frame][data-thirds] {
+    --third: transparent calc(100% / 3 - 0.5px), rgb(255 255 255 / 68%) 0 calc(100% / 3 + 0.5px),
+        transparent 0 calc(200% / 3 - 0.5px), rgb(255 255 255 / 68%) 0 calc(200% / 3 + 0.5px), transparent 0;
+    background: linear-gradient(to right, var(--third)), linear-gradient(var(--third));
+}
+
+.jouzetsu-viewfinder-caption {
+    font-size: 14px;
+}
+
+.jouzetsu-viewfinder-caption .jouzetsu-form-help {
+    text-align: right;
+}
+
+.jouzetsu-viewfinder-tools,
+.jouzetsu-viewfinder-tools label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.jouzetsu-viewfinder-tools label,
+.jouzetsu-viewfinder-tools input {
+    flex: 1;
+    min-width: 0;
+}
+
+.jouzetsu-viewfinder-tools input {
+    accent-color: var(--jouzetsu-control-accent);
+    cursor: pointer;
+    margin: 0;
+}
+
+[data-zoom-label] {
+    width: 4.5ch;
+    font-size: 12px;
+}
+
+@media (max-width: 560px) {
+    [data-image-dialog] .jouzetsu-studio-card {
+        --studio-padding: 12px;
+    }
+
+    .jouzetsu-studio-card .jouzetsu-dialog-heading {
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 6px;
+    }
+
+    .jouzetsu-studio-card .jouzetsu-dialog-heading .jouzetsu-field {
+        order: 1;
+        flex-basis: 100%;
+    }
+
+    .jouzetsu-studio-card .jouzetsu-dialog-actions {
+        gap: 6px;
+        padding-block: 8px;
+    }
+
+    .jouzetsu-studio-card [data-generate-image] {
+        min-width: 0;
+        flex: 1;
+    }
+
+    .jouzetsu-studio-draft {
+        flex: 1 0 100%;
+        display: flex;
+        justify-content: space-between;
+        gap: 4px;
+    }
+}
+
+@media (max-width: 380px) {
+    .jouzetsu-studio-card .jouzetsu-button {
+        padding-inline: 6px;
+    }
+
+    [data-resolution-action="lock"] {
+        width: 56px;
+    }
+
+    [data-resolution-action="lock"] svg {
+        display: none;
+    }
+
+    .jouzetsu-resolution-fields input {
+        padding-inline: 4px;
+        appearance: textfield;
+    }
+
+    .jouzetsu-resolution-fields input::-webkit-inner-spin-button {
+        appearance: none;
+    }
+}

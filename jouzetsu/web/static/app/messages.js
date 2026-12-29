@@ -43,16 +43,17 @@ export class MessageController {
     #lastTouchAt = 0;
     #touchCount = 0;
     #longPressTimer = 0;
+    /** @type {{identifier: number, messageId: string, x: number, y: number} | null} */
     #longPressTouch = null;
     #longPressOpened = false;
     #pendingScrollTimer = 0;
-    #pendingScrollTarget = null;
     #swipeStartId = '';
     #swipeStartX = 0;
     #swipeStartY = 0;
     #lastSwipedId = '';
     #lastSwipeAt = 0;
     #continueArmTimer = 0;
+    /** @type {HTMLButtonElement | null} */
     #armedContinueControl = null;
     /** @type {HTMLElement | null} */
     #scrollContainer = null;
@@ -271,6 +272,7 @@ export class MessageController {
         return true;
     }
 
+    /** @param {HTMLElement} message @param {number} clientX @param {number} clientY */
     openContextMenu(message, clientX, clientY) {
         const menu = byId('message-context-menu');
         if (!(menu instanceof HTMLElement)) return;
@@ -306,8 +308,8 @@ export class MessageController {
         const message = this.#messageById(menu.dataset.messageId);
         const content = message?.querySelector('.jouzetsu-message-text');
         this.closeContextMenu();
-        if (!(content instanceof HTMLElement)) return false;
-        return this.#copyText(message.dataset.generatedImage ? content.textContent : content.innerText);
+        if (!message || !(content instanceof HTMLElement)) return false;
+        return this.#copyText(message.dataset.generatedImage ? content.textContent ?? '' : content.innerText);
     }
 
     /** @param {HTMLAnchorElement} link */
@@ -338,6 +340,7 @@ export class MessageController {
         if (dialog instanceof HTMLDialogElement) delete dialog.dataset.messageDetailsMessageId;
     }
 
+    /** @param {MouseEvent} event */
     handleContextMenu(event) {
         const message = this.#messageForTarget(event.target);
         if (!message) return;
@@ -347,11 +350,13 @@ export class MessageController {
         this.openContextMenu(message, event.clientX, event.clientY);
     }
 
+    /** @param {PointerEvent} event */
     handlePointerDown(event) {
         const menu = byId('message-context-menu');
-        if (menu instanceof HTMLElement && !menu.contains(event.target)) this.closeContextMenu();
+        if (menu && event.target instanceof Node && !menu.contains(event.target)) this.closeContextMenu();
     }
 
+    /** @param {MouseEvent} event */
     handleMessageClick(event) {
         const details = event.target instanceof Element
             ? event.target.closest('.jouzetsu-image-prompt > summary')?.parentElement : null;
@@ -376,10 +381,12 @@ export class MessageController {
         }
     }
 
+    /** @param {MouseEvent} event */
     handleDoubleClick(event) {
         if (this.#messageForTarget(event.target)) event.preventDefault();
     }
 
+    /** @param {TouchEvent} event */
     handleTouchStart(event) {
         this.#cancelLongPress();
         this.#longPressOpened = false;
@@ -403,7 +410,8 @@ export class MessageController {
         this.#longPressTimer = window.setTimeout(() => {
             this.#longPressTimer = 0;
             const held = this.#longPressTouch;
-            const currentMessage = held && this.#messageById(held.messageId);
+            if (!held) return;
+            const currentMessage = this.#messageById(held.messageId);
             if (!currentMessage) return;
             this.#longPressOpened = true;
             this.#lastTouchedId = '';
@@ -430,6 +438,7 @@ export class MessageController {
         this.#swipeStartY = touch.clientY;
     }
 
+    /** @param {TouchEvent} event */
     handleTouchMove(event) {
         const held = this.#longPressTouch;
         if (!held) return;
@@ -446,6 +455,7 @@ export class MessageController {
         this.#clearSwipeStart();
     }
 
+    /** @param {TouchEvent} event */
     handleTouchEnd(event) {
         this.#cancelLongPress();
         if (this.#longPressOpened) {
@@ -503,12 +513,14 @@ export class MessageController {
         this.#scrollMessageTo(message, 'end');
     }
 
+    /** @param {EventTarget | null} target */
     #messageForTarget(target) {
         if (!(target instanceof Element) || target.closest('button, a, input, textarea, select, label, summary')) return null;
         const message = target.closest(ACTIVE_MESSAGE_SELECTOR);
         return message instanceof HTMLElement ? message : null;
     }
 
+    /** @param {HTMLElement} message @param {'start' | 'end'} block */
     #scrollMessageTo(message, block) {
         if (this.#scrollContainer?.contains(message)) {
             this.#readingTop = this.#scrollContainer.scrollTop;
@@ -518,11 +530,13 @@ export class MessageController {
         message.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block, inline: 'nearest' });
     }
 
+    /** @param {HTMLDialogElement} dialog */
     #detailsContent(dialog) {
         const content = dialog.querySelector('#message-details-content');
         return content instanceof HTMLElement ? content : null;
     }
 
+    /** @param {HTMLDialogElement} dialog @param {string} message */
     #setDetailsStatus(dialog, message) {
         const content = this.#detailsContent(dialog);
         if (!content) return;
@@ -532,6 +546,7 @@ export class MessageController {
         content.replaceChildren(status);
     }
 
+    /** @param {HTMLElement} menu @param {string} messageId */
     #syncContextMenuForkAction(menu, messageId) {
         const form = menu.querySelector('[data-message-context-fork-form]');
         const button = form?.querySelector('button');
@@ -545,6 +560,7 @@ export class MessageController {
         button.disabled = !canFork;
     }
 
+    /** @param {string} text */
     async #copyText(text) {
         if (navigator.clipboard?.writeText) {
             try {
@@ -573,6 +589,7 @@ export class MessageController {
         }
     }
 
+    /** @param {HTMLDialogElement} dialog @param {string} messageId */
     async #loadDetails(dialog, messageId) {
         const request = this.#detailsRequest + 1;
         this.#detailsRequest = request;
@@ -603,11 +620,13 @@ export class MessageController {
         }
     }
 
+    /** @param {HTMLElement} message */
     #continueControl(message) {
         const control = message.querySelector('[data-message-action="continue"]');
         return control instanceof HTMLButtonElement && !control.disabled ? control : null;
     }
 
+    /** @param {HTMLElement} message @param {HTMLElement} messages */
     #isLastMessage(message, messages) {
         const elements = messages.querySelectorAll(ACTIVE_MESSAGE_SELECTOR);
         return elements.item(elements.length - 1) === message;
@@ -628,13 +647,14 @@ export class MessageController {
     #clearContinueArm() {
         if (this.#continueArmTimer) window.clearTimeout(this.#continueArmTimer);
         this.#continueArmTimer = 0;
-        if (this.#armedContinueControl instanceof HTMLElement) this.#armedContinueControl.classList.remove('is-swipe-armed');
+        this.#armedContinueControl?.classList.remove('is-swipe-armed');
         this.#armedContinueControl = null;
     }
 
+    /** @param {HTMLButtonElement | null} control */
     #armContinueSwipe(control) {
         this.#clearContinueArm();
-        if (!(control instanceof HTMLButtonElement)) return;
+        if (!control) return;
         this.#armedContinueControl = control;
         control.classList.add('is-swipe-armed');
         this.#continueArmTimer = window.setTimeout(() => this.#clearContinueArm(), DOUBLE_SWIPE_DELAY_MS);
@@ -646,6 +666,7 @@ export class MessageController {
         this.#clearContinueArm();
     }
 
+    /** @param {HTMLElement} message */
     #invokeContinue(message) {
         const control = this.#continueControl(message);
         const form = control?.closest('form');
@@ -657,7 +678,6 @@ export class MessageController {
     #cancelPendingScroll() {
         if (this.#pendingScrollTimer) window.clearTimeout(this.#pendingScrollTimer);
         this.#pendingScrollTimer = 0;
-        this.#pendingScrollTarget = null;
     }
 
     /** @param {string | undefined} messageId */
@@ -685,12 +705,12 @@ export class MessageController {
         return message.getBoundingClientRect().top - messages.getBoundingClientRect().top;
     }
 
+    /** @param {HTMLElement} message */
     #queueTopScroll(message) {
         this.#cancelPendingScroll();
-        this.#pendingScrollTarget = message;
         this.#pendingScrollTimer = window.setTimeout(() => {
-            if (this.#pendingScrollTarget instanceof HTMLElement) this.#scrollMessageTo(this.#pendingScrollTarget, 'start');
-            this.#cancelPendingScroll();
+            this.#pendingScrollTimer = 0;
+            if (message.isConnected) this.#scrollMessageTo(message, 'start');
         }, DOUBLE_TAP_DELAY_MS);
     }
 }

@@ -1,5 +1,8 @@
+// @ts-check
 import { byId } from './dom.js';
+import { readDraftReceipt } from './drafts.js';
 import { csrfHeaders } from './forms.js';
+import { resolutionEditor } from './resolution.js';
 
 /** @type {WeakMap<HTMLImageElement, string>} */
 const queuedPreviews = new WeakMap();
@@ -25,7 +28,9 @@ const handleImageResult = (image) => {
     image.after(placeholder);
 };
 
-/** @returns {Promise<{draft_revision: number, source_id?: string}>} */
+/** @typedef {FormData | URLSearchParams} ImageBody */
+
+/** @param {string} action @param {ImageBody} body */
 export const saveImages = async (action, body) => {
     const response = await window.fetch(action, {
         method: 'POST', headers: csrfHeaders(), body, cache: 'no-store',
@@ -35,7 +40,7 @@ export const saveImages = async (action, body) => {
     if (!response.ok) throw new Error('Could not save images');
     const error = new URL(response.url, window.location.origin).searchParams.get('error');
     if (error) throw new Error(error);
-    return response.json();
+    return readDraftReceipt(response);
 };
 
 export class ImageController {
@@ -46,8 +51,17 @@ export class ImageController {
     #refresh = async () => {};
     #queue = Promise.resolve(true);
     #pending = 0;
+    /** @type {{chatId: string, node: HTMLDivElement}[]} */
     #failed = [];
 
+    /**
+     * @param {{
+     *     announce: (message: string, isError: boolean) => void,
+     *     syncPrimary: () => void,
+     *     drafts: import('./drafts.js').DraftController,
+     *     uploadSource: (dialog: HTMLDialogElement, file: File) => Promise<void>,
+     * }} options
+     */
     constructor({ announce, syncPrimary, drafts, uploadSource }) {
         this.#announce = announce;
         this.#syncPrimary = syncPrimary;
@@ -81,6 +95,7 @@ export class ImageController {
         });
     }
 
+    /** @param {() => Promise<void>} refresh */
     setRefresh(refresh) {
         this.#refresh = refresh;
     }
@@ -94,7 +109,9 @@ export class ImageController {
     }
 
     synchronize() {
-        document.querySelectorAll('[data-image-upload-pending]').forEach((hint) => { hint.hidden = !this.isUploading; });
+        for (const hint of document.querySelectorAll('[data-image-upload-pending]')) {
+            if (hint instanceof HTMLElement) hint.hidden = !this.isUploading;
+        }
         this.#syncPrimary();
         const form = this.#uploadForm();
         for (const failed of this.#failed) {
@@ -127,6 +144,7 @@ export class ImageController {
 
     async flush() {
         let succeeded = true;
+        /** @type {Promise<boolean>} */
         let queue;
         do {
             queue = this.#queue;
@@ -136,20 +154,38 @@ export class ImageController {
         return succeeded;
     }
 
+    /** @param {Element} control */
     handleChange(control) {
         if (!(control instanceof HTMLInputElement) || control.type !== 'file') return;
-        if (control.matches('[data-source-file]') && control.files?.length) {
-            void this.#uploadSource(control.closest('dialog'), control.files[0]);
+        const file = control.files?.item(0);
+        if (!file) return;
+        if (control.matches('[data-source-file]')) {
+            const dialog = control.closest('dialog');
+            if (!dialog) throw new Error('Missing source image dialog');
+            void this.#uploadSource(dialog, file);
             control.value = '';
             return;
         }
         const form = control.form;
-        if (!(form instanceof HTMLFormElement) || form.dataset.imageUploadForm !== 'true' || !control.files?.length) return;
-        form.requestSubmit();
+        if (form?.dataset.imageUploadForm === 'true') form.requestSubmit();
     }
 
+    /** @param {Element} target */
     handleClick(target) {
-        const action = target.closest('[data-reset-workflow], [data-swap-dimensions], [data-remove-source]');
+        const generate = target.closest('[data-generate-image]');
+        if (generate instanceof HTMLButtonElement && generate.form) {
+            return resolutionEditor(generate.form)?.prepareSubmission() === false;
+        }
+        const stepper = target.closest('[data-batch-step]');
+        if (stepper instanceof HTMLButtonElement) {
+            const input = stepper.parentElement?.querySelector('input');
+            if (!input) throw new Error('Missing batch size input');
+            if (stepper.dataset.batchStep === 'plus') input.stepUp();
+            else input.stepDown();
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            return true;
+        }
+        const action = target.closest('[data-reset-workflow], [data-remove-source]');
         if (action) {
             action.dispatchEvent(new Event('input', { bubbles: true }));
             return true;
@@ -162,6 +198,7 @@ export class ImageController {
         return true;
     }
 
+    /** @param {HTMLFormElement} form @param {HTMLElement | null} submitter */
     handleSubmit(form, submitter) {
         if (form.dataset.imageUploadForm !== 'true') return false;
         const isRemoval = submitter instanceof HTMLButtonElement && submitter.hasAttribute('formaction');
@@ -172,27 +209,31 @@ export class ImageController {
         return true;
     }
 
+    /** @returns {HTMLFormElement | null} */
     #uploadForm() {
         return document.querySelector('[data-image-upload-form]');
     }
 
+    /** @param {ClipboardEvent | DragEvent} event */
     #uploadTarget(event, scope = '#chat-fragment') {
         const target = event.target;
         if (!(target instanceof Element) || !target.closest(scope)) return false;
         const dialog = target.closest('dialog');
         if (!dialog) return Boolean(this.#uploadForm());
+        const transfer = event instanceof DragEvent ? event.dataTransfer : event.clipboardData;
+        if (!transfer) return false;
         if (dialog.querySelector('[data-source-picker]:enabled')) {
-            const files = event.clipboardData?.files ?? event.dataTransfer.files;
+            const { files } = transfer;
             event.preventDefault();
-            if (event.type === 'dragover') event.dataTransfer.dropEffect = 'copy';
-            else if (files.length === 1) void this.#uploadSource(dialog, files[0]);
+            if (event.type === 'dragover') transfer.dropEffect = 'copy';
+            else if (files.length === 1 && files[0]) void this.#uploadSource(dialog, files[0]);
             else this.#announce('Choose one source image.', true);
             return false;
         }
         // Block file navigation while leaving normal text paste intact.
-        if (event.type === 'dragover' || event.type === 'drop') {
+        if (event instanceof DragEvent) {
             event.preventDefault();
-            event.dataTransfer.dropEffect = 'none';
+            transfer.dropEffect = 'none';
         }
         return false;
     }
@@ -210,11 +251,11 @@ export class ImageController {
         this.#enqueue(form.action, body);
     }
 
-    #retainFailed(action, body) {
+    /** @param {string} chatId @param {string} action @param {ImageBody} body */
+    #retainFailed(chatId, action, body) {
         if (!(body instanceof FormData)) return;
         const files = body.getAll('images').filter((file) => file instanceof File);
         if (!files.length) return;
-        const chatId = new URL(action, location.href).pathname.split('/')[2];
         const node = document.createElement('div');
         node.className = 'jouzetsu-dialog-feedback is-error';
         node.dataset.failedAttachments = 'true';
@@ -235,37 +276,48 @@ export class ImageController {
             urls.forEach((url) => URL.revokeObjectURL(url)); node.remove();
             if (!this.isUploading) this.#queue = Promise.resolve(true);
         };
-        for (const [text, actionCallback] of [
+        /** @type {[string, () => void][]} */
+        const actions = [
             ['Retry attachments', () => { remove(); this.#enqueue(action, body); }],
             ['Discard pending attachments', remove],
-        ]) {
+        ];
+        for (const [text, actionCallback] of actions) {
             const button = document.createElement('button');
             button.type = 'button'; button.className = 'jouzetsu-button'; button.textContent = text;
             button.addEventListener('click', actionCallback); node.append(button);
         }
     }
 
+    /** @param {string} action @param {ImageBody} body */
     #enqueue(action, body) {
+        const chatId = new URL(action, location.href).pathname.split('/')[2];
+        if (!chatId) throw new Error('Missing chat ID in the attachment URL');
         if (!this.isUploading) this.#queue = Promise.resolve(true);
         this.#pending += 1;
         this.synchronize();
         this.#queue = this.#queue.then(async (succeeded) => {
             try {
-                if (!await this.#drafts.flush()) { this.#retainFailed(action, body); return false; }
+                if (!await this.#drafts.flush()) {
+                    this.#retainFailed(chatId, action, body);
+                    return false;
+                }
                 return await this.#drafts.serialize(async () => {
                     const form = this.#uploadForm();
-                    if (form?.dataset.chatId !== new URL(action, location.href).pathname.split('/')[2]) throw new Error('Return to the original chat to retry these attachments');
+                    if (!form || form.dataset.chatId !== chatId) {
+                        throw new Error('Return to the original chat to retry these attachments');
+                    }
                     for (const name of ['chat_id', 'revision', 'draft_revision']) {
-                        const value = form?.elements.namedItem(name)?.value;
-                        if (value !== undefined) body.set(name, value);
+                        const input = form.elements.namedItem(name);
+                        if (!(input instanceof HTMLInputElement)) throw new Error(`Missing attachment field: ${name}`);
+                        body.set(name, input.value);
                     }
                     const result = await saveImages(action, body);
-                    this.#drafts.savedRevision(body.get('chat_id'), result.draft_revision);
+                    this.#drafts.savedRevision(chatId, result.draft_revision);
                     await this.#refresh();
                     return succeeded;
                 });
             } catch (error) {
-                this.#retainFailed(action, body);
+                this.#retainFailed(chatId, action, body);
                 this.#announce(error instanceof Error ? error.message : 'Could not save images', true);
                 return false;
             } finally {

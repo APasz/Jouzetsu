@@ -1,4 +1,5 @@
 import { byId } from './dom.js';
+import { formField, textSelection } from './forms.js';
 
 const COMPOSER_STATUS_ELAPSED_INTERVAL_MS = 100;
 const COMPOSER_MAX_VIEWPORT_SHARE = 0.78;
@@ -7,8 +8,21 @@ const KEYBOARD_BOTTOM_CLEARANCE_PX = 12;
 const COMPOSER_STATUS_PROGRESS_SELECTOR = '[data-composer-status-progress]';
 const COMPOSER_STATUS_PROGRESS_FILL_SELECTOR = '[data-composer-status-progress-fill]';
 const COMPOSER_STATUS_LOAD_PROGRESS_PROPERTY = '--jouzetsu-composer-status-load-progress';
+const STAGE_TIMER = {
+    secondsKey: 'composerStatusStageElapsedSeconds',
+    updatedAtKey: 'composerStatusStageElapsedUpdatedAt',
+    selector: '[data-composer-status-stage-elapsed]',
+    timerSelector: '[data-composer-status-stage-timer]',
+};
+const OVERALL_TIMER = {
+    secondsKey: 'composerStatusOverallElapsedSeconds',
+    updatedAtKey: 'composerStatusOverallElapsedUpdatedAt',
+    selector: '[data-composer-status-overall-elapsed]',
+    timerSelector: '[data-composer-status-overall-timer]',
+};
 export const COMPOSER_MENU_SELECTOR = '[data-composer-menu], [data-composer-submenu]';
 
+/** @param {number} seconds */
 const formatElapsed = (seconds) => `${Math.max(0, seconds).toFixed(1)}s`;
 
 export const currentComposerDraft = () => {
@@ -16,54 +30,52 @@ export const currentComposerDraft = () => {
     const input = form?.querySelector('[data-draft-sync="true"]');
     if (!(form instanceof HTMLFormElement) || !(input instanceof HTMLTextAreaElement)) return null;
     const chatId = form.dataset.chatId || '';
-    return chatId ? { chatId, value: input.value, revision: Number(form.elements.namedItem("draft_revision")?.value || "0") } : null;
+    return chatId ? { chatId, value: input.value, revision: Number(formField(form, 'draft_revision')?.value || '0') } : null;
 };
 
 export class ComposerController {
     #elapsedTimer = 0;
+    /** @type {number | null} */
     #sessionHeight = null;
     #viewportFrame = 0;
     #isUploadingImages;
 
+    /** @param {{isUploadingImages: () => boolean}} options */
     constructor({ isUploadingImages }) {
         this.#isUploadingImages = isUploadingImages;
     }
 
-    autoSizeInput(input) {
+    /** @param {Element | null} input @param {number} [maximumHeight] */
+    autoSizeInput(input, maximumHeight) {
         if (!(input instanceof HTMLTextAreaElement) || !input.matches('.jouzetsu-message-input')) return;
         const composer = input.closest('.jouzetsu-composer');
         if (!(composer instanceof HTMLElement)) return;
-        if (composer.classList.contains('is-resized')) {
-            input.style.removeProperty('height');
-            return;
-        }
-        if (!input.value) {
+        if (this.#sessionHeight !== null || !input.value) {
             input.style.removeProperty('height');
             input.style.removeProperty('overflow-y');
             return;
         }
         input.style.height = '0px';
-        const maximumHeight = this.#inputMaximumHeight(composer, input);
-        const nextHeight = Math.min(input.scrollHeight, maximumHeight);
+        const contentHeight = input.scrollHeight;
+        const nextHeight = Math.min(contentHeight, maximumHeight ?? this.#inputMaximumHeight(composer, input));
         input.style.height = `${nextHeight}px`;
-        input.style.overflowY = input.scrollHeight > nextHeight ? 'auto' : 'hidden';
+        input.style.overflowY = contentHeight > nextHeight ? 'auto' : 'hidden';
     }
 
     reconcileViewport() {
         this.#syncAppViewportHeight();
         const composer = document.querySelector('.jouzetsu-composer');
         if (!(composer instanceof HTMLElement)) return;
-        composer.style.setProperty('--jouzetsu-composer-max-height', `${this.#maximumHeight()}px`);
+        composer.style.setProperty('--jouzetsu-composer-max-height', `${this.maximumHeight()}px`);
         const input = composer.querySelector('.jouzetsu-message-input');
         if (input instanceof HTMLTextAreaElement) {
-            composer.style.setProperty('--jouzetsu-composer-input-max-height', `${this.#inputMaximumHeight(composer, input)}px`);
+            const maximumHeight = this.#inputMaximumHeight(composer, input);
+            composer.style.setProperty('--jouzetsu-composer-input-max-height', `${maximumHeight}px`);
+            if (this.#sessionHeight === null) this.autoSizeInput(input, maximumHeight);
         }
-        if (!composer.classList.contains('is-resized')) {
-            this.autoSizeInput(input);
-        } else {
+        if (this.#sessionHeight !== null) {
             delete composer.dataset.composerMinimumHeight;
-            const requestedHeight = Number.parseFloat(composer.dataset.composerRequestedHeight || '');
-            if (Number.isFinite(requestedHeight)) this.#applyHeight(composer, requestedHeight);
+            this.#applyHeight(composer, this.#sessionHeight);
         }
         const menu = composer.querySelector('[data-composer-menu]');
         if (menu instanceof HTMLDetailsElement && menu.open) {
@@ -83,35 +95,22 @@ export class ComposerController {
         });
     }
 
-    restoreHeight() {
-        const composer = document.querySelector('.jouzetsu-composer');
-        if (!(composer instanceof HTMLElement) || !Number.isFinite(this.#sessionHeight)) return;
-        composer.dataset.composerRequestedHeight = String(this.#sessionHeight);
-        this.#applyHeight(composer, this.#sessionHeight);
-    }
-
+    /** @param {HTMLElement} composer @param {number} height */
     setHeight(composer, height) {
-        if (!(composer instanceof HTMLElement)) return;
-        const clamped = this.#clampHeight(composer, height);
-        composer.dataset.composerRequestedHeight = String(clamped);
-        this.#sessionHeight = clamped;
-        this.#applyHeight(composer, clamped);
+        this.#sessionHeight = this.#applyHeight(composer, height);
     }
 
+    /** @param {Element | null} composer */
     resetHeight(composer) {
         if (!(composer instanceof HTMLElement)) return;
         composer.style.removeProperty('--jouzetsu-composer-height');
         composer.classList.remove('is-resized');
-        delete composer.dataset.composerRequestedHeight;
         delete composer.dataset.composerMinimumHeight;
         this.#sessionHeight = null;
         this.autoSizeInput(composer.querySelector('.jouzetsu-message-input'));
     }
 
-    maximumHeight() {
-        return this.#maximumHeight();
-    }
-
+    /** @param {Element} target */
     handleMenuClick(target) {
         const action = target.closest(
             '[data-image-picker], [data-dialog-open], [data-send-only], [data-suggestion], [name="reasoning_level"], [data-memory-action]',
@@ -120,9 +119,11 @@ export class ComposerController {
         document.querySelectorAll(COMPOSER_MENU_SELECTOR).forEach((menu) => {
             if (menu instanceof HTMLDetailsElement && menu.open && (action || !menu.contains(target))) menu.open = false;
         });
-        if (actionMenu instanceof HTMLDetailsElement) actionMenu.querySelector(':scope > summary')?.focus({ preventScroll: true });
+        const summary = actionMenu?.querySelector(':scope > summary');
+        if (summary instanceof HTMLElement) summary.focus({ preventScroll: true });
     }
 
+    /** @param {KeyboardEvent} event */
     handleMenuKeyDown(event) {
         if (event.isComposing || event.key !== 'Escape') return false;
         const menus = document.querySelectorAll(`:is(${COMPOSER_MENU_SELECTOR})[open]`);
@@ -132,10 +133,6 @@ export class ComposerController {
         menu.open = false;
         menu.querySelector('summary')?.focus({ preventScroll: true });
         return true;
-    }
-
-    minimumHeight(composer) {
-        return this.#minimumHeight(composer);
     }
 
     syncPrimary() {
@@ -158,17 +155,10 @@ export class ComposerController {
     focusedSelection() {
         const input = document.activeElement;
         if (!(input instanceof HTMLTextAreaElement) || !input.matches('.jouzetsu-message-input')) return null;
-        return { start: input.selectionStart, end: input.selectionEnd, direction: input.selectionDirection };
+        return textSelection(input);
     }
 
-    restoreSelection(input, selection) {
-        if (!(input instanceof HTMLTextAreaElement) || !selection) return;
-        if (document.activeElement !== input) input.focus({ preventScroll: true });
-        if (input.selectionStart !== selection.start || input.selectionEnd !== selection.end || input.selectionDirection !== selection.direction) {
-            input.setSelectionRange(selection.start, selection.end, selection.direction);
-        }
-    }
-
+    /** @param {Element | null} input */
     focusInput(input) {
         if (!(input instanceof HTMLTextAreaElement)) return;
         const previousFocus = document.activeElement;
@@ -179,35 +169,22 @@ export class ComposerController {
         });
     }
 
+    /** @param {Element | null} currentStatus @param {Element | null} nextStatus */
     syncLiveStatus(currentStatus, nextStatus) {
         if (!(currentStatus instanceof HTMLElement) || !(nextStatus instanceof HTMLElement)) return false;
-        const currentAvailability = currentStatus.querySelector('[data-model-availability]')?.dataset.modelAvailability;
-        const nextAvailability = nextStatus.querySelector('[data-model-availability]')?.dataset.modelAvailability;
+        const currentAvailability = currentStatus.querySelector('[data-model-availability]')?.getAttribute('data-model-availability');
+        const nextAvailability = nextStatus.querySelector('[data-model-availability]')?.getAttribute('data-model-availability');
         if (currentAvailability !== nextAvailability) return false;
         if (!this.#syncStatusText(currentStatus, nextStatus, '[data-composer-status-state]')) return false;
         if (!this.#syncStatusText(currentStatus, nextStatus, '[data-composer-status-detail]')) return false;
         if (!this.#syncStatusLoadProgress(currentStatus, nextStatus)) return false;
-        const stageSynced = this.#syncStatusDuration(
-            currentStatus,
-            nextStatus,
-            'composerStatusStageElapsedSeconds',
-            'composerStatusStageElapsedUpdatedAt',
-            '[data-composer-status-stage-elapsed]',
-            '[data-composer-status-stage-timer]',
-        );
-        const overallSynced = this.#syncStatusDuration(
-            currentStatus,
-            nextStatus,
-            'composerStatusOverallElapsedSeconds',
-            'composerStatusOverallElapsedUpdatedAt',
-            '[data-composer-status-overall-elapsed]',
-            '[data-composer-status-overall-timer]',
-        );
-        if (!stageSynced || !overallSynced) return false;
+        if (!this.#syncStatusDuration(currentStatus, nextStatus, STAGE_TIMER)) return false;
+        if (!this.#syncStatusDuration(currentStatus, nextStatus, OVERALL_TIMER)) return false;
         this.syncStatusElapsedTimer();
         return true;
     }
 
+    /** @param {Element | null} currentReasoning @param {Element | null} nextReasoning */
     syncGenerationReasoning(currentReasoning, nextReasoning) {
         if (!(currentReasoning instanceof HTMLDetailsElement) || !(nextReasoning instanceof HTMLElement)) return false;
         const content = currentReasoning.querySelector('.jouzetsu-generation-reasoning-content');
@@ -263,10 +240,11 @@ export class ComposerController {
         app.classList.toggle('is-keyboard-open', keyboardOpen);
     }
 
-    #maximumHeight() {
+    maximumHeight() {
         return Math.floor(this.#viewportMetrics().height * COMPOSER_MAX_VIEWPORT_SHARE);
     }
 
+    /** @param {HTMLElement} composer @param {HTMLTextAreaElement} input */
     #inputMaximumHeight(composer, input) {
         const footer = composer.querySelector('.jouzetsu-composer-footer');
         const styles = window.getComputedStyle(composer);
@@ -280,10 +258,11 @@ export class ComposerController {
                 + Number.parseFloat(rowStyles.marginTop) + Number.parseFloat(rowStyles.marginBottom);
         }, 0);
         const minimumHeight = Number.parseFloat(window.getComputedStyle(input).minHeight);
-        return Math.max(minimumHeight, Math.floor(this.#maximumHeight() - verticalPadding - footerHeight - auxiliaryRowsHeight));
+        return Math.max(minimumHeight, Math.floor(this.maximumHeight() - verticalPadding - footerHeight - auxiliaryRowsHeight));
     }
 
-    #minimumHeight(composer) {
+    /** @param {HTMLElement} composer */
+    minimumHeight(composer) {
         const cached = Number.parseFloat(composer.dataset.composerMinimumHeight || '');
         if (Number.isFinite(cached)) return cached;
         const input = composer.querySelector('.jouzetsu-message-input');
@@ -305,18 +284,20 @@ export class ComposerController {
         return minimumHeight;
     }
 
-    #clampHeight(composer, height) {
-        return Math.max(this.#minimumHeight(composer), Math.min(height, this.#maximumHeight()));
-    }
-
+    /** @param {HTMLElement} composer @param {number} requestedHeight */
     #applyHeight(composer, requestedHeight) {
-        const clamped = this.#clampHeight(composer, requestedHeight);
+        const clamped = Math.max(this.minimumHeight(composer), Math.min(requestedHeight, this.maximumHeight()));
         composer.style.setProperty('--jouzetsu-composer-height', `${clamped}px`);
         composer.classList.add('is-resized');
         const input = composer.querySelector('.jouzetsu-message-input');
-        if (input instanceof HTMLTextAreaElement) input.style.removeProperty('height');
+        if (input instanceof HTMLTextAreaElement) {
+            input.style.removeProperty('height');
+            input.style.removeProperty('overflow-y');
+        }
+        return clamped;
     }
 
+    /** @param {HTMLFormElement} form @param {HTMLTextAreaElement} input */
     #syncEditValidation(form, input) {
         const validation = form.querySelector('[data-composer-validation="true"]');
         if (!(validation instanceof HTMLElement)) return;
@@ -325,26 +306,15 @@ export class ComposerController {
         validation.hidden = !isEmpty;
     }
 
+    /** @param {HTMLElement | null} status */
     #updateStatusElapsed(status) {
         if (!(status instanceof HTMLElement)) return false;
         const now = performance.now();
-        const trackingStage = this.#updateStatusDuration(
-            status,
-            'composerStatusStageElapsedSeconds',
-            'composerStatusStageElapsedUpdatedAt',
-            '[data-composer-status-stage-elapsed]',
-            now,
-        );
-        const trackingOverall = this.#updateStatusDuration(
-            status,
-            'composerStatusOverallElapsedSeconds',
-            'composerStatusOverallElapsedUpdatedAt',
-            '[data-composer-status-overall-elapsed]',
-            now,
-        );
+        const trackingStage = this.#updateStatusDuration(status, STAGE_TIMER, now);
+        const trackingOverall = this.#updateStatusDuration(status, OVERALL_TIMER, now);
         const eta = status.querySelector('[data-image-eta-seconds]');
         if (trackingStage && eta instanceof HTMLElement && !eta.hidden) {
-            const elapsed = (now - Number(status.dataset.composerStatusStageElapsedUpdatedAt)) / 1000;
+            const elapsed = (now - Number(status.dataset[STAGE_TIMER.updatedAtKey])) / 1000;
             const remaining = Math.ceil(Number(eta.dataset.imageEtaSeconds) - elapsed);
             eta.hidden = remaining <= 0;
             const value = eta.querySelector('[data-image-eta-value]');
@@ -353,7 +323,8 @@ export class ComposerController {
         return trackingStage || trackingOverall;
     }
 
-    #updateStatusDuration(status, secondsKey, updatedAtKey, selector, now) {
+    /** @param {HTMLElement} status @param {typeof STAGE_TIMER} timer @param {number} now */
+    #updateStatusDuration(status, { secondsKey, updatedAtKey, selector }, now) {
         const baseSeconds = Number.parseFloat(status.dataset[secondsKey] || '');
         const elapsed = status.querySelector(selector);
         if (!Number.isFinite(baseSeconds) || !(elapsed instanceof HTMLElement)) return false;
@@ -365,6 +336,7 @@ export class ComposerController {
         return true;
     }
 
+    /** @param {HTMLElement} currentStatus @param {HTMLElement} nextStatus @param {string} selector */
     #syncStatusText(currentStatus, nextStatus, selector) {
         const currentText = currentStatus.querySelector(selector);
         const nextText = nextStatus.querySelector(selector);
@@ -377,6 +349,7 @@ export class ComposerController {
         return true;
     }
 
+    /** @param {HTMLElement} currentStatus @param {HTMLElement} nextStatus */
     #syncStatusLoadProgress(currentStatus, nextStatus) {
         const currentProgress = currentStatus.querySelector(COMPOSER_STATUS_PROGRESS_SELECTOR);
         const nextProgress = nextStatus.querySelector(COMPOSER_STATUS_PROGRESS_SELECTOR);
@@ -402,7 +375,11 @@ export class ComposerController {
         currentProgress.hidden = false;
         currentProgress.dataset.composerStatusLoadProgress = percentText;
         currentProgress.setAttribute('aria-valuenow', percentText);
-        for (const name of ['aria-label', 'aria-valuetext']) currentProgress.setAttribute(name, nextProgress.getAttribute(name));
+        for (const name of ['aria-label', 'aria-valuetext']) {
+            const value = nextProgress.getAttribute(name);
+            if (value === null) currentProgress.removeAttribute(name);
+            else currentProgress.setAttribute(name, value);
+        }
         currentFill.style.setProperty(
             COMPOSER_STATUS_LOAD_PROGRESS_PROPERTY,
             `${percentText}%`,
@@ -410,7 +387,8 @@ export class ComposerController {
         return true;
     }
 
-    #syncStatusDuration(currentStatus, nextStatus, secondsKey, updatedAtKey, selector, timerSelector) {
+    /** @param {HTMLElement} currentStatus @param {HTMLElement} nextStatus @param {typeof STAGE_TIMER} timer */
+    #syncStatusDuration(currentStatus, nextStatus, { secondsKey, updatedAtKey, selector, timerSelector }) {
         const nextElapsedSeconds = Number.parseFloat(nextStatus.dataset[secondsKey] || '');
         const currentElapsed = currentStatus.querySelector(selector);
         const currentTimer = currentStatus.querySelector(timerSelector);

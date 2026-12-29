@@ -63,7 +63,16 @@ from .model_downloads import (
     ModelDownloadJob,
     ModelDownloadRequest,
 )
-from .models import Chat, ChatTitleSource, ImageAttachment, ImageDraft, Message, generated_chat_title
+from .models import (
+    AspectRatio,
+    Chat,
+    ChatTitleSource,
+    ImageAttachment,
+    ImageCrop,
+    ImageDraft,
+    Message,
+    generated_chat_title,
+)
 from .runtime import (
     ModelDescriptor,
     ModelLoadProgress,
@@ -494,8 +503,10 @@ class InferenceRuntime:
         *,
         workflow: ModelRef | None = None,
         image_inputs: ImageInputs = (),
+        locked_ratio: AspectRatio | None = None,
         source_id: str | None = None,
         uploaded_source: ImageAttachment | None = None,
+        crop: ImageCrop | None = None,
     ) -> int:
         """Save either the composer or workflow draft under its own revision."""
         async with self._lock(chat_id):
@@ -509,7 +520,7 @@ class InferenceRuntime:
                 raise RevisionConflict("shared draft revision changed")
             revision += 1
             if workflow is None:
-                if image_inputs or source_id or uploaded_source:
+                if image_inputs or source_id or uploaded_source or locked_ratio or crop:
                     raise ValueError("workflow parameters require an image draft")
                 candidate = replace(chat, draft=content, draft_images=images, draft_revision=revision)
             else:
@@ -521,7 +532,10 @@ class InferenceRuntime:
                 source = uploaded_source or (
                     chat.image_draft_source if source_id is None else chat.image_source(source_id)
                 )
-                candidate = replace(chat, image_draft=ImageDraft(workflow, content, revision, image_inputs, source))
+                if source_id is None and uploaded_source is None and crop is None and chat.image_draft:
+                    crop = chat.image_draft.crop
+                draft = ImageDraft(workflow, content, revision, image_inputs, source, locked_ratio, crop)
+                candidate = replace(chat, image_draft=draft)
             if (chat.image_draft_source and chat.image_draft_source != candidate.image_draft_source) or (
                 chat.draft_images != candidate.draft_images
                 and not set(chat.draft_images).issubset(candidate.draft_images)
@@ -624,10 +638,11 @@ class InferenceRuntime:
         inputs: ImageInputs = (),
         *,
         source_id: str = "",
+        crop: ImageCrop | None = None,
     ) -> GenerationJob:
         async with self._lock(chat_id), self._config_lock:
             chat = self._editable(chat_id, expected_revision)
-            job = self._enqueue_image(chat_id, workflow, prompt, inputs, source=chat.image_source(source_id))
+            job = self._enqueue_image(chat_id, workflow, prompt, inputs, source=chat.image_source(source_id), crop=crop)
         await self._notify(ChangeKind.STATUS, chat_id)
         return job
 
@@ -649,6 +664,7 @@ class InferenceRuntime:
                 inputs,
                 message.id,
                 source=message.image_generation.source if message.image_generation else None,
+                crop=message.image_generation.crop if message.image_generation else None,
             )
         await self._notify(ChangeKind.STATUS, chat_id)
         return job
@@ -662,11 +678,12 @@ class InferenceRuntime:
         replacement_id: str | None = None,
         *,
         source: ImageAttachment | None = None,
+        crop: ImageCrop | None = None,
     ) -> GenerationJob:
         try:
             config = self.configuration.backend(workflow.backend_id)
             job = prepare_image_job(
-                chat_id, config, workflow, prompt, inputs, replacement_id=replacement_id, source=source
+                chat_id, config, workflow, prompt, inputs, replacement_id=replacement_id, source=source, crop=crop
             )
         except KeyError as exc:
             raise ValueError("the image workflow is no longer registered") from exc

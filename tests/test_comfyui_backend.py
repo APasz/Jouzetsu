@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import struct
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
@@ -24,13 +25,14 @@ from jouzetsu.backend_codec import backend_fingerprint
 from jouzetsu.backend_http import HttpTransport, json_object
 from jouzetsu.backend_models import BackendConfig, BackendConfiguration, BackendKind, ModelRef
 from jouzetsu.backend_protocol import BackendError, BackendErrorCategory, ImageOperation, ImageProgress
+from jouzetsu.chat_codec import encode_image_crop
 from jouzetsu.comfyui_backend import Workflow
 from jouzetsu.comfyui_progress import ComfyProgress
 from jouzetsu.config import ConfigStore
 from jouzetsu.image_storage import ImageLimits
 from jouzetsu.inference import ChatBusy, GenerationJob, GenerationMode, JobPhase, RevisionConflict
 from jouzetsu.inference_requests import prepare_job
-from jouzetsu.models import ChatTitleSource, ImageDraft
+from jouzetsu.models import ChatTitleSource, ImageCrop, ImageDraft
 from jouzetsu.state import AppState
 from jouzetsu.storage import ChatStorage
 from jouzetsu.web.application import WebApplication
@@ -70,6 +72,7 @@ async def _upload_receipt(req: web.Request, expected: bytes, *, reject: bool = F
     fields = await req.post()
     file = fields["image"]
     assert isinstance(file, web.FileField)
+    assert file.content_type == "image/png"
     assert file.file.read() == expected and fields["subfolder"] == "jouzetsu"
     name = "../outside.png" if reject else file.filename
     return web.json_response({"name": name, "subfolder": fields["subfolder"], "type": "input"})
@@ -134,6 +137,21 @@ def test_example_binds_only_designated_inputs_without_mutating_template() -> Non
     assert workflow.graph == json.loads(path.read_text())
 
 
+def test_integer_controls_accept_exact_whole_numbers_from_browser_number_fields() -> None:
+    workflow = Workflow.load(_EXAMPLES / "FLUX.2 Klein 4B.json")
+    graph = workflow.bind("test", (("11.batch_size", "3.0"), ("10.steps", "70e-1"), ("8.value", "7.68e2")))
+    for node, name, expected in (("11", "batch_size", 3), ("10", "steps", 7), ("8", "value", 768)):
+        value = graph[node]["inputs"][name]
+        assert type(value) is int and value == expected
+    for invalid in ("1.0000000000000001", "1e-99999", "1e99999", "NaN", "1.5", "bad"):
+        with pytest.raises(ValueError, match="valid number"):
+            _ = workflow.bind("test", (("11.batch_size", invalid),))
+    with pytest.raises(ValueError, match="increment"):
+        _ = workflow.bind("test", (("8.value", "776.0"),))
+    with pytest.raises(ValueError, match="permitted range"):
+        _ = workflow.bind("test", (("10.steps", "1e3"),))
+
+
 def test_workflow_controls_override_detected_inputs_and_preserve_types(tmp_path: Path) -> None:
     path = tmp_path / "custom.json"
     controls = {
@@ -196,11 +214,119 @@ def test_linked_controls_share_one_override_and_keep_unusual_constants_fixed(tmp
     _ = path.write_text(json.dumps(graph))
     workflow = Workflow.load(path)
     assert [item.label for item in workflow.parameters] == ["Canvas width", "Height", "Batch size"]
+    assert [item.key for item in workflow.parameters if item.is_batch_size] == ["a.batch_size"]
     with pytest.raises(ValueError, match="Canvas width"):
         _ = workflow.bind("test", (("size.value", "776"),))
     bound = workflow.bind("test", (("size.value", "784"),))
     assert bound["size"]["inputs"]["value"] == 784
     assert bound["b"]["inputs"] == {"width": ["size", 0], "steps": 200}
+
+
+def test_linked_square_dimension_is_not_paired_with_an_unrelated_width(tmp_path: Path) -> None:
+    path = tmp_path / "square.json"
+    graph = {
+        "size": {"class_type": "PrimitiveInt", "inputs": {"value": 768}},
+        "a": {"class_type": "EmptyLatentImage", "inputs": {"width": ["size", 0], "height": ["size", 0]}},
+        "b": {"class_type": "ImageScale", "inputs": {"width": 512, "height": 0}},
+        "text": {"class_type": "CLIPTextEncode", "inputs": {"text": "{{prompt}}"}},
+    }
+    _ = path.write_text(json.dumps(graph))
+    square, width = Workflow.load(path).parameters
+    assert square.key == "size.value" and square.dimension is None
+    assert width.dimension == "width"
+
+
+def test_linked_batch_and_steps_apply_both_limits_in_either_order(tmp_path: Path) -> None:
+    path = tmp_path / "shared.json"
+    graph = {
+        "count": {"class_type": "PrimitiveInt", "inputs": {"value": 4}},
+        "batch": {"class_type": "RepeatLatentBatch", "inputs": {"amount": ["count", 0]}},
+        "sampler": {"class_type": "KSampler", "inputs": {"steps": ["count", 0]}},
+        "text": {"class_type": "CLIPTextEncode", "inputs": {"text": "{{prompt}}"}},
+    }
+    _ = path.write_text(json.dumps(graph))
+    (shared,) = Workflow.load(path).parameters
+    _ = path.write_text(json.dumps(dict(reversed(graph.items()))))
+    assert Workflow.load(path).parameters == (shared,)
+    limit = ImageLimits().max_images_per_message
+    assert not shared.is_batch_size and shared.maximum == limit
+    with pytest.raises(ValueError, match="permitted range"):
+        _ = shared.resolve(str(limit + 1))
+
+
+def test_batch_control_follows_the_node_binding_even_with_custom_labels(tmp_path: Path) -> None:
+    path = tmp_path / "repeat.json"
+    graph = {
+        "batch": {
+            "class_type": "RepeatLatentBatch",
+            "inputs": {"amount": 1},
+            "_meta": {"jouzetsu": {"amount": {"label": "Copies", "max": 5, "step": 2}}},
+        },
+        "other": {
+            "class_type": "Custom",
+            "inputs": {"text": "{{prompt}}", "batch_size": 1},
+            "_meta": {"jouzetsu": {"batch_size": {"label": "Copies", "min": 1, "max": 5, "step": 2}}},
+        },
+    }
+    _ = path.write_text(json.dumps(graph))
+    batch, other = Workflow.load(path).parameters
+    assert batch.is_batch_size and not other.is_batch_size and not batch.shares_control_with(other)
+
+
+def test_source_scaler_recognises_explicit_megapixels_by_node_and_preserves_its_step(tmp_path: Path) -> None:
+    path = tmp_path / "scale.json"
+    controls = {"megapixels": {"label": "Area", "min": 0.25, "max": 4.0, "step": 0.05}}
+    scale = {
+        "class_type": "ImageScaleToTotalPixels",
+        "inputs": {"image": ["1", 0], "megapixels": 1.0, "resolution_steps": 32},
+        "_meta": {"jouzetsu": controls},
+    }
+    graph = {
+        "1": {"class_type": "LoadImage", "inputs": {"image": "{{image}}"}},
+        "2": scale,
+        "3": {**scale, "class_type": "Other"},
+        "4": {"class_type": "CLIPTextEncode", "inputs": {"text": "{{prompt}}"}},
+        "5": {**scale, "_meta": {"jouzetsu": {**controls, "resolution_steps": {}}}},
+    }
+    _ = path.write_text(json.dumps(graph))
+    _, pixels, unrelated, adjustable, step = Workflow.load(path).parameters
+    assert pixels.label == "Area" and pixels.source_scale_step == 32
+    assert pixels.resolve("1.25") == 1.25
+    assert unrelated.source_scale_step is None and not pixels.shares_control_with(unrelated)
+    assert adjustable.source_scale_step is None and step.key == "5.resolution_steps"
+
+
+def test_source_scaler_follows_primitive_links_only_for_unambiguous_fixed_steps(tmp_path: Path) -> None:
+    path = tmp_path / "linked-scale.json"
+    scale = {
+        "class_type": "ImageScaleToTotalPixels",
+        "inputs": {"image": ["join", 0], "megapixels": ["area", 0], "resolution_steps": ["step", 0]},
+        "_meta": {"jouzetsu": {"megapixels": {"min": 0.25, "max": 4.0, "step": 0.05}}},
+    }
+    graph = {
+        "source": {"class_type": "LoadImage", "inputs": {"image": "{{image}}"}},
+        "join": {"class_type": "JoinImageWithAlpha", "inputs": {"image": ["source", 0]}},
+        "scale": scale,
+        "area": {"class_type": "PrimitiveFloat", "inputs": {"value": 1.0}},
+        "step": {"class_type": "PrimitiveInt", "inputs": {"value": 32}},
+        "text": {"class_type": "CLIPTextEncode", "inputs": {"text": "{{prompt}}"}},
+    }
+    _ = path.write_text(json.dumps(graph))
+    workflow = Workflow.load(path)
+    _, pixels = workflow.parameters
+    assert pixels.key == "area.value" and pixels.source_scale_step == 32
+    bound, _ = workflow.prepare("test", ((pixels.key, "1.25"),), source_name="input.png")
+    assert bound["area"]["inputs"]["value"] == 1.25
+    assert bound["scale"]["inputs"] == scale["inputs"]
+    adjustable = {**graph["step"], "_meta": {"jouzetsu": {"value": {"label": "Pixel step"}}}}
+    _ = path.write_text(json.dumps({**graph, "step": adjustable}))
+    assert Workflow.load(path).parameters[1].source_scale_step is None
+    for other in (
+        {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["source", 0], "megapixels": ["area", 0]}},
+        {"class_type": "KSampler", "inputs": {"cfg": ["area", 0]}},
+    ):
+        _ = path.write_text(json.dumps({**graph, "other": other}))
+        assert Workflow.load(path).parameters[1].source_scale_step is None
 
 
 @pytest.mark.parametrize(
@@ -999,8 +1125,12 @@ def test_draft_source_survives_omitted_picker_and_immediate_archival(tmp_path: P
     asyncio.run(exercise())
 
 
-def test_image_source_belongs_to_chat_and_survives_regeneration(tmp_path: Path) -> None:
+@pytest.mark.parametrize("crop", [None, ImageCrop(3, 2, 17, 23)])
+def test_image_source_belongs_to_chat_and_survives_regeneration(tmp_path: Path, crop: ImageCrop | None) -> None:
     async def exercise() -> None:
+        uploaded = image_bytes(format="JPEG", color="white") if crop else image_bytes()
+        expected = image_bytes(size=(crop.width, crop.height), color="white") if crop else uploaded
+        proceed = asyncio.Event()
         uploads = 0
         submitted: list[dict[str, object]] = []
         reject_upload = False
@@ -1009,7 +1139,8 @@ def test_image_source_belongs_to_chat_and_survives_regeneration(tmp_path: Path) 
             nonlocal uploads
             if req.path.endswith("/upload/image"):
                 uploads += 1
-                return await _upload_receipt(req, image_bytes(), reject=reject_upload)
+                await proceed.wait()
+                return await _upload_receipt(req, expected, reject=reject_upload)
             if req.path.endswith("/prompt"):
                 payload = await _submission(req)
                 submitted.append(json_object(payload["prompt"]))
@@ -1021,28 +1152,62 @@ def test_image_source_belongs_to_chat_and_survives_regeneration(tmp_path: Path) 
         async with _app(tmp_path, handler, graph=_EDIT_EXAMPLE.read_text()) as (state, workflow):
             chat, other = await state.new_chat(), await state.new_chat()
             runtime = state.inference
-            source = state.images.store(image_bytes(), "private name.png")
+            source = state.images.store(uploaded, "private name.jpg" if crop else "private name.png")
             _ = await runtime.update_draft(chat.id, 0, "edit", workflow=workflow, uploaded_source=source)
             with pytest.raises(ValueError, match="this chat"):
                 _ = await runtime.generate_image(other.id, other.revision, workflow, "edit", source_id=source.id)
             with pytest.raises(ValueError, match="this chat"):
                 _ = await runtime.update_draft(other.id, 0, "edit", workflow=workflow, source_id=source.id)
-            inputs = (("negative_prompt", "avoid this"),)
-            job = await runtime.generate_image(chat.id, chat.revision, workflow, "edit", inputs, source_id=source.id)
-            _ = await runtime.update_draft(chat.id, 1, "next", workflow=workflow, source_id="")
-            await job.wait()
-            assert job.phase is JobPhase.FINISHED and not chat.image_draft_source
-            message = chat.messages[0]
+            app = WebApplication(state.config, state, on_startup=noop, on_shutdown=noop)
+            try:
+                async with _client(app) as client:
+                    headers = csrf_headers(await client.get(f"/chats/{chat.id}"))
+                    form = {
+                        "chat_id": chat.id,
+                        "revision": str(chat.revision),
+                        "workflow": workflow_key(workflow.backend_id, workflow.model_id),
+                        "prompt": "edit",
+                        "source_id": source.id,
+                        "parameter.negative_prompt": "avoid this",
+                    }
+                    url = "/chat/generate-image"
+                    if crop:
+                        invalid = json.dumps(encode_image_crop(replace(crop, top=source.height)))
+                        bad = await client.post(url, data={**form, "source_crop": invalid}, headers=headers)
+                        assert bad.status_code == 400 and runtime.job(chat.id) is None
+                        form["source_crop"] = json.dumps(encode_image_crop(crop))
+                    assert (await client.post(url, data=form, headers=headers)).status_code == 303
+                    job = runtime.job(chat.id)
+                    assert job
+                    _ = await runtime.update_draft(chat.id, 1, "next", workflow=workflow, source_id="")
+                    proceed.set()
+                    await job.wait()
+                    assert job.phase is JobPhase.FINISHED and not chat.image_draft_source
+                    message = chat.messages[0]
+                    details = await client.get(f"/fragments/messages/{message.id}/details?chat_id={chat.id}")
+                    assert details.status_code == 200 and source.name in details.text
+                    assert ("Source crop" in details.text) is bool(crop)
+                    if crop:
+                        assert "17 × 23 at (3, 2)" in details.text
+            finally:
+                proceed.set()
+                app.close_event_streams()
             assert message.image_generation and message.image_generation.source == source
+            assert message.image_generation.crop == crop
+            assert state.images.read_original(source) == uploaded
             again = await runtime.regenerate_image(chat.id, chat.revision, message.id)
             await again.wait()
             assert again.phase is JobPhase.FINISHED
             saved = next(item for item in state.storage.load_all() if item.id == chat.id)
             assert saved == chat and saved.fork_through(message.id).image_source(source.id) == source
+            assert saved.messages[0].image_generation and saved.messages[0].image_generation.crop == crop
             assert uploads == len(submitted) == 2
+            name = f"{hashlib.sha256(expected).hexdigest()}.png"
             for graph in submitted:
                 assert "private name" not in str(graph)
-                assert json_object(graph["2"])["inputs"] == {"image": f"jouzetsu/{source.id}.png"}
+                if crop:
+                    assert source.id not in str(graph)
+                assert json_object(graph["2"])["inputs"] == {"image": f"jouzetsu/{name}"}
                 assert json_object(json_object(graph["3"])["inputs"])["text"] == "avoid this"
             reject_upload = True
             failed = await runtime.regenerate_image(chat.id, chat.revision, message.id)

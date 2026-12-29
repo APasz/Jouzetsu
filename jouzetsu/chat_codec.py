@@ -9,6 +9,7 @@ from .image_generation import ImageGeneration, ImageSetting
 from .json_codec import JsonDecoder, validate_document_id
 from .models import (
     CHAT_SCHEMA_VERSION,
+    AspectRatio,
     CharacterChatBinding,
     CharacterChatBindingJSON,
     Chat,
@@ -17,6 +18,8 @@ from .models import (
     ChatTitleSource,
     ImageAttachment,
     ImageAttachmentJSON,
+    ImageCrop,
+    ImageCropJSON,
     ImageDraft,
     ImageDraftJSON,
     ImageGenerationJSON,
@@ -117,13 +120,42 @@ def _decode_image_draft(decoder: JsonDecoder, raw: object, *, path: str) -> Imag
         for key, value in decoder.mapping(values.get("parameters"), path=f"{path}.parameters").items()
     )
     source = _decode_source(values.get("source"), path=path)
+    crop = decode_image_crop(values.get("crop"), path=f"{path}.crop")
+    locked_ratio = None
+    if values.get("locked_ratio") is not None:
+        ratio_path = f"{path}.locked_ratio"
+        ratio = decoder.string(values["locked_ratio"], path=ratio_path, default="")
+        locked_ratio = decoder.construct(lambda: AspectRatio.parse(ratio), path=ratio_path)
     return decoder.construct(
-        lambda: ImageDraft(ModelRef(BackendId(backend_id), model_id), prompt, revision, parameters, source), path=path
+        lambda: ImageDraft(
+            ModelRef(BackendId(backend_id), model_id), prompt, revision, parameters, source, locked_ratio, crop
+        ),
+        path=path,
     )
 
 
 def _decode_source(raw: object, *, path: str) -> ImageAttachment | None:
     return None if raw is None else decode_image_attachment(raw, path=f"{path}.source")
+
+
+def decode_image_crop(raw: object, *, path: str = "crop") -> ImageCrop | None:
+    if raw is None:
+        return None
+    decoder = JsonDecoder()
+    fields = decoder.object(raw, path=path, required=ImageCropJSON.__required_keys__)
+
+    def coordinate(key: str) -> int:
+        return decoder.integer(fields.get(key), path=f"{path}.{key}", default=0)
+
+    left, top = coordinate("left"), coordinate("top")
+    width, height = coordinate("width"), coordinate("height")
+    return decoder.construct(lambda: ImageCrop(left, top, width, height), path=path)
+
+
+def encode_image_crop(crop: ImageCrop | None) -> ImageCropJSON | None:
+    if crop is None:
+        return None
+    return {"left": crop.left, "top": crop.top, "width": crop.width, "height": crop.height}
 
 
 def _decode_generation(decoder: JsonDecoder, raw: object, *, path: str) -> ImageGeneration | None:
@@ -145,7 +177,8 @@ def _decode_generation(decoder: JsonDecoder, raw: object, *, path: str) -> Image
             continue
         settings.append(ImageSetting(key, label, value))
     source = _decode_source(values.get("source"), path=path)
-    return decoder.construct(lambda: ImageGeneration(tuple(settings), seconds, source), path=path)
+    crop = decode_image_crop(values.get("crop"), path=f"{path}.crop")
+    return decoder.construct(lambda: ImageGeneration(tuple(settings), seconds, source, crop), path=path)
 
 
 def decode_message(raw: object, *, path: str = "message") -> Message:
@@ -246,6 +279,7 @@ def encode_message(message: Message) -> MessageJSON:
         "attributions": [encode_attribution(item) for item in message.attributions],
         "image_generation": {
             "source": encode_image_attachment(generation.source) if generation.source else None,
+            "crop": encode_image_crop(generation.crop),
             "duration_seconds": generation.duration_seconds,
             "settings": [{"key": item.key, "label": item.label, "value": item.value} for item in generation.settings],
         }
@@ -271,11 +305,13 @@ def encode_chat(chat: Chat) -> ChatJSON:
         "draft_images": [encode_image_attachment(image) for image in chat.draft_images],
         "image_draft": {
             "source": encode_image_attachment(chat.image_draft.source) if chat.image_draft.source else None,
+            "crop": encode_image_crop(chat.image_draft.crop),
             "backend_id": chat.image_draft.workflow.backend_id,
             "model_id": chat.image_draft.workflow.model_id,
             "prompt": chat.image_draft.prompt,
             "revision": chat.image_draft.revision,
             "parameters": dict(chat.image_draft.parameters),
+            "locked_ratio": str(chat.image_draft.locked_ratio) if chat.image_draft.locked_ratio else None,
         }
         if chat.image_draft is not None
         else None,

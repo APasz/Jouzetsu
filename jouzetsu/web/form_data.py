@@ -65,6 +65,13 @@ class FormValues:
             raise TypeError(f"{name} must contain only text values")
         return [cast(str, value) for value in raw_values]
 
+    def optional_text(self, name: str) -> str | None:
+        """Distinguish omission from an explicit empty value and reject ambiguous submissions."""
+        values = self.texts(name)
+        if len(values) > 1:
+            raise ValueError(f"{name} may appear only once")
+        return values[0] if values else None
+
     def flag(self, name: str) -> bool:
         """Parse an ordinary HTML checkbox without framework coercion."""
 

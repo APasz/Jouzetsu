@@ -1,13 +1,19 @@
 import {
     byId,
     chatFragmentUrl,
+    chatIdFromPath,
     localizeMessageUpdatedTimes,
     parseFragment,
     rememberChat,
+    requiredElement,
     syncElementAttributes,
 } from './dom.js';
-import { addCsrfToken, liveFormBody, preservePasswordVisibility, randomIdentifier, synchronizeLiveFormProgress } from './forms.js';
+import {
+    addCsrfToken, focusWithSelection, formField, liveFormBody, preservePasswordVisibility, randomIdentifier,
+    synchronizeLiveFormProgress, textSelection,
+} from './forms.js';
 import { synchronizeBackendControls, synchronizeMemoryActions } from './backends.js';
+import { isJsonObject } from './json.js';
 import { synchronizeModelPickers } from './model-picker.js';
 import { COMPOSER_MENU_SELECTOR } from './composer.js';
 import { imageForm, imageWorkflow, prepareWorkflowControls, restoreImageWorkflow, showWorkflowControls } from './workflows.js';
@@ -15,20 +21,28 @@ import { imageForm, imageWorkflow, prepareWorkflowControls, restoreImageWorkflow
 const FULL_REFRESH = 'full';
 const COMPOSER_REFRESH = 'composer';
 const LIVE_REFRESH = 'live';
+/** @typedef {typeof FULL_REFRESH | typeof COMPOSER_REFRESH | typeof LIVE_REFRESH} RefreshKind */
+/** @typedef {{id: string, content: string, images: string}} Submission */
+
 const STREAM_REFRESH_DELAY_MS = 75;
 const LATEST_MESSAGE_ACTION_PATTERN = /^\/messages\/[^/]+\/(?:continue|regenerate|resend)$/;
+/** @param {string} chatId */
 const submissionKey = (chatId) => `jouzetsu-submission-${chatId}`;
 
-const messageChildren = (messages) => Array.from(messages.children).filter(
-    (child) => child instanceof HTMLElement && child.dataset.messageId && !child.classList.contains('is-removing'),
-);
+/** @param {URLSearchParams} body @param {string} name */
+const submittedValue = (body, name) => {
+    const value = body.get(name);
+    if (value === null) throw new Error(`Missing submission field: ${name}`);
+    return value;
+};
 
+/** @param {Element | null} element */
 const skipRemovingMessages = (element) => {
     while (element?.classList.contains('is-removing')) element = element.nextElementSibling;
     return element;
 };
 
-/** @param {HTMLElement} current @param {HTMLElement} next */
+/** @param {HTMLElement} current @param {Element} next */
 const retainImageMessageState = (current, next) => {
     if (current.querySelector('.jouzetsu-image-prompt[open]')) {
         next.querySelector('.jouzetsu-image-prompt')?.setAttribute('open', '');
@@ -42,70 +56,70 @@ const retainImageMessageState = (current, next) => {
     }
 };
 
-const stableMarkup = (element) => {
-    const clone = element.cloneNode(true);
-    if (!(clone instanceof HTMLElement)) return '';
-    [clone, ...clone.querySelectorAll('[style]')].forEach((item) => item.removeAttribute('style'));
-    clone.classList.remove('is-resized');
-    clone.removeAttribute('data-composer-requested-height');
-    clone.removeAttribute('data-composer-minimum-height');
-    return clone.outerHTML;
-};
+/** @param {HTMLElement} current @param {HTMLElement} next */
+const hasOlderDraft = (current, next) => Number(next.dataset.draftRevision) < Number(current.dataset.draftRevision);
 
-// Most siblings are unchanged during draft refreshes. Avoid cloning their entire subtrees.
+/** @param {Element} current @param {Element} next */
 const matchesComposerMarkup = (current, next) => {
     // Readiness and submission progress belong to the browser for the lifetime of each target.
     if (current.matches('.jouzetsu-composer-memory-actions')) return next.matches('.jouzetsu-composer-memory-actions');
     if (current.matches('form[data-live-context]')) {
-        return current.id === next.id && current.dataset.liveContext === next.dataset.liveContext;
+        return current.id === next.id && current.getAttribute('data-live-context') === next.getAttribute('data-live-context');
     }
-    return current.isEqualNode(next) || stableMarkup(current) === stableMarkup(next);
+    return current.isEqualNode(next);
 };
 
 const COMPOSER_INPUT_PATH = ['.jouzetsu-composer-form', '.jouzetsu-composer-input-row', '.jouzetsu-message-input'];
 const IMAGE_PICKER_PATH = ['.jouzetsu-composer-menu-options', '[data-image-upload-control]', 'input[type="file"]'];
 
+/** @param {Element} current @param {Element} next */
 const syncRevisions = (current, next) => {
     for (const name of ['revision', 'draft_revision']) {
         const selector = `input[name="${name}"]`;
-        const value = next.querySelector(selector)?.value;
-        if (value === undefined) continue;
+        const field = next.querySelector(selector);
+        if (!(field instanceof HTMLInputElement)) continue;
+        const value = field.value;
         for (const input of current.querySelectorAll(selector)) {
-            if (input.value !== value) input.value = value;
+            if (input instanceof HTMLInputElement && input.value !== value) input.value = value;
         }
     }
 };
 
+/** @param {HTMLElement} actions @param {HTMLElement} next */
 const syncMemoryActions = (actions, next) => {
     // Retain focus, pending requests and feedback for each unchanged server.
-    if (!actions.childElementCount && !next.childElementCount) return;
-    const fingerprint = (group) => group.querySelector('[name="backend_fingerprint"]').value;
+    if (!actions.childElementCount && !next.childElementCount) return false;
+    /** @param {Element} group */
+    const fingerprint = group => requiredElement(group)('[name="backend_fingerprint"]', HTMLInputElement).value;
     const incoming = new Map(Array.from(next.children, group => [fingerprint(group), group]));
     for (const group of Array.from(actions.children)) {
         if (!incoming.delete(fingerprint(group))) group.remove();
     }
     for (const group of incoming.values()) actions.append(group);
+    return incoming.size > 0;
 };
 
+/** @param {HTMLDialogElement} dialog @param {HTMLDialogElement | null} next @param {boolean} dirty */
 const syncImageDialog = (dialog, next, dirty) => {
     // Another client can start a job or remove the selected workflow while the prompt is being typed.
-    const select = dialog.querySelector('select[name="workflow"]');
-    const choices = next?.querySelector('select[name="workflow"]');
-    const generate = dialog.querySelector('[data-generate-image]');
-    generate.disabled = next?.querySelector('[data-generate-image]').disabled ?? true;
-    const actions = dialog.querySelector('[data-memory-actions]');
-    actions.hidden = !choices;
-    if (!choices) {
+    const currentField = requiredElement(dialog);
+    const generate = currentField('[data-generate-image]', HTMLButtonElement);
+    const actions = currentField('[data-memory-actions]', HTMLElement);
+    actions.hidden = !next;
+    if (!next) {
+        generate.disabled = true;
         actions.replaceChildren();
         return;
     }
+    const nextField = requiredElement(next);
+    generate.disabled = nextField('[data-generate-image]', HTMLButtonElement).disabled;
     syncRevisions(dialog, next);
     const revision = Number(dialog.dataset.imageDraftRevision);
     const incoming = Number(next.dataset.imageDraftRevision);
     if (incoming < revision) return;
     const newer = !dirty && incoming > revision;
-    const controls = dialog.querySelector('[data-workflow-controls]');
-    const updated = next.querySelector('[data-workflow-controls]');
+    const controls = currentField('[data-workflow-controls]', HTMLElement);
+    const updated = nextField('[data-workflow-controls]', HTMLElement);
     const schemaChanged = controls.dataset.workflowSchema !== updated.dataset.workflowSchema;
     dialog.toggleAttribute('data-workflow-refresh-pending', schemaChanged && dirty);
     if (schemaChanged && dirty) {
@@ -114,18 +128,21 @@ const syncImageDialog = (dialog, next, dirty) => {
         return;
     }
     if (newer) {
-        dialog.dataset.imageDraftRevision = next.dataset.imageDraftRevision;
-        const prompt = dialog.querySelector('textarea');
-        const value = next.querySelector('textarea').value;
+        dialog.dataset.imageDraftRevision = String(incoming);
+        const prompt = currentField('textarea[name="prompt"]', HTMLTextAreaElement);
+        const value = nextField('textarea[name="prompt"]', HTMLTextAreaElement).value;
         if (prompt.value !== value) prompt.value = value;
     }
+    const select = currentField('select[name="workflow"]', HTMLSelectElement);
+    const choices = nextField('select[name="workflow"]', HTMLSelectElement);
     const choicesChanged = !select.isEqualNode(choices);
     if (newer || choicesChanged) {
         const selected = imageWorkflow(newer ? choices : select);
         if (choicesChanged) select.replaceChildren(...choices.options);
         restoreImageWorkflow(select, selected);
     }
-    syncMemoryActions(actions, next.querySelector('[data-memory-actions]'));
+    const addedActions = syncMemoryActions(actions, nextField('[data-memory-actions]', HTMLElement));
+    let galleryChanged = false;
     if (newer || schemaChanged) {
         prepareWorkflowControls(updated);
         controls.replaceWith(updated);
@@ -133,28 +150,37 @@ const syncImageDialog = (dialog, next, dirty) => {
         // Local saves only persist the active variant. Keep edits to its counterpart while updating the gallery.
         const source = controls.querySelector('select[name="source_id"]');
         const images = updated.querySelector('select[name="source_id"]');
-        if (source && images && !source.isEqualNode(images)) {
+        if (source instanceof HTMLSelectElement && images instanceof HTMLSelectElement && !source.isEqualNode(images)) {
+            galleryChanged = true;
             const selected = source.value;
             source.replaceChildren(...images.options);
             source.value = selected;
             if (source.selectedIndex < 0) source.value = '';
         }
     }
-    showWorkflowControls(dialog);
+    if (newer || schemaChanged || choicesChanged || galleryChanged || addedActions) showWorkflowControls(dialog);
 };
 
+/**
+ * @param {HTMLElement} current
+ * @param {HTMLElement} next
+ * @param {import('./composer.js').ComposerController} composer
+ * @param {boolean} imageDraftDirty
+ * @returns {boolean}
+ */
 const reconcileComposerMarkup = (current, next, composer, imageDraftDirty, retainedPath = COMPOSER_INPUT_PATH) => {
+    /** @type {[HTMLElement, HTMLElement][]} */
     const branches = [[current, next]];
     for (const selector of retainedPath) {
-        const [parent, nextParent] = branches.at(-1);
-        const child = parent.querySelector(`:scope > ${selector}`);
-        const nextChild = nextParent.querySelector(`:scope > ${selector}`);
-        if (!child || !nextChild) return false;
+        const child = current.querySelector(`:scope > ${selector}`);
+        const nextChild = next.querySelector(`:scope > ${selector}`);
+        if (!(child instanceof HTMLElement) || !(nextChild instanceof HTMLElement)) return false;
+        current = child;
+        next = nextChild;
         branches.push([child, nextChild]);
     }
     // Keep native input sessions connected: Android's IME and open file pickers depend on their DOM ancestry.
-    for (let index = 0; index < branches.length; index += 1) {
-        const [parent, nextParent] = branches[index];
+    for (const [index, [parent, nextParent]] of branches.entries()) {
         const saving = parent.dataset.chatMutationSaving === 'true';
         // The outer composer's attributes belong to viewport sizing and manual resizing.
         if (index > 0 || !parent.matches('.jouzetsu-composer')) syncElementAttributes(parent, nextParent);
@@ -162,14 +188,16 @@ const reconcileComposerMarkup = (current, next, composer, imageDraftDirty, retai
             parent.dataset.chatMutationSaving = 'true';
             parent.setAttribute('aria-busy', 'true');
         }
-        if (index === branches.length - 1) break;
-        const [kept, nextKept] = branches[index + 1];
+        const retained = branches[index + 1];
+        if (!retained) break;
+        const [kept, nextKept] = retained;
         let existing = parent.firstElementChild;
         for (const child of Array.from(nextParent.children)) {
             if (existing instanceof HTMLDialogElement && existing.hasAttribute('data-image-dialog')
-                && (existing.open || imageDraftDirty || existing.querySelector('form[data-live-saving]')
-                    || Number(existing.dataset.imageDraftRevision) > Number(child.dataset.imageDraftRevision))) {
-                const replacement = existing.id === child.id ? child : null;
+                && (existing.open || existing.inert || imageDraftDirty || existing.querySelector('form[data-live-saving]')
+                    || (child instanceof HTMLDialogElement
+                        && Number(existing.dataset.imageDraftRevision) > Number(child.dataset.imageDraftRevision)))) {
+                const replacement = child instanceof HTMLDialogElement && existing.id === child.id ? child : null;
                 syncImageDialog(existing, replacement, imageDraftDirty);
                 existing = existing.nextElementSibling;
                 if (replacement) continue;
@@ -185,8 +213,8 @@ const reconcileComposerMarkup = (current, next, composer, imageDraftDirty, retai
             else {
                 const following = existing.nextElementSibling;
                 if (!matchesComposerMarkup(existing, child)) {
-                    const retainedMenu = existing.matches('[data-composer-menu]')
-                        && child.matches('[data-composer-menu]')
+                    const retainedMenu = existing instanceof HTMLDetailsElement && existing.matches('[data-composer-menu]')
+                        && child instanceof HTMLDetailsElement && child.matches('[data-composer-menu]')
                         && reconcileComposerMarkup(existing, child, composer, imageDraftDirty, IMAGE_PICKER_PATH);
                     const retainedReasoning = existing.matches('[data-generation-reasoning]')
                         && child.matches('[data-generation-reasoning]')
@@ -205,26 +233,36 @@ const reconcileComposerMarkup = (current, next, composer, imageDraftDirty, retai
     return true;
 };
 
-const formKey = (form) => form.id || `${new URL(form.getAttribute('action') || location.href, location.origin).href}|${form.elements.namedItem('chat_id')?.value || ''}|${form.elements.namedItem('model_id')?.value || ''}`;
+/** @param {HTMLFormElement} form */
+const formKey = (form) => {
+    if (form.id) return form.id;
+    const action = new URL(form.getAttribute('action') || location.href, location.origin);
+    return `${action.href}|${formField(form, 'chat_id')?.value ?? ''}|${formField(form, 'model_id')?.value ?? ''}`;
+};
 
+/** @param {HTMLFormElement} form */
 const discardDependentEdits = (form) => {
     if (!form.dataset.liveDiscardEdits) return;
     const root = byId(form.dataset.liveDiscardEdits);
     if (root instanceof HTMLFormElement) delete root.dataset.localDirty;
-    root?.querySelectorAll('form[data-local-dirty]').forEach((discarded) => { delete discarded.dataset.localDirty; });
+    root?.querySelectorAll('form[data-local-dirty]').forEach(discarded => discarded.removeAttribute('data-local-dirty'));
 };
 
+/** @param {HTMLElement} current @param {HTMLElement} next */
 const reconcileSurface = (current, next) => {
     preservePasswordVisibility(current, next);
     const focus = current.contains(document.activeElement) ? document.activeElement : null;
-    const focusName = focus?.name;
-    const focusForm = focus?.form instanceof HTMLFormElement ? formKey(focus.form) : '';
-    const selection = typeof focus?.selectionStart === 'number' ? [focus.selectionStart, focus.selectionEnd] : null;
+    const focusName = focus?.getAttribute('name');
+    const focusForm = focusName && focus && 'form' in focus && focus.form instanceof HTMLFormElement
+        ? formKey(focus.form) : null;
+    const selection = textSelection(focus);
+    /** @type {[Element, Element][]} */
     const preserved = [];
     const localForms = current.querySelectorAll('form[data-local-dirty], form[data-live-saving="true"]:not([data-live-committed])');
     if (localForms.length) {
         const nextForms = new Map(Array.from(next.querySelectorAll('form'), form => [formKey(form), form]));
         for (const form of localForms) {
+            if (!(form instanceof HTMLFormElement)) continue;
             const target = nextForms.get(formKey(form));
             if (!target) {
                 if (form.hasAttribute('data-local-dirty') && !form.hasAttribute('data-live-context')) return false;
@@ -236,18 +274,20 @@ const reconcileSurface = (current, next) => {
     }
     for (const queue of current.querySelectorAll('[data-queue-url][open]')) {
         const target = next.querySelector(`#${CSS.escape(queue.id)}`);
-        if (target && target.dataset.liveContext === queue.dataset.liveContext) preserved.push([target, queue]);
+        if (target && target.getAttribute('data-live-context') === queue.getAttribute('data-live-context')) {
+            preserved.push([target, queue]);
+        }
     }
     preserved.forEach(([target, element]) => target.replaceWith(element));
     const restoreModelPickers = synchronizeModelPickers(current, next);
     current.replaceWith(next);
-    const restored = focus?.isConnected ? focus
-        : (focus?.id ? next.querySelector(`#${CSS.escape(focus.id)}`) : null)
-            || Array.from(next.querySelectorAll('form')).find((form) => formKey(form) === focusForm)?.elements.namedItem(focusName);
-    if (restored instanceof HTMLElement) {
-        restored.focus({preventScroll: true});
-        if (selection && typeof restored.setSelectionRange === 'function') restored.setSelectionRange(...selection);
+    let restored = focus?.isConnected ? focus : focus?.id ? next.querySelector(`#${CSS.escape(focus.id)}`) : null;
+    if (!restored && focusName && focusForm) {
+        const form = Array.from(next.querySelectorAll('form')).find(candidate => formKey(candidate) === focusForm);
+        const field = form?.elements.namedItem(focusName);
+        if (field instanceof HTMLElement) restored = field;
     }
+    if (restored instanceof HTMLElement) focusWithSelection(restored, selection);
     restoreModelPickers();
     return restored instanceof HTMLElement ? restored : true;
 };
@@ -262,11 +302,16 @@ export class ChatController {
     #images;
     #refreshTimer = 0;
     #refreshInFlight = false;
-    #scheduledRefreshKind = '';
-    #queuedRefreshKind = '';
+    /** @type {RefreshKind | null} */
+    #scheduledRefreshKind = null;
+    /** @type {RefreshKind | null} */
+    #queuedRefreshKind = null;
     #latestFullRefreshRequest = 0;
+    /** @type {Set<string>} */
     #panelRefreshesInFlight = new Set();
+    /** @type {Set<string>} */
     #queuedPanelRefreshes = new Set();
+    /** @type {Map<string, Submission>} */
     #submissions = new Map();
     /** @type {Promise<void> | null} */
     #settingsRefresh = null;
@@ -274,6 +319,17 @@ export class ChatController {
     #queuedSettingsRefresh = null;
     #settingsInvalidation = 0;
 
+    /**
+     * @param {{
+     *     composer: import('./composer.js').ComposerController,
+     *     messages: import('./messages.js').MessageController,
+     *     drafts: import('./drafts.js').DraftController,
+     *     imageDrafts: import('./drafts.js').DraftController,
+     *     notices: import('./notices.js').NoticeController,
+     *     panels: import('./panels.js').PanelController,
+     *     images: import('./images.js').ImageController,
+     * }} options
+     */
     constructor({ composer, messages, drafts, imageDrafts, notices, panels, images }) {
         this.#composer = composer;
         this.#messages = messages;
@@ -284,13 +340,16 @@ export class ChatController {
         this.#images = images;
     }
 
+    /** @param {HTMLElement} current @param {number} requestId */
     #handleDeletedChat(current, requestId) {
         if (!current.isConnected || requestId !== this.#latestFullRefreshRequest) return;
         const dialog = current.querySelector('[data-image-dialog][open]');
-        const form = imageForm(dialog);
-        if (form?.elements.namedItem('prompt')?.value) {
-            dialog.querySelector('[data-generate-image]').disabled = true;
-            dialog.querySelector('[data-memory-actions]').hidden = true;
+        const form = dialog instanceof HTMLDialogElement ? imageForm(dialog) : null;
+        const prompt = form?.elements.namedItem('prompt');
+        if (dialog && prompt instanceof HTMLTextAreaElement && prompt.value) {
+            const field = requiredElement(dialog);
+            field('[data-generate-image]', HTMLButtonElement).disabled = true;
+            field('[data-memory-actions]', HTMLElement).hidden = true;
             this.#notices.announceForForm(form, 'This chat was deleted. Copy your image prompt before leaving.', true);
         } else if (this.#drafts.isDirty || current.querySelector('[data-composer-mode=edit]')) {
             this.#notices.announce('This chat was deleted. Copy your local text before leaving.', true);
@@ -334,6 +393,7 @@ export class ChatController {
         }
     }
 
+    /** @param {string} name */
     async replacePanelFragment(name) {
         if (this.#panelRefreshesInFlight.has(name)) {
             this.#queuedPanelRefreshes.add(name);
@@ -367,10 +427,13 @@ export class ChatController {
         return Promise.all([this.replacePanelFragment('navigation'), this.replacePanelFragment('settings')]);
     }
 
-    /** @param {boolean} invalidatePending Whether older snapshots predate a configuration change. */
+    /**
+     * @param {boolean} invalidatePending Whether older snapshots predate a configuration change.
+     * @returns {Promise<void>}
+     */
     refreshSettings(invalidatePending = false) {
         const current = document.querySelector('[data-utility-page]');
-        if (!(current instanceof HTMLElement)) return Promise.resolve();
+        if (!(current instanceof HTMLElement) || !current.dataset.utilityPage) return Promise.resolve();
         if (invalidatePending) this.#settingsInvalidation += 1;
         if (this.#settingsRefresh) {
             // Await the requested snapshot without waiting indefinitely for later progress events.
@@ -389,11 +452,12 @@ export class ChatController {
         return byId('backends-settings') ? this.refreshSettings(invalidatePending) : Promise.resolve();
     }
 
+    /** @param {string} id @param {string} fragment */
     async #refreshSettings(id, fragment) {
         let current = byId(id);
         if (!(current instanceof HTMLElement)) return;
         const invalidation = this.#settingsInvalidation;
-        const tab = current.querySelector('[role="tab"][aria-selected="true"]')?.dataset.tabName || '';
+        const tab = current.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute('data-tab-name') ?? '';
         try {
             const response = await fetch(`/fragments/${fragment}?tab=${encodeURIComponent(tab)}`, {
                 headers: {'HX-Request': 'true'}, cache: 'no-store',
@@ -407,11 +471,15 @@ export class ChatController {
             const selectedTabs = Array.from(current.querySelectorAll('[role="tab"][aria-selected="true"]'), tab => tab.id);
             const openChildren = Array.from(current.querySelectorAll('dialog[open]'), (dialog) => dialog.id);
             const scrollable = current.querySelectorAll('dialog, [data-tab-list], .jouzetsu-log-output, .jouzetsu-queue-jobs');
-            const scrollPositions = new Map([byId('utility-main'), current, ...scrollable].filter(element => element?.id).map(
-                (element) => [element.id, [element.scrollLeft, element.scrollTop]],
-            ));
+            /** @type {Map<string, [number, number]>} */
+            const scrollPositions = new Map();
+            for (const element of [byId('utility-main'), current, ...scrollable]) {
+                if (element?.id) scrollPositions.set(element.id, [element.scrollLeft, element.scrollTop]);
+            }
+            /** @param {HTMLDetailsElement} details @param {number} index */
             const detailKey = (details, index) => details.id || details.dataset.testid || String(index);
-            const expanded = new Map(Array.from(current.querySelectorAll('details')).map((details, index) => [detailKey(details, index), details.open]));
+            const expanded = new Map(Array.from(current.querySelectorAll('details'),
+                (details, index) => [detailKey(details, index), details.open]));
             next.querySelectorAll('dialog').forEach((dialog) => dialog.removeAttribute('open'));
             next.querySelectorAll('details').forEach((details, index) => { details.open = expanded.get(detailKey(details, index)) || false; });
             this.#notices.preserveSurfaceFeedback(current, next);
@@ -442,6 +510,7 @@ export class ChatController {
         } catch { /* Reconnection will refresh settings from the shared configuration. */ }
     }
 
+    /** @param {HTMLFormElement} form @param {HTMLElement | null} [submitter] */
     async submitMutation(form, submitter = null) {
         const sendOnly = form.dataset.sendOnly === 'true';
         delete form.dataset.sendOnly;
@@ -460,6 +529,7 @@ export class ChatController {
         const dialog = form.closest('dialog');
         let closed = false;
         const onClose = () => { closed = true; };
+        /** @param {string} message */
         const reportError = (message) => {
             if (closed) this.#notices.announce(message, true);
             else this.#notices.announceForForm(form, message, true);
@@ -470,10 +540,10 @@ export class ChatController {
         form.setAttribute('aria-busy', 'true');
         try {
             const leavesChat = action === '/chats/new' || action.endsWith('/fork');
-            if ((generateImage || leavesChat) && !await this.#imageDrafts.preserve()) return;
+            if ((generateImage || leavesChat) && !await this.#imageDrafts.flush()) return;
             if (flushDraft && this.#images.isUploading && !await this.#images.flush()) return;
-            const previousSubmission = action === '/chat/send'
-                ? this.#submission(submissionKey(submitted.get('chat_id'))) : null;
+            const key = action === '/chat/send' ? submissionKey(submittedValue(submitted, 'chat_id')) : null;
+            const previousSubmission = key ? this.#submission(key) : null;
             const retry = previousSubmission
                 && previousSubmission.content === submitted.get('content')
                 && previousSubmission.images === submitted.get('images');
@@ -485,12 +555,13 @@ export class ChatController {
             const body = generateImage ? submitted : liveFormBody(form, submitter);
             if (action === '/chat/send' || action === '/messages/edit') body.set('content', submitted.get('content') || '');
             body.set('revision', submitted.get('revision') || '');
-            if (action === '/chat/send') {
-                const key = submissionKey(body.get('chat_id'));
-                const content = body.get('content');
-                const images = body.get('images');
+            if (key) {
+                const content = submittedValue(body, 'content');
+                const images = submittedValue(body, 'images');
                 let attempt = this.#submission(key);
-                if (!attempt || attempt.content !== content || attempt.images !== images) attempt = {id: randomIdentifier(), content, images};
+                if (!attempt || attempt.content !== content || attempt.images !== images) {
+                    attempt = { id: randomIdentifier(), content, images };
+                }
                 this.#submissions.set(key, attempt);
                 try { sessionStorage.setItem(key, JSON.stringify(attempt)); } catch { /* The in-memory attempt still protects retries. */ }
                 body.set('submission_id', attempt.id);
@@ -504,7 +575,7 @@ export class ChatController {
                     cache: 'no-store',
                 });
                 if (response.ok && response.headers.get('X-Jouzetsu-Draft-Cleared') === 'true') {
-                    this.#drafts.savedRevision(body.get('chat_id'), Number(response.headers.get('X-Jouzetsu-Draft-Revision')));
+                    this.#drafts.savedRevision(submittedValue(body, 'chat_id'), Number(response.headers.get('X-Jouzetsu-Draft-Revision')));
                 }
                 return response;
             };
@@ -524,8 +595,7 @@ export class ChatController {
                 return;
             }
             if (action === '/messages/edit' && sourcePath === window.location.pathname) this.#exitEditMode();
-            if (action === '/chat/send') {
-                const key = submissionKey(body.get('chat_id'));
+            if (key) {
                 if (this.#submissions.get(key)?.id === body.get('submission_id')) {
                     this.#submissions.delete(key);
                     try { sessionStorage.removeItem(key); } catch { /* Browser storage is optional. */ }
@@ -534,7 +604,8 @@ export class ChatController {
                 if (input instanceof HTMLTextAreaElement && input.value === body.get('content')) { input.value = ''; this.#drafts.markClean(); }
             }
             if (action === '/messages/edit' && sourcePath === window.location.pathname) this.#drafts.markClean();
-            if (sourcePath === window.location.pathname && resultUrl.pathname !== sourcePath && (resultUrl.pathname === '/chats' || /^\/chats\/[A-Za-z0-9]+$/.test(resultUrl.pathname))) {
+            if (sourcePath === window.location.pathname && resultUrl.pathname !== sourcePath
+                && (resultUrl.pathname === '/chats' || chatIdFromPath(resultUrl.pathname))) {
                 window.location.assign(resultUrl.href);
                 return;
             }
@@ -557,6 +628,7 @@ export class ChatController {
         }
     }
 
+    /** @param {HTMLFormElement} form @param {HTMLButtonElement | null} [submitter] */
     async submitLiveForm(form, submitter = null) {
         const action = submitter?.hasAttribute('formaction') ? submitter.formAction : form.action;
         if (form.dataset.liveSaving === 'true') {
@@ -566,7 +638,7 @@ export class ChatController {
             return;
         }
         addCsrfToken(form);
-        const backendFingerprint = form.elements.namedItem('backend_fingerprint')?.value;
+        const backendFingerprint = formField(form, 'backend_fingerprint')?.value;
         form.dataset.liveSaving = 'true';
         form.dataset.liveAction = action;
         form.setAttribute('aria-busy', 'true');
@@ -609,13 +681,15 @@ export class ChatController {
                 // Other backend forms may still contain defaults superseded by this action.
                 // Model editors write independent fields and can safely keep their edits.
                 document.querySelectorAll('input[name="backend_fingerprint"]').forEach((input) => {
+                    if (!(input instanceof HTMLInputElement)) return;
                     if (input.value === backendFingerprint && (input.form === form || input.form?.hasAttribute('data-backend-model-settings'))) {
                         input.value = acknowledgedBackend;
                         input.defaultValue = acknowledgedBackend;
                     }
                 });
             }
-            if (revision && form.elements.namedItem('revision')) form.elements.namedItem('revision').value = revision;
+            const revisionField = formField(form, 'revision');
+            if (revision && revisionField) revisionField.value = revision;
             discardDependentEdits(form);
             if (!resubmit) delete form.dataset.localDirty;
             // Refresh accepted values while keeping duplicate submissions blocked.
@@ -641,30 +715,38 @@ export class ChatController {
             const pendingAction = form.dataset.livePendingAction;
             delete form.dataset.livePendingAction;
             if (accepted && pendingAction) {
-                const current = Array.from(document.forms).find((candidate) => formKey(candidate) === formKey(form));
-                const pendingButton = Array.from(current?.querySelectorAll('button[formaction]') || []).find(
-                    (button) => button.formAction === pendingAction,
-                );
-                if (pendingButton && !pendingButton.disabled) current.requestSubmit(pendingButton);
+                const key = formKey(form);
+                const current = Array.from(document.forms).find(candidate => formKey(candidate) === key);
+                if (current) {
+                    for (const button of current.querySelectorAll('button[formaction]')) {
+                        if (!(button instanceof HTMLButtonElement) || button.formAction !== pendingAction) continue;
+                        if (!button.disabled) current.requestSubmit(button);
+                        break;
+                    }
+                }
             } else if (resubmit && form.isConnected && form.querySelector('[data-live-autosave]')) form.requestSubmit();
         }
     }
 
+    /** @param {string} key @returns {Submission | null} */
     #submission(key) {
         const current = this.#submissions.get(key);
         if (current) return current;
         try {
-            const attempt = JSON.parse(sessionStorage.getItem(key));
-            return attempt && typeof attempt.id === 'string'
-                && typeof attempt.content === 'string' && typeof attempt.images === 'string'
-                ? attempt : null;
-        }
-        catch { return null; }
+            const saved = sessionStorage.getItem(key);
+            if (!saved) return null;
+            /** @type {unknown} */
+            const attempt = JSON.parse(saved);
+            if (!isJsonObject(attempt) || typeof attempt.id !== 'string'
+                || typeof attempt.content !== 'string' || typeof attempt.images !== 'string') return null;
+            return { id: attempt.id, content: attempt.content, images: attempt.images };
+        } catch { return null; }
     }
 
+    /** @param {string} href */
     async navigate(href) {
         const url = new URL(href, window.location.origin);
-        if (url.origin !== window.location.origin || !(url.pathname === '/' || /^\/chats\/[A-Za-z0-9]+$/.test(url.pathname))) return;
+        if (url.origin !== window.location.origin || (url.pathname !== '/' && !chatIdFromPath(url.pathname))) return;
         if (!await this.#preserveChatChanges()) return;
         if (url.pathname === '/' && this.#images.hasFailedAttachments) {
             this.#panels.close({ refresh: false });
@@ -691,7 +773,7 @@ export class ChatController {
             this.#panels.synchronizeUtilityTabUrl();
             return;
         }
-        if (!/^\/chats\/[A-Za-z0-9]+$/.test(window.location.pathname)) return;
+        if (!chatIdFromPath()) return;
         if (!await this.#preserveChatChanges()) {
             const id = byId('chat-fragment')?.dataset.chatId;
             if (id) history.replaceState({}, '', `/chats/${id}`);
@@ -704,12 +786,13 @@ export class ChatController {
         // Edits and attachments can arrive while an earlier save is awaiting acknowledgment.
         do {
             if (this.#images.isUploading && !await this.#images.flush()) return false;
-            if (!await this.#drafts.preserve()) return false;
-            if (!await this.#imageDrafts.preserve()) return false;
+            if (!await this.#drafts.flush()) return false;
+            if (!await this.#imageDrafts.flush()) return false;
         } while (this.#images.isUploading || this.#drafts.isDirty || this.#imageDrafts.isDirty);
         return true;
     }
 
+    /** @param {RefreshKind} kind */
     scheduleRefresh(kind) {
         if (this.#refreshInFlight) {
             this.#queuedRefreshKind = this.#preferredRefresh(this.#queuedRefreshKind, kind);
@@ -720,8 +803,8 @@ export class ChatController {
         this.#refreshTimer = window.setTimeout(() => {
             this.#refreshTimer = 0;
             const scheduledKind = this.#scheduledRefreshKind;
-            this.#scheduledRefreshKind = '';
-            void this.#refresh(scheduledKind);
+            this.#scheduledRefreshKind = null;
+            if (scheduledKind) void this.#refresh(scheduledKind);
         }, STREAM_REFRESH_DELAY_MS);
     }
 
@@ -737,6 +820,7 @@ export class ChatController {
         this.scheduleRefresh(COMPOSER_REFRESH);
     }
 
+    /** @param {HTMLElement} current @param {HTMLElement} next */
     #reconcileFragment(current, next) {
         const currentTopbar = current.querySelector(':scope > .jouzetsu-topbar');
         const nextTopbar = next.querySelector(':scope > .jouzetsu-topbar');
@@ -758,73 +842,77 @@ export class ChatController {
             return;
         }
         const sameChat = current.dataset.chatId === next.dataset.chatId;
+        // A save can finish while a transcript is in flight. Only its composer needs a fresh copy.
+        const staleComposer = sameChat && hasOlderDraft(current, next);
+        if (staleComposer) next.dataset.draftRevision = current.dataset.draftRevision;
         if (!sameChat) this.#messages.saveScrollForNavigation();
         const anchor = sameChat ? this.#messages.captureStreamingMessageAnchor() : null;
         syncElementAttributes(current, next);
         if (currentTopbar.outerHTML !== nextTopbar.outerHTML) {
-            const focusedPanel = currentTopbar.contains(document.activeElement) ? document.activeElement.dataset.panelOpen : '';
+            const focus = document.activeElement;
+            const focusedPanel = focus && currentTopbar.contains(focus) && focus.getAttribute('data-panel-open');
             currentTopbar.replaceWith(nextTopbar);
-            if (focusedPanel) nextTopbar.querySelector(`[data-panel-open="${CSS.escape(focusedPanel)}"]`)?.focus({ preventScroll: true });
+            if (focusedPanel) {
+                const opener = nextTopbar.querySelector(`[data-panel-open="${CSS.escape(focusedPanel)}"]`);
+                if (opener instanceof HTMLElement) opener.focus({ preventScroll: true });
+            }
         }
         this.#reconcileMessageList(currentList, nextList, sameChat);
-        this.#reconcileComposer(currentComposer, nextComposer, next.dataset.draftRevision);
+        if (staleComposer) this.scheduleComposerRefresh();
+        else this.#reconcileComposer(currentComposer, nextComposer, next.dataset.draftRevision);
         if (sameChat) this.#messages.reconcileScroll(anchor);
         else this.#messages.restoreScrollAfterNavigation();
     }
 
+    /** @param {HTMLElement} currentComposer @param {HTMLElement} nextComposer @param {string | undefined} draftRevision */
     #reconcileComposer(currentComposer, nextComposer, draftRevision) {
-        const currentForm = currentComposer.querySelector('.jouzetsu-composer-form');
-        const nextForm = nextComposer.querySelector('.jouzetsu-composer-form');
-        const currentChatId = currentForm instanceof HTMLFormElement ? currentForm.dataset.chatId || '' : '';
-        const nextChatId = nextForm instanceof HTMLFormElement ? nextForm.dataset.chatId || '' : '';
+        const currentForm = requiredElement(currentComposer)('.jouzetsu-composer-form', HTMLFormElement);
+        const nextForm = requiredElement(nextComposer)('.jouzetsu-composer-form', HTMLFormElement);
+        const currentChatId = currentForm.dataset.chatId ?? '';
+        const nextChatId = nextForm.dataset.chatId ?? '';
         const sameChat = Boolean(currentChatId && currentChatId === nextChatId);
         if (sameChat) {
             const refresh = () => this.scheduleComposerRefresh();
             this.#drafts.observeRevision(nextChatId, Number(draftRevision), refresh);
             const imageDialog = nextComposer.querySelector('[data-image-dialog]');
-            if (imageDialog) this.#imageDrafts.observeRevision(nextChatId, Number(imageDialog.dataset.imageDraftRevision), refresh);
+            if (imageDialog instanceof HTMLDialogElement) {
+                this.#imageDrafts.observeRevision(nextChatId, Number(imageDialog.dataset.imageDraftRevision), refresh);
+            }
         }
-        const sameComposerMode = (
-            currentForm instanceof HTMLFormElement
-            && nextForm instanceof HTMLFormElement
-            && currentForm.dataset.composerMode === nextForm.dataset.composerMode
-        );
+        const currentMode = currentForm.dataset.composerMode;
+        const nextMode = nextForm.dataset.composerMode;
+        const sameComposerMode = currentMode === nextMode;
         if (sameChat && sameComposerMode) {
             currentComposer.querySelectorAll(COMPOSER_MENU_SELECTOR).forEach((menu) => {
+                if (!(menu instanceof HTMLDetailsElement)) return;
                 const kind = menu.dataset.composerSubmenu;
                 const selector = kind ? `[data-composer-submenu="${CSS.escape(kind)}"]` : '[data-composer-menu]';
                 const nextMenu = nextComposer.querySelector(selector);
-                if (menu instanceof HTMLDetailsElement && nextMenu instanceof HTMLDetailsElement) nextMenu.open = menu.open;
+                if (nextMenu instanceof HTMLDetailsElement) nextMenu.open = menu.open;
             });
         }
         const missingEditedMessage = sameChat
-            && currentForm?.dataset.composerMode === 'edit'
-            && nextForm?.dataset.composerMode !== 'edit'
-            && new URL(location.href).searchParams.get('edit') === currentForm.elements.namedItem('message_id')?.value;
-        const enteringEditMode = (
-            currentForm instanceof HTMLFormElement
-            && nextForm instanceof HTMLFormElement
-            && currentForm.dataset.composerMode === 'compose'
-            && nextForm.dataset.composerMode === 'edit'
-        );
+            && currentMode === 'edit' && nextMode !== 'edit'
+            && new URL(location.href).searchParams.get('edit') === formField(currentForm, 'message_id')?.value;
+        const enteringEditMode = currentMode === 'compose' && nextMode === 'edit';
         const preserveComposerDraft = sameChat && (sameComposerMode || missingEditedMessage) && (
             this.#drafts.isDirty || this.#submissions.has(submissionKey(currentChatId))
-            || currentForm?.dataset.composerMode === 'edit'
+            || currentMode === 'edit'
         );
-        const currentInput = currentForm?.querySelector('.jouzetsu-message-input');
+        const currentInput = currentForm.querySelector('.jouzetsu-message-input');
         const liveDraft = preserveComposerDraft && currentInput instanceof HTMLTextAreaElement ? {
             chatId: currentChatId, value: currentInput.value,
-            revision: Number(currentForm.elements.namedItem('draft_revision')?.value || '0'),
-            images: currentForm.elements.namedItem('images')?.value,
-            hasImages: currentForm.dataset.hasImages,
+            revision: Number(formField(currentForm, 'draft_revision')?.value ?? '0'),
+            images: formField(currentForm, 'images')?.value,
+            hasImages: currentForm.dataset.hasImages === 'true',
         } : null;
         const preserveImages = liveDraft && Number(draftRevision) > liveDraft.revision;
         const imageUpload = preserveImages ? currentComposer.querySelector('[data-image-upload-form]') : null;
-        const editRevision = currentForm?.dataset.composerMode === 'edit' ? currentForm.elements.namedItem('revision')?.value : null;
+        const editRevision = currentMode === 'edit' ? formField(currentForm, 'revision')?.value : undefined;
         const selection = sameChat && sameComposerMode ? this.#composer.focusedSelection() : null;
         let renderedComposer = currentComposer;
-        if (!missingEditedMessage && !matchesComposerMarkup(currentComposer, nextComposer)) {
-            const nextInput = nextForm?.querySelector('.jouzetsu-message-input');
+        if (!missingEditedMessage) {
+            const nextInput = nextForm.querySelector('.jouzetsu-message-input');
             if (sameChat && sameComposerMode
                 && currentInput instanceof HTMLTextAreaElement && nextInput instanceof HTMLTextAreaElement
                 && reconcileComposerMarkup(currentComposer, nextComposer, this.#composer, this.#imageDrafts.isDirty)) {
@@ -834,51 +922,57 @@ export class ChatController {
                 renderedComposer = nextComposer;
             }
         }
-        const renderedForm = renderedComposer.querySelector('.jouzetsu-composer-form');
-        const renderedInput = renderedForm?.querySelector('.jouzetsu-message-input');
+        const renderedForm = renderedComposer === currentComposer ? currentForm : nextForm;
+        const renderedInput = renderedForm.querySelector('.jouzetsu-message-input');
         if (
             liveDraft
-            && renderedForm instanceof HTMLFormElement
             && renderedInput instanceof HTMLTextAreaElement
             && renderedForm.dataset.chatId === liveDraft.chatId
             && renderedInput.value !== liveDraft.value
         ) renderedInput.value = liveDraft.value;
-        if (editRevision !== null && renderedForm instanceof HTMLFormElement && sameComposerMode) renderedForm.elements.namedItem('revision').value = editRevision;
+        if (editRevision !== undefined && sameComposerMode) {
+            requiredElement(renderedForm)('input[name="revision"]', HTMLInputElement).value = editRevision;
+        }
         if (enteringEditMode) this.#composer.focusInput(renderedInput);
         else if (
-            renderedForm instanceof HTMLFormElement
-            && renderedInput instanceof HTMLTextAreaElement
+            renderedInput instanceof HTMLTextAreaElement
             && renderedForm.dataset.chatId === currentChatId
-        ) this.#composer.restoreSelection(renderedInput, selection);
-        if (liveDraft && renderedForm instanceof HTMLFormElement) {
+            && selection
+        ) focusWithSelection(renderedInput, selection);
+        if (liveDraft) {
             const revision = renderedForm.elements.namedItem('draft_revision');
             if (revision instanceof HTMLInputElement) revision.value = String(liveDraft.revision);
             if (preserveImages) {
                 const images = renderedForm.elements.namedItem('images');
-                if (images instanceof HTMLInputElement) images.value = liveDraft.images;
-                renderedForm.dataset.hasImages = liveDraft.hasImages;
-                if (renderedInput instanceof HTMLTextAreaElement) renderedInput.required = liveDraft.hasImages !== 'true';
+                if (images instanceof HTMLInputElement && liveDraft.images !== undefined) images.value = liveDraft.images;
+                renderedForm.dataset.hasImages = String(liveDraft.hasImages);
+                if (renderedInput instanceof HTMLTextAreaElement) renderedInput.required = !liveDraft.hasImages;
                 const nextUpload = renderedComposer.querySelector('[data-image-upload-form]');
                 if (imageUpload && nextUpload) nextUpload.replaceWith(imageUpload);
             }
         }
         if (missingEditedMessage) this.#notices.announce('This message was deleted. Your local edit is preserved; copy it before cancelling.', true);
         this.#composer.reconcileViewport();
-        this.#composer.restoreHeight();
-        this.#composer.autoSizeInput(renderedInput);
         this.#composer.syncPrimary();
         synchronizeMemoryActions();
         this.#composer.syncStatusElapsedTimer();
     }
 
+    /** @param {HTMLElement} current @param {HTMLElement} next @param {boolean} sameChat */
     #reconcileMessageList(current, next, sameChat) {
         const animateRemovals = sameChat && !next.querySelector('.is-streaming');
         syncElementAttributes(current, next);
         const nextChildren = Array.from(next.children);
-        const currentById = new Map(messageChildren(current).map((message) => [message.dataset.messageId, message]));
-        const nextIds = new Set(nextChildren.map((message) => message.dataset.messageId));
-        for (const message of currentById.values()) {
-            if (nextIds.has(message.dataset.messageId)) continue;
+        /** @type {Map<string, HTMLElement>} */
+        const currentById = new Map();
+        for (const message of current.children) {
+            if (message instanceof HTMLElement && message.dataset.messageId && !message.classList.contains('is-removing')) {
+                currentById.set(message.dataset.messageId, message);
+            }
+        }
+        const nextIds = new Set(nextChildren.map(message => message.getAttribute('data-message-id')));
+        for (const [id, message] of currentById) {
+            if (nextIds.has(id)) continue;
             if (
                 animateRemovals
                 && message.matches('.is-user, .is-assistant')
@@ -888,7 +982,7 @@ export class ChatController {
         }
         let insertionPoint = skipRemovingMessages(current.firstElementChild);
         for (const nextChild of nextChildren) {
-            const existing = currentById.get(nextChild.dataset.messageId);
+            const existing = currentById.get(nextChild.getAttribute('data-message-id') ?? '');
             let message = nextChild;
             if (existing) {
                 // A new revision alone should not replace a message or reload its images.
@@ -929,7 +1023,7 @@ export class ChatController {
                 this.scheduleFullRefresh();
                 return;
             }
-            if (Number(next.dataset.draftRevision) < Number(current.dataset.draftRevision)) return;
+            if (hasOlderDraft(current, next)) return;
             const composer = current.querySelector(':scope > .jouzetsu-composer');
             const nextComposer = next.querySelector(':scope > .jouzetsu-composer');
             if (!(composer instanceof HTMLElement) || !(nextComposer instanceof HTMLElement)) return;
@@ -995,6 +1089,7 @@ export class ChatController {
         }
     }
 
+    /** @param {RefreshKind} kind */
     async #refresh(kind) {
         if (this.#refreshInFlight) {
             this.#queuedRefreshKind = this.#preferredRefresh(this.#queuedRefreshKind, kind);
@@ -1006,24 +1101,27 @@ export class ChatController {
             else if (kind === COMPOSER_REFRESH) {
                 await this.replaceComposerFragment();
                 // A draft event can coalesce with tokens; update both without a transcript render.
-                if (document.querySelector('.jouzetsu-composer-form')?.dataset.composerGenerating === 'true') await this.#replaceLiveFragment();
+                if (document.querySelector('.jouzetsu-composer-form[data-composer-generating="true"]')) {
+                    await this.#replaceLiveFragment();
+                }
             }
             else await this.#replaceLiveFragment();
         } finally {
             this.#refreshInFlight = false;
-            if (!this.#queuedRefreshKind) return;
             const queuedKind = this.#queuedRefreshKind;
-            this.#queuedRefreshKind = '';
-            this.scheduleRefresh(queuedKind);
+            this.#queuedRefreshKind = null;
+            if (queuedKind) this.scheduleRefresh(queuedKind);
         }
     }
 
+    /** @param {RefreshKind | null} currentKind @param {RefreshKind} nextKind @returns {RefreshKind} */
     #preferredRefresh(currentKind, nextKind) {
         if (currentKind === FULL_REFRESH || nextKind === FULL_REFRESH) return FULL_REFRESH;
         if (currentKind === COMPOSER_REFRESH || nextKind === COMPOSER_REFRESH) return COMPOSER_REFRESH;
         return LIVE_REFRESH;
     }
 
+    /** @param {URL} url @param {boolean} replace */
     #setHistoryUrl(url, replace) {
         const destination = `${url.pathname}${url.search}${url.hash}`;
         if (replace) window.history.replaceState({}, '', destination);

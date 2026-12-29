@@ -10,15 +10,19 @@ const dialogBackdropAt = (event) => {
 };
 
 export class PanelController {
+    /** @type {HTMLElement | null} */
     #opener = null;
+    /** @type {(name: string) => void} */
     #refreshPanel = () => {};
     /** @type {{dialog: HTMLDialogElement, pointerId: number} | null} */
     #backdropPress = null;
 
+    /** @param {(name: string) => void} refreshPanel */
     setRefreshPanel(refreshPanel) {
         this.#refreshPanel = refreshPanel;
     }
 
+    /** @param {string} name @param {Element} opener */
     open(name, opener) {
         const panel = byId(`${name}-panel`);
         if (!(panel instanceof HTMLElement)) return;
@@ -39,6 +43,7 @@ export class PanelController {
     }
 
     close({ restoreFocus = true, refresh = true } = {}) {
+        /** @type {string[]} */
         const closedNames = [];
         this.#setChatAccessibility(false);
         if (restoreFocus && this.#opener instanceof HTMLElement) this.#opener.focus({ preventScroll: true });
@@ -62,8 +67,9 @@ export class PanelController {
         window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
     }
 
+    /** @param {HTMLElement | null} dialog */
     closeDialog(dialog) {
-        if (dialog?.open) dialog.close();
+        if (dialog instanceof HTMLDialogElement && dialog.open) dialog.close();
         else this.removeTransientParameters();
     }
 
@@ -88,6 +94,7 @@ export class PanelController {
         if (dialogBackdropAt(event) === press.dialog) press.dialog.close();
     }
 
+    /** @param {Element} tab */
     activateTab(tab, focus = false, updateHistory = true) {
         if (!(tab instanceof HTMLButtonElement)) return;
         const tabList = tab.closest('[data-tab-list]');
@@ -110,6 +117,7 @@ export class PanelController {
         if (tab instanceof HTMLButtonElement) this.#updateUtilityTabUrl(tab, true);
     }
 
+    /** @param {HTMLButtonElement} tab @param {boolean} replace */
     #updateUtilityTabUrl(tab, replace) {
         if (!tab.dataset.tabName || !tab.closest('[data-utility-page]')) return;
         const url = new URL(location.href);
@@ -121,6 +129,7 @@ export class PanelController {
         else history.pushState({}, '', href);
     }
 
+    /** @param {KeyboardEvent} event */
     handleTabKeyDown(event) {
         const tab = event.target instanceof Element ? event.target.closest('[data-tab-target]') : null;
         if (!(tab instanceof HTMLButtonElement)) return false;
@@ -135,16 +144,20 @@ export class PanelController {
         else if (event.key === 'Home') nextIndex = 0;
         else if (event.key === 'End') nextIndex = tabs.length - 1;
         else return false;
+        const next = tabs[nextIndex];
+        if (!next) return false;
         event.preventDefault();
-        this.activateTab(tabs[nextIndex], true);
+        this.activateTab(next, true);
         return true;
     }
 
+    /** @param {HTMLElement} panel @param {boolean} isOpen */
     #setPanelAccessibility(panel, isOpen) {
         panel.toggleAttribute('inert', !isOpen);
         panel.setAttribute('aria-hidden', String(!isOpen));
     }
 
+    /** @param {boolean} isHidden */
     #setChatAccessibility(isHidden) {
         const chat = byId('chat-fragment');
         if (!(chat instanceof HTMLElement)) return;
@@ -152,9 +165,13 @@ export class PanelController {
         chat.setAttribute('aria-hidden', String(isHidden));
     }
 
+    /** @param {HTMLElement} tabList */
     #tabButtons(tabList) {
-        return Array.from(tabList.children).filter(
-            (child) => child instanceof HTMLButtonElement && child.dataset.tabTarget,
-        );
+        /** @type {HTMLButtonElement[]} */
+        const tabs = [];
+        for (const child of tabList.children) {
+            if (child instanceof HTMLButtonElement && child.dataset.tabTarget) tabs.push(child);
+        }
+        return tabs;
     }
 }

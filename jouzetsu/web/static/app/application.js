@@ -12,7 +12,10 @@ import { DraftController } from './drafts.js';
 import { byId, localizeMessageUpdatedTimes, rememberChat } from './dom.js';
 import { addCsrfToken, randomIdentifier, togglePasswordVisibility } from './forms.js';
 import { ImageController } from './images.js';
-import { createImageDrafts, handleWorkflowInput, prepareWorkflowControls, showWorkflowControls, uploadSource } from './workflows.js';
+import { isJsonObject, isNonNegativeInteger } from './json.js';
+import {
+    ImageDraftController, handleWorkflowInput, prepareWorkflowControls, showWorkflowControls, updateSettingSummary,
+} from './workflows.js';
 import { MessageController } from './messages.js';
 import { ModelPickerController } from './model-picker.js';
 import { NoticeController, RETRY_DRAFT_NOTICE_ACTION, RETRY_IMAGE_DRAFT_NOTICE_ACTION } from './notices.js';
@@ -54,6 +57,7 @@ const bootstrapDeviceCookie = () => {
     }
 };
 
+/** @param {Element | null} composer @param {PointerEvent} event @param {ComposerController} controller */
 const installComposerResize = (composer, event, controller) => {
     if (!(composer instanceof HTMLElement)) return;
     const handle = event.target instanceof Element ? event.target.closest('.jouzetsu-composer-resize-handle') : null;
@@ -61,9 +65,11 @@ const installComposerResize = (composer, event, controller) => {
     const pointerId = event.pointerId;
     const startY = event.clientY;
     const startHeight = composer.getBoundingClientRect().height;
+    /** @param {PointerEvent} moveEvent */
     const move = (moveEvent) => {
         if (moveEvent.pointerId === pointerId) controller.setHeight(composer, startHeight + startY - moveEvent.clientY);
     };
+    /** @param {PointerEvent} finishEvent */
     const finish = (finishEvent) => {
         if (finishEvent.pointerId !== pointerId) return;
         handle.removeEventListener('pointermove', move);
@@ -78,10 +84,10 @@ const installComposerResize = (composer, event, controller) => {
     handle.addEventListener('pointercancel', finish);
 };
 
-const colourOverrideContainer = (target) => (
-    target instanceof Element ? target.closest('[data-colour-override]') : null
-);
+/** @param {HTMLInputElement} target */
+const colourOverrideContainer = target => target.closest('[data-colour-override]');
 
+/** @param {Element | null} container */
 const synchronizeColourOverride = (container) => {
     if (!(container instanceof HTMLElement)) return;
     const automatic = container.querySelector('[data-colour-override-automatic]');
@@ -89,6 +95,7 @@ const synchronizeColourOverride = (container) => {
     container.classList.toggle('is-automatic', automatic.checked);
 };
 
+/** @param {HTMLInputElement} picker */
 const activateColourOverride = (picker) => {
     const container = colourOverrideContainer(picker);
     if (!(container instanceof HTMLElement)) return;
@@ -99,17 +106,18 @@ const activateColourOverride = (picker) => {
 
 export const startApplication = () => {
     const notices = new NoticeController();
+    /** @type {ComposerController} */
     const composer = new ComposerController({ isUploadingImages: () => images.isUploading });
     const characters = new CharacterEditorController();
     const messages = new MessageController();
     const drafts = new DraftController(currentComposerDraft, notices.announce.bind(notices));
-    const imageDrafts = createImageDrafts(notices, () => chat.scheduleComposerRefresh());
+    const imageDrafts = new ImageDraftController(notices, () => chat.scheduleComposerRefresh());
     const deviceActivity = new DeviceActivityController();
     const panels = new PanelController();
     const modelPickers = new ModelPickerController();
     const images = new ImageController({
         announce: notices.announce.bind(notices), syncPrimary: composer.syncPrimary.bind(composer), drafts,
-        uploadSource: (dialog, file) => uploadSource(dialog, file, imageDrafts, notices),
+        uploadSource: imageDrafts.uploadSource.bind(imageDrafts),
     });
     const chat = new ChatController({ composer, messages, drafts, imageDrafts, notices, panels, images });
     rememberChat();
@@ -147,7 +155,7 @@ export const startApplication = () => {
             event.preventDefault();
             return;
         }
-        const noticeAction = target.closest('[data-notice-action]')?.dataset.noticeAction;
+        const noticeAction = target.closest('[data-notice-action]')?.getAttribute('data-notice-action');
         if (noticeAction === RETRY_DRAFT_NOTICE_ACTION || noticeAction === RETRY_IMAGE_DRAFT_NOTICE_ACTION) {
             event.preventDefault();
             notices.dismiss();
@@ -278,6 +286,7 @@ export const startApplication = () => {
         if (form.dataset.draftFlushing === 'true') return;
         form.dataset.draftFlushing = 'true';
         drafts.deferPageHide();
+        /** @type {Promise<void>} */
         const fallback = new Promise((resolve) => window.setTimeout(resolve, DRAFT_FLUSH_TIMEOUT_MS));
         void Promise.race([drafts.flush(), fallback]).finally(() => {
             form.dataset.draftFlushed = 'true';
@@ -289,11 +298,17 @@ export const startApplication = () => {
         });
     });
 
+    document.addEventListener('invalid', event => {
+        if (!(event.target instanceof Element)) return;
+        const sampling = event.target.closest('[data-sampling]');
+        if (sampling instanceof HTMLDetailsElement) sampling.open = true;
+    }, true);
+
     document.addEventListener('input', (event) => {
         const input = event.target;
         if (!(input instanceof Element)) return;
         const imageDialog = input.closest('[data-image-dialog]');
-        if (imageDialog) {
+        if (imageDialog instanceof HTMLDialogElement) {
             if (handleWorkflowInput(imageDialog, input)) imageDrafts.handleInput();
             return;
         }
@@ -344,7 +359,7 @@ export const startApplication = () => {
         messages.handleDoubleClick(event);
         if (event.defaultPrevented) return;
         const handle = event.target instanceof Element ? event.target.closest('.jouzetsu-composer-resize-handle') : null;
-        composer.resetHeight(handle?.closest('.jouzetsu-composer'));
+        if (handle) composer.resetHeight(handle.closest('.jouzetsu-composer'));
     });
     document.addEventListener('touchstart', (event) => messages.handleTouchStart(event));
     document.addEventListener('touchmove', (event) => messages.handleTouchMove(event), { passive: true });
@@ -352,6 +367,7 @@ export const startApplication = () => {
     document.addEventListener('touchend', (event) => messages.handleTouchEnd(event), { passive: false });
     document.addEventListener('toggle', (event) => {
         if (!(event.target instanceof HTMLDetailsElement)) return;
+        if (!event.target.open && event.target.closest('[data-workflow-fields]')) updateSettingSummary(event.target);
         if (event.target.matches('[data-composer-menu]')) synchronizeMemoryActions();
         if (event.target.matches(`[data-generation-reasoning], ${COMPOSER_MENU_SELECTOR}`)) {
             composer.scheduleViewportReconciliation();
@@ -427,8 +443,9 @@ export const startApplication = () => {
         const dialog = event.target;
         if (!(dialog instanceof HTMLDialogElement)) return;
         if (dialog.id === 'message-details-dialog') messages.clearDetailsRequest();
-        if (dialog.hasAttribute('data-image-dialog')) void imageDrafts.preserve();
+        if (dialog.hasAttribute('data-image-dialog')) void imageDrafts.flush();
         dialog.querySelectorAll('form[data-reset-on-close]').forEach((form) => {
+            if (!(form instanceof HTMLFormElement)) return;
             form.reset();
             delete form.dataset.localDirty;
         });
@@ -438,26 +455,25 @@ export const startApplication = () => {
         }
         panels.removeTransientParameters();
         const feedback = dialog.querySelector('.jouzetsu-dialog-feedback');
-        if (feedback instanceof HTMLElement && !feedback.hidden && feedback.textContent) {
+        if (!dialog.inert && feedback instanceof HTMLElement && !feedback.hidden && feedback.textContent) {
             notices.announce(feedback.textContent, feedback.classList.contains('is-error'));
         }
     }, true);
 
-    composer.reconcileViewport();
     characters.initialize();
     synchronizeBackendControls();
     watchBackendQueue();
     document.querySelectorAll('[data-colour-override]').forEach(
         synchronizeColourOverride,
     );
-    composer.restoreHeight();
     localizeMessageUpdatedTimes();
-    composer.autoSizeInput(document.querySelector('.jouzetsu-message-input'));
+    composer.reconcileViewport();
     composer.syncPrimary();
     composer.syncStatusElapsedTimer();
     const initialForm = document.querySelector('.jouzetsu-composer-form');
-    const initialInput = initialForm?.querySelector('.jouzetsu-message-input');
-    if (initialForm instanceof HTMLFormElement && initialForm.dataset.composerMode === 'edit') composer.focusInput(initialInput);
+    if (initialForm instanceof HTMLFormElement && initialForm.dataset.composerMode === 'edit') {
+        composer.focusInput(initialForm.querySelector('.jouzetsu-message-input'));
+    }
     messages.restoreScrollAfterNavigation();
 
     window.addEventListener('resize', () => composer.scheduleViewportReconciliation());
@@ -483,14 +499,18 @@ export const startApplication = () => {
     if ('EventSource' in window && !document.querySelector('[data-testid="access-locked-page"]')) {
         const source = new EventSource('/events');
         source.addEventListener('revoked', () => { source.close(); window.location.assign('/'); });
-        source.addEventListener('state', (event) => {
-            if (!(event instanceof MessageEvent)) {
+        /** @param {MessageEvent<unknown>} event */
+        const refreshFromEvent = (event) => {
+            if (!(event instanceof MessageEvent) || typeof event.data !== 'string') {
                 chat.scheduleFullRefresh();
                 return;
             }
             try {
+                /** @type {unknown} */
                 const payload = JSON.parse(event.data);
+                if (!isJsonObject(payload)) throw new Error('Invalid state event');
                 if (payload?.configuration_changed === true) {
+                    if (!isNonNegativeInteger(payload.revision)) throw new Error('Invalid configuration revision');
                     const theme = document.querySelector('link[data-live-theme]');
                     if (theme instanceof HTMLLinkElement) theme.href = `/theme.css?revision=${encodeURIComponent(payload.revision)}`;
                     void chat.refreshSettings(true);
@@ -513,7 +533,8 @@ export const startApplication = () => {
             } catch {
                 chat.scheduleFullRefresh();
             }
-        });
+        };
+        source.addEventListener('state', refreshFromEvent);
         window.addEventListener('beforeunload', () => source.close(), { once: true });
     }
 };

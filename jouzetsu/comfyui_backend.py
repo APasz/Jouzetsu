@@ -1,8 +1,9 @@
-"""ComfyUI API workflows for explicit text-to-image requests."""
+"""ComfyUI API workflows for explicit image generation and editing requests."""
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import math
 import time
@@ -43,7 +44,7 @@ from .comfyui_progress import ComfyProgress, node_operation
 from .comfyui_workflow import Graph, Workflow
 from .image_generation import ImageGeneration, ImageSetting
 from .image_storage import ImageLimits, ImageStorage
-from .models import ImageAttachment
+from .models import ImageAttachment, ImageCrop, ImageMediaType
 from .runtime import ModelDescriptor
 
 log = logging.getLogger(__name__)
@@ -258,27 +259,27 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
         message = request.messages[0]
         if len(request.messages) != 1 or message.role != "user" or message.images or not message.content.strip():
             raise BackendError(BackendErrorCategory.INCOMPATIBLE, "ComfyUI requires one explicit text prompt.")
-        source = request.image_source
-        source_name = f"{_INPUT_FOLDER}/{self._images.path_for(source).name}" if source else None
-        graph, settings = workflow.prepare(message.content, request.image_inputs, source_name=source_name)
-        return self._generate(request.model.model_id, graph, settings, self._images, source)
+        settings = workflow.resolve(request.image_inputs, has_source=request.image_source is not None)
+        return self._generate(request, workflow, settings, self._images)
 
     async def _generate(
         self,
-        workflow: str,
-        graph: Graph,
+        request: GenerationRequest,
+        workflow: Workflow,
         settings: tuple[ImageSetting, ...],
         images: ImageStorage,
-        source: ImageAttachment | None,
     ) -> AsyncGenerator[ImageProgress | ImageResult]:
         limits = images.limits
+        source, crop = request.image_source, request.image_crop
+        source_name = None
         if source:
             yield ImageProgress("uploading")
-            await self._upload(images, source)
+            source_name = await self._upload(images, source, crop)
+        graph = workflow.bind_settings(request.messages[0].content, settings, source_name=source_name)
         prompt_id = str(uuid4())
         progress = ComfyProgress(prompt_id, graph)
         async with progress.listen(self._transport):
-            self._submitted_workflows[prompt_id] = workflow
+            self._submitted_workflows[prompt_id] = request.model.model_id
             started = time.monotonic()
             try:
                 operation = asyncio.create_task(self._execute(graph, progress))
@@ -288,7 +289,7 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
                 result = await operation
             finally:
                 del self._submitted_workflows[prompt_id]
-            generation = ImageGeneration(settings, time.monotonic() - started, source)
+            generation = ImageGeneration(settings, time.monotonic() - started, source, crop)
         yield ImageProgress("downloading")
         async with images.batch() as store:
             try:
@@ -304,16 +305,27 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
                 raise protocol_error("ComfyUI returned an invalid image or exceeded the image limits.") from exc
             yield ImageResult(tuple(attachments), generation)
 
-    async def _upload(self, images: ImageStorage, source: ImageAttachment) -> None:
-        """Upload a verified original under its digest and require the same reference back."""
-        filename = images.path_for(source).name
+    async def _upload(self, images: ImageStorage, source: ImageAttachment, crop: ImageCrop | None) -> str:
+        """Return only a confirmed path named by the bytes sent to ComfyUI."""
+
+        def read_upload() -> tuple[bytes, str]:
+            data = images.read_source(source, crop)
+            filename = f"{hashlib.sha256(data).hexdigest()}.png" if crop else images.path_for(source).name
+            return data, filename
+
         try:
             async with images.reading(source):
-                data = await run_in_worker(images.read_original, source)
+                data, filename = await run_in_worker(read_upload)
         except (ValueError, OSError) as exc:
-            raise BackendError(BackendErrorCategory.OTHER, "The source image is missing or damaged.") from exc
+            detail = (
+                "Cannot crop this source. Check the image limits or reattach the original."
+                if crop
+                else "The source image is missing or damaged."
+            )
+            raise BackendError(BackendErrorCategory.OTHER, detail) from exc
         form = aiohttp.FormData()
-        form.add_field("image", data, filename=filename, content_type=source.media_type.value)
+        media_type = ImageMediaType.PNG if crop else source.media_type
+        form.add_field("image", data, filename=filename, content_type=media_type.value)
         form.add_field("subfolder", _INPUT_FOLDER)
         session = await self._transport.session()
         try:
@@ -336,6 +348,7 @@ class ComfyUIBackend(BackendBase[HttpTransport]):
             or receipt.get("type") != "input"
         ):
             raise protocol_error("ComfyUI did not confirm the source image.")
+        return f"{_INPUT_FOLDER}/{filename}"
 
     async def _wait_for_job(self, job_url: str, progress: ComfyProgress) -> dict[str, object]:
         """Retry only timed-out status reads, resetting the budget on each successful poll."""

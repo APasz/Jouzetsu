@@ -1,32 +1,41 @@
 import { createIcon } from './icons.js';
+import { isJsonObject } from './json.js';
 
-const CHARACTER_FIELD_KINDS = new Map([
-    ['short_text', 'Short text'],
-    ['long_text', 'Long text'],
-]);
+const CHARACTER_FIELD_KINDS = {
+    short_text: 'Short text',
+    long_text: 'Long text',
+};
 
-const isCharacterNameList = (names) => (
-    Array.isArray(names)
-    && names.length > 0
-    && names.every((name) => typeof name === 'string' && Boolean(name.trim()))
-);
+/** @typedef {keyof typeof CHARACTER_FIELD_KINDS} FieldKind */
+/** @typedef {{label: string, kind: FieldKind, value: string}} FieldDefinition */
+/** @typedef {{name: string, profile: string}} CastMember */
 
+/** @param {unknown} kind @returns {kind is FieldKind} */
+const isFieldKind = kind => typeof kind === 'string' && Object.hasOwn(CHARACTER_FIELD_KINDS, kind);
+
+/** @param {unknown} name */
+const isCharacterName = name => typeof name === 'string' && Boolean(name.trim());
+
+/** @param {unknown} names @returns {names is string[]} */
+const isCharacterNameList = names => Array.isArray(names) && names.length > 0 && names.every(isCharacterName);
+
+/** @param {Element | null} control */
 const randomCharacterNameSuggestions = (control) => {
     if (!(control instanceof HTMLElement)) return null;
     try {
+        /** @type {unknown} */
         const names = JSON.parse(control.dataset.characterRandomNames || '{}');
         return (
-            names
-            && typeof names === 'object'
-            && !Array.isArray(names)
+            isJsonObject(names)
             && isCharacterNameList(names.given_names)
             && isCharacterNameList(names.family_names)
-        ) ? names : null;
+        ) ? { given_names: names.given_names, family_names: names.family_names } : null;
     } catch {
         return null;
     }
 };
 
+/** @param {string[]} names @param {string} currentName */
 const randomCharacterNamePart = (names, currentName) => {
     if (names.length === 1) return names[0];
     const currentIndex = names.indexOf(currentName);
@@ -35,25 +44,30 @@ const randomCharacterNamePart = (names, currentName) => {
     return names[(currentIndex + offset) % names.length];
 };
 
+/** @param {string} givenName @param {string} familyName */
 const characterDisplayName = (givenName, familyName) => {
     const given = givenName.trim();
     const family = familyName.trim();
     return given ? (family ? `${given} ${family}` : given) : '';
 };
 
-const createSpellingRow = (source = '', replacement = '') => {
+/** @param {HTMLElement} row @param {string} selector */
+const focusInput = (row, selector) => {
+    const input = row.querySelector(selector);
+    if (input instanceof HTMLInputElement) input.focus();
+};
+
+const createSpellingRow = () => {
     const row = document.createElement('div');
     row.className = 'jouzetsu-spelling-row';
     row.dataset.spellingRow = 'true';
     const sourceInput = document.createElement('input');
     sourceInput.placeholder = 'color';
-    sourceInput.value = source;
     sourceInput.setAttribute('aria-label', 'Source spelling');
     sourceInput.dataset.spellingSource = 'true';
     const arrow = createIcon('arrow-right', 'jouzetsu-svg-icon jouzetsu-spelling-arrow');
     const replacementInput = document.createElement('input');
     replacementInput.placeholder = 'colour';
-    replacementInput.value = replacement;
     replacementInput.setAttribute('aria-label', 'Replacement spelling');
     replacementInput.dataset.spellingReplacement = 'true';
     const remove = document.createElement('button');
@@ -70,6 +84,7 @@ const characterFieldId = () => {
     return `field_${Date.now()}_${Math.random().toString(16).slice(2)}`;
 };
 
+/** @param {string} label @param {HTMLElement} control */
 const field = (label, control, className = '') => {
     const wrapper = document.createElement('label');
     wrapper.className = `jouzetsu-field ${className}`.trim();
@@ -80,6 +95,7 @@ const field = (label, control, className = '') => {
     return wrapper;
 };
 
+/** @param {FieldKind} kind */
 const createValueControl = (kind, value = '') => {
     const control = kind === 'long_text' ? document.createElement('textarea') : document.createElement('input');
     control.name = 'field_value';
@@ -91,25 +107,29 @@ const createValueControl = (kind, value = '') => {
     return control;
 };
 
+/** @param {string} fieldId */
 const characterFieldOptionsId = (fieldId) => `character-field-options-${fieldId}`;
 
+/** @param {HTMLButtonElement} toggle */
 const fieldMenuForToggle = (toggle) => {
     const row = toggle.closest('[data-character-field]');
     const menu = row?.querySelector('[data-character-field-menu]');
     return menu instanceof HTMLElement ? menu : null;
 };
 
+/** @param {HTMLElement} menu */
 const fieldToggleForMenu = (menu) => {
     const row = menu.closest('[data-character-field]');
     const toggle = row?.querySelector('[data-character-field-menu-toggle]');
     return toggle instanceof HTMLButtonElement ? toggle : null;
 };
 
-const createFieldKindControl = (kind = 'short_text', label = '') => {
+/** @param {FieldKind} kind @param {string} label */
+const createFieldKindControl = (kind, label) => {
     const control = document.createElement('select');
     control.name = 'field_kind';
     control.setAttribute('aria-label', label ? `${label} input style` : 'Character field input style');
-    for (const [value, text] of CHARACTER_FIELD_KINDS) {
+    for (const [value, text] of Object.entries(CHARACTER_FIELD_KINDS)) {
         const option = document.createElement('option');
         option.value = value;
         option.textContent = text;
@@ -119,6 +139,7 @@ const createFieldKindControl = (kind = 'short_text', label = '') => {
     return control;
 };
 
+/** @param {string} fieldId @param {FieldKind} kind @param {string} label */
 const createFieldActions = (fieldId, kind, label) => {
     const actions = document.createElement('div');
     actions.className = 'jouzetsu-character-field-actions';
@@ -147,13 +168,14 @@ const createFieldActions = (fieldId, kind, label) => {
     return actions;
 };
 
-const createFieldRow = (definition = {}) => {
+/** @param {FieldDefinition} [definition] */
+const createFieldRow = (definition) => {
     const row = document.createElement('div');
     row.className = 'jouzetsu-character-field-row';
     row.dataset.characterField = 'true';
     const fieldId = characterFieldId();
-    const labelText = definition.label || '';
-    const kind = definition.kind || 'short_text';
+    const labelText = definition?.label ?? '';
+    const kind = definition?.kind ?? 'short_text';
     const id = document.createElement('input');
     id.type = 'hidden';
     id.name = 'field_id';
@@ -165,7 +187,7 @@ const createFieldRow = (definition = {}) => {
     label.value = labelText;
     label.setAttribute('aria-label', 'Character field label');
     label.dataset.characterFieldLabel = 'true';
-    const value = createValueControl(kind, definition.value || '');
+    const value = createValueControl(kind, definition?.value);
     value.setAttribute('aria-label', labelText ? `${labelText} value` : 'Character field value');
     row.append(
         id,
@@ -176,46 +198,51 @@ const createFieldRow = (definition = {}) => {
     return row;
 };
 
+/** @param {unknown} candidate @returns {candidate is FieldDefinition} */
+const isFieldDefinition = candidate => (
+    isJsonObject(candidate)
+    && typeof candidate.label === 'string'
+    && isFieldKind(candidate.kind)
+    && typeof candidate.value === 'string'
+);
+
+/** @param {HTMLElement} control */
 const presetFields = (control) => {
-    if (!(control instanceof HTMLElement)) return [];
     try {
+        /** @type {unknown} */
         const parsed = JSON.parse(control.dataset.characterPresetFields || '[]');
-        return Array.isArray(parsed)
-            ? parsed.filter((candidate) => (
-                candidate
-                && typeof candidate.label === 'string'
-                && CHARACTER_FIELD_KINDS.has(candidate.kind)
-                && typeof candidate.value === 'string'
-            ))
-            : [];
+        return Array.isArray(parsed) ? parsed.filter(isFieldDefinition) : [];
     } catch {
         return [];
     }
 };
 
+/** @param {string} value */
 const normalizedFieldLabel = (value) => value.trim().toLowerCase();
 
+/** @param {HTMLElement} fields @param {FieldDefinition[]} definitions */
 const addPresetRows = (fields, definitions) => {
-    const labels = new Set(
-        Array.from(fields.querySelectorAll('input[name="field_label"]')).flatMap((control) => (
-            control instanceof HTMLInputElement && normalizedFieldLabel(control.value)
-                ? [normalizedFieldLabel(control.value)]
-                : []
-        )),
-    );
-    const addedRows = [];
-    definitions.forEach((definition) => {
+    /** @type {Set<string>} */
+    const labels = new Set();
+    for (const control of fields.querySelectorAll('input[name="field_label"]')) {
+        if (control instanceof HTMLInputElement) labels.add(normalizedFieldLabel(control.value));
+    }
+    /** @type {HTMLDivElement | null} */
+    let firstRow = null;
+    for (const definition of definitions) {
         const label = normalizedFieldLabel(definition.label);
-        if (!label || labels.has(label)) return;
+        if (!label || labels.has(label)) continue;
         const row = createFieldRow(definition);
         fields.append(row);
         labels.add(label);
-        addedRows.push(row);
-    });
-    return addedRows;
+        firstRow ??= row;
+    }
+    return firstRow;
 };
 
+/** @param {HTMLFormElement} form @param {string} primaryName @param {string} primaryProfile */
 const selectedCastProfiles = (form, primaryName, primaryProfile) => {
+    /** @type {[CastMember, ...CastMember[]]} */
     const members = [{ name: primaryName, profile: primaryProfile }];
     form.querySelectorAll('[data-character-cast-member]:checked').forEach((control) => {
         if (!(control instanceof HTMLInputElement)) return;
@@ -227,6 +254,12 @@ const selectedCastProfiles = (form, primaryName, primaryProfile) => {
     return members;
 };
 
+/**
+ * @param {ReturnType<typeof selectedCastProfiles>} members
+ * @param {string} profileHeading
+ * @param {string} castHeading
+ * @param {string} memberTemplate
+ */
 const compiledCastProfiles = (members, profileHeading, castHeading, memberTemplate) => {
     if (members.length === 1) return `${profileHeading}\n${members[0].profile}`;
     const memberBlocks = members.map(({ name, profile }) => (
@@ -253,6 +286,7 @@ export class CharacterEditorController {
         this.#syncResponsiveState();
     }
 
+    /** @param {Element} target */
     handleClick(target) {
         if (!(target instanceof Element)) return false;
         if (!target.closest('[data-character-field-menu], [data-character-field-menu-toggle]')) {
@@ -303,7 +337,7 @@ export class CharacterEditorController {
             fields.append(row);
             this.markDirty();
             this.#syncPromptPreview(button.closest('[data-character-editor-form]'));
-            row.querySelector('input[name="field_label"]')?.focus();
+            focusInput(row, 'input[name="field_label"]');
             return true;
         }
         if (button instanceof HTMLButtonElement && button.matches('[data-character-apply-presets]')) {
@@ -325,7 +359,7 @@ export class CharacterEditorController {
             if (!(rows instanceof HTMLElement)) return true;
             const row = createSpellingRow();
             rows.append(row);
-            row.querySelector('[data-spelling-source]')?.focus();
+            focusInput(row, '[data-spelling-source]');
             return true;
         }
         const spellingRemove = target.closest('[data-spelling-remove]');
@@ -338,6 +372,7 @@ export class CharacterEditorController {
         return false;
     }
 
+    /** @param {Element} target */
     handleInput(target) {
         if (!(target instanceof Element)) return;
         if (target instanceof HTMLTextAreaElement && target.matches('[data-character-custom-prompt-input]')) {
@@ -352,6 +387,7 @@ export class CharacterEditorController {
         if (editor instanceof HTMLElement) this.syncSpellingEditor(editor);
     }
 
+    /** @param {Element} target */
     handleChange(target) {
         if (!(target instanceof Element)) return;
         const form = target.closest('[data-character-editor-form]');
@@ -364,6 +400,7 @@ export class CharacterEditorController {
         if (form instanceof HTMLFormElement) this.#syncPromptPreview(form);
     }
 
+    /** @param {KeyboardEvent} event */
     handleKeyDown(event) {
         if (event.key !== 'Escape') return false;
         const menu = document.querySelector('[data-character-field-menu]:not([hidden])');
@@ -378,18 +415,20 @@ export class CharacterEditorController {
         return true;
     }
 
+    /** @param {HTMLFormElement} form @param {HTMLElement | null} submitter */
     validateForm(form, submitter) {
         if (!this.#validateCustomInstruction(form, submitter)) return false;
         const editor = form.querySelector('[data-spelling-editor]');
         if (editor instanceof HTMLElement && !this.syncSpellingEditor(editor)) {
             const details = editor.closest('details');
             if (details instanceof HTMLDetailsElement) details.open = true;
-            editor.querySelector('input.is-invalid')?.focus();
+            focusInput(editor, 'input.is-invalid');
             return false;
         }
         return true;
     }
 
+    /** @param {HTMLFormElement} form */
     beginSubmit(form) {
         if (form.matches('[data-character-editor-form]')) {
             this.#dirty = false;
@@ -401,6 +440,7 @@ export class CharacterEditorController {
         this.#dirty = true;
     }
 
+    /** @param {(message: string, isError: boolean) => void} announce */
     refreshIfNeeded(announce) {
         if (!document.querySelector('[data-character-workspace="true"]')) return false;
         if (this.#submitting) return true;
@@ -415,11 +455,14 @@ export class CharacterEditorController {
         return true;
     }
 
+    /** @param {HTMLElement} editor */
     syncSpellingEditor(editor) {
         const serialized = editor.querySelector('[data-spelling-serialized]');
         const validation = editor.querySelector('[data-spelling-validation]');
         if (!(serialized instanceof HTMLTextAreaElement) || !(validation instanceof HTMLElement)) return true;
+        /** @type {Set<string>} */
         const sources = new Set();
+        /** @type {string[]} */
         const lines = [];
         let error = '';
         editor.querySelectorAll('[data-spelling-row]').forEach((row) => {
@@ -453,6 +496,7 @@ export class CharacterEditorController {
         return true;
     }
 
+    /** @param {Element | null | undefined} form */
     #syncPromptPreview(form) {
         if (!(form instanceof HTMLFormElement)) return;
         const editor = form.closest('.jouzetsu-character-editor');
@@ -500,6 +544,7 @@ export class CharacterEditorController {
             || !customEmpty
             || !(mode instanceof HTMLSelectElement)
         ) return;
+        /** @type {string[]} */
         const lines = [];
         form.querySelectorAll('[data-character-field]').forEach((row) => {
             const label = row.querySelector('[data-character-field-label]');
@@ -558,6 +603,7 @@ export class CharacterEditorController {
         preview.textContent = `${castIntro}\n\n${profiles}\n\n${castClosing}`;
     }
 
+    /** @param {HTMLFormElement} form */
     #syncPromptMode(form) {
         if (!(form instanceof HTMLFormElement)) return;
         const mode = form.querySelector('[data-character-prompt-mode]');
@@ -578,6 +624,7 @@ export class CharacterEditorController {
         if (!isCustom) customInput.setCustomValidity('');
     }
 
+    /** @param {HTMLFormElement} form @param {HTMLElement | null} submitter */
     #validateCustomInstruction(form, submitter) {
         const mode = form.querySelector('[data-character-prompt-mode]');
         const customInput = form.querySelector('[data-character-custom-prompt-input]');
@@ -600,6 +647,7 @@ export class CharacterEditorController {
         return false;
     }
 
+    /** @param {HTMLButtonElement} toggle */
     #toggleFieldMenu(toggle) {
         const menu = fieldMenuForToggle(toggle);
         if (!menu) return;
@@ -615,6 +663,7 @@ export class CharacterEditorController {
         }
     }
 
+    /** @param {HTMLElement | null} [exceptMenu] */
     #closeFieldMenus(exceptMenu = null) {
         document.querySelectorAll('[data-character-field-menu]').forEach((menu) => {
             if (!(menu instanceof HTMLElement) || menu === exceptMenu) return;
@@ -623,6 +672,7 @@ export class CharacterEditorController {
         });
     }
 
+    /** @param {HTMLButtonElement} toggle */
     #toggleCharacterLibrary(toggle) {
         const library = toggle.closest('[data-character-library]');
         if (!(library instanceof HTMLElement)) return;
@@ -633,12 +683,14 @@ export class CharacterEditorController {
         library.dataset.characterLibraryMobileReady = 'true';
     }
 
+    /** @param {HTMLElement} library @param {boolean} collapsed */
     #setCharacterLibraryCollapsed(library, collapsed) {
         library.classList.toggle('is-collapsed', collapsed);
         const toggle = library.querySelector('[data-character-library-toggle]');
         if (toggle instanceof HTMLButtonElement) toggle.setAttribute('aria-expanded', String(!collapsed));
     }
 
+    /** @param {HTMLButtonElement} toggle */
     #togglePresetEditor(toggle) {
         const editor = toggle.closest('[data-character-preset-editor]');
         const controls = editor?.querySelector('[data-character-preset-controls]');
@@ -647,6 +699,7 @@ export class CharacterEditorController {
         editor.dataset.characterPresetMobileReady = 'true';
     }
 
+    /** @param {HTMLElement} editor @param {boolean} collapsed */
     #setPresetEditorCollapsed(editor, collapsed) {
         const controls = editor.querySelector('[data-character-preset-controls]');
         const toggle = editor.querySelector('[data-character-preset-toggle]');
@@ -688,30 +741,27 @@ export class CharacterEditorController {
         });
     }
 
+    /** @param {HTMLButtonElement} button */
     #applyPresets(button) {
         const editor = button.closest('[data-character-preset-editor]');
         const form = button.closest('[data-character-editor-form]');
         const fields = form?.querySelector('[data-character-fields]');
         const base = editor?.querySelector('[data-character-base-preset]');
-        if (!(editor instanceof HTMLElement) || !(form instanceof HTMLFormElement) || !(fields instanceof HTMLElement) || !(base instanceof HTMLSelectElement)) return;
-        const addedRows = [];
+        if (!(editor instanceof HTMLElement) || !(form instanceof HTMLFormElement)
+            || !(fields instanceof HTMLElement) || !(base instanceof HTMLSelectElement)) return;
         const selectedBase = base.selectedOptions.item(0);
-        if (selectedBase instanceof HTMLOptionElement && base.value) {
-            addedRows.push(...addPresetRows(fields, presetFields(selectedBase)));
+        const definitions = selectedBase && base.value ? presetFields(selectedBase) : [];
+        for (const control of editor.querySelectorAll('[data-character-extra-preset]:checked')) {
+            if (control instanceof HTMLInputElement) definitions.push(...presetFields(control));
         }
-        const extras = Array.from(editor.querySelectorAll('[data-character-extra-preset]')).filter(
-            (control) => control instanceof HTMLInputElement,
-        );
-        extras.filter((control) => control.checked).forEach((control) => {
-            addedRows.push(...addPresetRows(fields, presetFields(control)));
-        });
+        const firstRow = addPresetRows(fields, definitions);
         this.markDirty();
         this.#syncPromptPreview(form);
-        if (!addedRows.length) return;
+        if (!firstRow) return;
         if (window.matchMedia('(max-width: 640px)').matches) {
             this.#setPresetEditorCollapsed(editor, true);
         }
-        const firstLabel = addedRows[0]?.querySelector('input[name="field_label"]');
+        const firstLabel = firstRow.querySelector('input[name="field_label"]');
         if (firstLabel instanceof HTMLInputElement) {
             window.requestAnimationFrame(() => {
                 firstLabel.scrollIntoView({ block: 'nearest' });
@@ -720,11 +770,13 @@ export class CharacterEditorController {
         }
     }
 
+    /** @param {Element | null} row */
     #syncFieldValueControl(row) {
         if (!(row instanceof HTMLElement)) return;
         const style = row.querySelector('select[name="field_kind"]');
         const current = row.querySelector('[data-character-field-value]');
         if (!(style instanceof HTMLSelectElement) || !(current instanceof HTMLInputElement || current instanceof HTMLTextAreaElement)) return;
+        if (!isFieldKind(style.value)) throw new Error('Unsupported character field style');
         if ((style.value === 'long_text') === (current instanceof HTMLTextAreaElement)) return;
         const label = row.querySelector('[data-character-field-label]');
         const value = createValueControl(style.value, current.value);

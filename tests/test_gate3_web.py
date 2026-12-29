@@ -26,7 +26,7 @@ from jouzetsu.config import ConfigStore, DeviceAccessSettings, encode_config
 from jouzetsu.image_generation import ImageGeneration
 from jouzetsu.inference import GenerationMode, RevisionConflict
 from jouzetsu.inference_requests import prepare_job
-from jouzetsu.models import Chat, ImageDraft, Message
+from jouzetsu.models import AspectRatio, Chat, ImageCrop, ImageDraft, Message
 from jouzetsu.runtime import ModelCapabilities
 from jouzetsu.sampling import SamplingParameters
 from jouzetsu.web.navigation import LAST_CHAT_COOKIE_NAME
@@ -260,13 +260,37 @@ def test_image_draft_is_revisioned_and_persisted_independently(tmp_path: Path) -
             assert (await c.post(url, data=form)).status_code == 403
             invalid = await c.post(url, data={**form, "workflow": "invalid"}, headers=headers)
             assert invalid.status_code == 400
-            duplicate = await c.post(url, data={**form, "source_id": [image.id, image.id]}, headers=headers)
-            assert duplicate.status_code == 400
+            for key, value in (("source_id", image.id), ("locked_ratio", "16:9")):
+                duplicate = await c.post(url, data={**form, key: [value, value]}, headers=headers)
+                assert duplicate.status_code == 400
+            invalid_ratio = await c.post(url, data={**form, "locked_ratio": "0:9"}, headers=headers)
+            assert invalid_ratio.status_code == 400
+            form["locked_ratio"] = "16:9"
             saved = await c.post(url, data=form, headers=headers)
             assert saved.json() == {"draft_revision": 1}
             stale = await c.post(url, data={**form, "draft": "Stale"}, headers=headers)
             assert stale.status_code == 409
-            assert chat.image_draft == ImageDraft(workflow, prompt, 1)
+            assert chat.image_draft == ImageDraft(workflow, prompt, 1, locked_ratio=AspectRatio(16, 9))
+            form["draft_revision"] = "1"
+            crop = {"left": 4, "top": 5, "width": 32, "height": 18}
+            form["source_crop"] = json.dumps(crop)
+            assert (await c.post(url, data=form, headers=headers)).status_code == 400
+            form["source_id"] = image.id
+            for value in (
+                "null",
+                "bad",
+                "{}",
+                '{"left":0,"left":4,"top":5,"width":32,"height":18}',
+                json.dumps({**crop, "top": True}),
+                json.dumps({**crop, "width": 45}),
+            ):
+                invalid_crop = await c.post(url, data={**form, "source_crop": value}, headers=headers)
+                assert invalid_crop.status_code == 400
+            saved = await c.post(url, data=form, headers=headers)
+            assert saved.json() == {"draft_revision": 2}
+            assert chat.image_draft == ImageDraft(
+                workflow, prompt, 2, (), image, AspectRatio(16, 9), ImageCrop(4, 5, 32, 18)
+            )
             assert chat.draft == "Text draft" and chat.draft_images == (image,)
             assert chat.draft_revision == 1 and chat.revision == 0 and not chat.messages
         await h.close()
@@ -289,9 +313,16 @@ def test_source_upload_returns_its_own_revision_and_rejects_stale_replacements(t
         async with client(h) as c:
             headers = {**csrf_headers(await c.get(f"/chats/{chat.id}")), "HX-Request": "true"}
             files = {"images": ("source.png", image_bytes(), "image/png")}
+            stale = await c.post(url, data={**form, "source_crop": "{}"}, files=files, headers=headers)
+            assert stale.status_code == 400 and chat.image_draft is None
             response = await c.post(url, data=form, files=files, headers=headers)
             source = chat.image_draft_source
-            assert source and response.json() == {"source_id": source.id, "draft_revision": 1}
+            assert source and response.json() == {
+                "source_id": source.id,
+                "draft_revision": 1,
+                "width": source.width,
+                "height": source.height,
+            }
             assert not chat.draft_images and chat.draft_revision == 0
             files = {"images": ("other.png", image_bytes(color="blue"), "image/png")}
             conflict = await c.post(url, data=form, files=files, headers=headers)

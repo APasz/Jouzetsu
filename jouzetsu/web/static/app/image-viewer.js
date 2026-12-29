@@ -1,4 +1,5 @@
-import { byId } from './dom.js';
+// @ts-check
+import { byId, requiredElement } from './dom.js';
 import { scopeChatForm } from './forms.js';
 
 const MAX_ZOOM = 8;
@@ -25,12 +26,7 @@ const afterRemoval = (index, removed, remaining) => index > removed ? index - 1 
  * @param {(id: string) => HTMLElement | null} findMessage
  */
 export const createImageViewer = (dialog, findMessage) => {
-    /** @template {Element} T @param {string} selector @param {new () => T} type */
-    const required = (selector, type) => {
-        const element = dialog.querySelector(selector);
-        if (!(element instanceof type)) throw new Error(`Missing image viewer element: ${selector}`);
-        return element;
-    };
+    const required = requiredElement(dialog);
     const stage = required('.jouzetsu-viewer-stage', HTMLElement);
     const image = required('img', HTMLImageElement);
     const status = required('[aria-live]', HTMLElement);
@@ -98,6 +94,7 @@ export const createImageViewer = (dialog, findMessage) => {
 
     const syncMetadata = () => {
         const link = links[index];
+        if (!link) throw new Error('The selected image is missing from its gallery.');
         position.textContent = `${index + 1} / ${links.length}`;
         previous.hidden = next.hidden = links.length === 1;
         name.textContent = link.title;
@@ -105,18 +102,19 @@ export const createImageViewer = (dialog, findMessage) => {
         image.alt = link.querySelector('img')?.alt ?? link.title;
         download.download = image.alt;
         deleteButton.disabled = !link.closest('[data-can-delete-image]');
+        return link;
     };
 
     /** @param {number} selected */
     const show = (selected) => {
         index = selected;
-        syncMetadata();
+        const link = syncMetadata();
         feedback.hidden = true;
         download.hidden = true;
         status.textContent = 'Loading image…';
         status.hidden = false;
         image.hidden = true;
-        image.src = links[index].href;
+        image.src = link.href;
         zoom = 1;
         x = y = 0;
         start = null;
@@ -142,7 +140,7 @@ export const createImageViewer = (dialog, findMessage) => {
         if (!dialog.open) return;
         status.hidden = true;
         image.hidden = false;
-        download.href = `${links[index].href}?download=1`;
+        download.href = `${image.src}?download=1`;
         download.hidden = false;
         renderZoom();
     });
@@ -275,6 +273,7 @@ export const createImageViewer = (dialog, findMessage) => {
             if (!dialog.open) return;
             if (byId('chat-fragment')?.dataset.chatId !== chatId) return dialog.close();
             const current = links[index];
+            if (!current) return dialog.close();
             if (current.isConnected && !current.closest('.is-removing')) return;
             const updated = galleryLinks(findMessage(messageId));
             if (!updated.length) return dialog.close();
@@ -284,7 +283,7 @@ export const createImageViewer = (dialog, findMessage) => {
             if (removed === null && updated.length !== links.length) return dialog.close();
             for (const [i, link] of updated.entries()) {
                 const prior = removed !== null && i >= removed ? i + 1 : i;
-                if (link.dataset.imageId !== links[prior].dataset.imageId) return dialog.close();
+                if (link.dataset.imageId !== links[prior]?.dataset.imageId) return dialog.close();
             }
 
             links = updated;
